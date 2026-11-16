@@ -583,7 +583,8 @@ const VkFormatProperties &format_properties(VkFormat f){
     auto it=format_property_cache.find(f);if(it!=format_property_cache.end())return it->second;
     VkFormatProperties p{};vkGetPhysicalDeviceFormatProperties(cfg.physical,f,&p);return format_property_cache.emplace(f,p).first->second;
 }
-struct ArenaChunk{VkBuffer buffer{};VkDeviceMemory memory{};uint8_t *mapped{};VkDeviceSize size=0,used=0,allocation_size=0;bool coherent=true;};
+uint64_t next_buffer_generation=0;
+struct ArenaChunk{VkBuffer buffer{};VkDeviceMemory memory{};uint8_t *mapped{};VkDeviceSize size=0,used=0,allocation_size=0;bool coherent=true;uint64_t generation=0;};
 constexpr VkBufferUsageFlags arena_usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 constexpr VkDeviceSize arena_chunk_bytes=32ull*1024*1024;
 constexpr VkDeviceSize arena_flush_bytes=96ull*1024*1024;
@@ -591,7 +592,10 @@ VkDeviceSize arena_alignment=256;
 struct Buffer {
     // A view into an arena chunk. Arena memory lives until the owning frame slot
     // is retired after its fence, so no per-buffer destruction is needed.
-    VkBuffer buffer{}; VkDeviceMemory memory{}; VkDeviceSize offset=0; size_t size{}; void *mapped{}; bool coherent=true;VkDeviceSize allocation_size=0;
+    VkBuffer buffer{}; VkDeviceMemory memory{}; VkDeviceSize offset=0; size_t size{}; void *mapped{}; bool coherent=true;VkDeviceSize allocation_size=0;uint64_t generation=0;
+    bool same_allocation(VkBuffer handle,uint64_t allocation_generation)const{
+        return buffer==handle && generation==allocation_generation;
+    }
     VkMappedMemoryRange cache_range()const{
         VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};r.memory=memory;r.size=VK_WHOLE_SIZE;
         // Non-arena buffers retain the previous whole-allocation maintenance.
@@ -620,7 +624,7 @@ struct Arena {
         {static int logged[2];if(!logged[cached]++)xbg_logf("NVN arena chunk cached=%d memoryType=%u flags=%#x heap=%u",int(cached),type,unsigned(memories.memoryTypes[type].propertyFlags),memories.memoryTypes[type].heapIndex);}
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=r.size;ai.memoryTypeIndex=type;c.allocation_size=r.size;
         VK(vkAllocateMemory(cfg.device,&ai,nullptr,&c.memory));VK(vkBindBufferMemory(cfg.device,c.buffer,c.memory,0));
-        void *p=nullptr;VK(vkMapMemory(cfg.device,c.memory,0,VK_WHOLE_SIZE,0,&p));c.mapped=static_cast<uint8_t*>(p);return c;
+        void *p=nullptr;VK(vkMapMemory(cfg.device,c.memory,0,VK_WHOLE_SIZE,0,&p));c.mapped=static_cast<uint8_t*>(p);c.generation=++next_buffer_generation;return c;
     }
     Buffer alloc(size_t n){
         need(n && n<=256ull*1024*1024,"Invalid or excessive buffer size");
@@ -630,7 +634,7 @@ struct Arena {
             if(at+n>c.size)continue;
             current=i; // leftovers in skipped chunks are abandoned until reset
             c.used=at+n;used_total+=n;peak=std::max(peak,used_total);
-            Buffer b;b.buffer=c.buffer;b.memory=c.memory;b.offset=at;b.size=n;b.mapped=c.mapped+at;b.coherent=c.coherent;b.allocation_size=c.allocation_size;return b;
+            Buffer b;b.buffer=c.buffer;b.memory=c.memory;b.offset=at;b.size=n;b.mapped=c.mapped+at;b.coherent=c.coherent;b.allocation_size=c.allocation_size;b.generation=c.generation;return b;
         }
     }
     // reset() keeps all memory mapped (a synchronous reader may still copy out
@@ -649,7 +653,7 @@ struct Arena {
 struct OwnedIndirectBuffer {
     ArenaChunk chunk;
     Buffer view;
-    explicit OwnedIndirectBuffer(size_t bytes){Arena a;chunk=a.make(bytes);view={chunk.buffer,chunk.memory,0,bytes,chunk.mapped,chunk.coherent,chunk.allocation_size};}
+    explicit OwnedIndirectBuffer(size_t bytes){Arena a;chunk=a.make(bytes);view={chunk.buffer,chunk.memory,0,bytes,chunk.mapped,chunk.coherent,chunk.allocation_size,chunk.generation};}
     ~OwnedIndirectBuffer(){Arena::destroy(chunk);}
     OwnedIndirectBuffer(const OwnedIndirectBuffer&)=delete;
     OwnedIndirectBuffer& operator=(const OwnedIndirectBuffer&)=delete;
@@ -1563,7 +1567,7 @@ void handler(int sig,siginfo_t *si,void *uc){
     else if(previous.sa_handler!=SIG_DFL && previous.sa_handler!=SIG_IGN && previous.sa_handler){previous.sa_handler(sig);return;}
     signal(sig,SIG_DFL); // return and re-fault into the default crash path
 }
-struct Version{VkBuffer buffer{};VkDeviceMemory memory{};uint8_t *mapped=nullptr;bool coherent=true;uint64_t last_use=0;unsigned last_slot=UINT32_MAX;std::vector<uint8_t> stale;};
+struct Version{VkBuffer buffer{};VkDeviceMemory memory{};uint8_t *mapped=nullptr;bool coherent=true;uint64_t last_use=0;unsigned last_slot=UINT32_MAX;std::vector<uint8_t> stale;uint64_t generation=0;};
 // The last reader must retire. A reused slot already retired its earlier generation.
 bool version_reusable(const Version &v){
     if(v.last_slot==UINT32_MAX)return true;
@@ -1590,7 +1594,7 @@ bool activate(Tracked &t){
         VkMemoryRequirements r;vkGetBufferMemoryRequirements(cfg.device,v.buffer,&r);uint32_t type=find_memory(r.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         v.coherent=(memories.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=r.size;ai.memoryTypeIndex=type;VK(vkAllocateMemory(cfg.device,&ai,nullptr,&v.memory));VK(vkBindBufferMemory(cfg.device,v.buffer,v.memory,0));
-        void *p=nullptr;VK(vkMapMemory(cfg.device,v.memory,0,VK_WHOLE_SIZE,0,&p));v.mapped=static_cast<uint8_t*>(p);v.stale.assign(npages,1);
+        void *p=nullptr;VK(vkMapMemory(cfg.device,v.memory,0,VK_WHOLE_SIZE,0,&p));v.mapped=static_cast<uint8_t*>(p);v.stale.assign(npages,1);v.generation=++next_buffer_generation;
     }
     regions[n].dirty=dirty;regions[n].begin.store(t.pbegin);regions[n].end.store(pend);nregions.store(n+1,std::memory_order_release);t.region=n;
     if(mprotect(reinterpret_cast<void*>(t.pbegin),pend-t.pbegin,PROT_READ)){regions[n].end.store(t.pbegin);return false;}
@@ -1625,7 +1629,7 @@ bool snapshot(uint64_t address,size_t bytes,Buffer &out){
             if(hi>lo && memcmp(pick->mapped+(lo-t.address),reinterpret_cast<const void*>(uintptr_t(lo)),size_t(hi-lo))){++bad;copy_page(t,*pick,pg);}}
         if(bad){mismatches+=bad;xbg_logf("NVN wtrack MISMATCH addr=%#llx pages=%zu (untracked writes; resynced)",(unsigned long long)t.address,bad);}}
     if(!pick->coherent){VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};mr.memory=pick->memory;mr.size=VK_WHOLE_SIZE;VK(vkFlushMappedMemoryRanges(cfg.device,1,&mr));}
-    pick->last_use=slot_serial;pick->last_slot=slot_index;out=Buffer{};out.buffer=pick->buffer;out.memory=pick->memory;out.offset=0;out.size=bytes;out.mapped=pick->mapped;out.coherent=pick->coherent;return true;
+    pick->last_use=slot_serial;pick->last_slot=slot_index;out=Buffer{};out.buffer=pick->buffer;out.memory=pick->memory;out.offset=0;out.size=bytes;out.mapped=pick->mapped;out.coherent=pick->coherent;out.generation=pick->generation;return true;
 }
 // Renderer shutdown, once the queue is idle (from main's 65721a2): the tracked guest pages become writable again and the
 // tracked copies are freed, so a restarted renderer tracks afresh; a fault handler the engine installed itself is replaced by
@@ -3777,9 +3781,38 @@ void upgrade_mutable(Image &im){
     ++memo_epoch;img_cache.clear();++mutable_upgrades;last_pass_reset();
     xbg_logf("NVN mutable upgrade serial=%llu fmt=%d %ux%ux%u levels=%u layers=%u copied=%d total=%llu",(unsigned long long)im.source.serial,int(im.fmt),im.width,im.height,im.depth,im.levels,im.layers,int(copied),(unsigned long long)mutable_upgrades);
 }
-struct DescMemo{const LayoutEntry *entry;VkDescriptorSet set;VkPipelineLayout pipeline_layout;std::vector<uint32_t> dynamic_offsets;std::vector<MemoImage> images;struct Dyn{uint64_t order;VkBuffer buffer;uint32_t offset;bool uniform;uint8_t src=0,ns=0,bank=0;};std::vector<Dyn> dyn;bool persistent=false;std::vector<std::pair<uint64_t,const void*>> tex_ids;struct Stor{uint64_t base,bytes;VkBuffer buffer;VkDeviceSize offset;};std::vector<Stor> stor;
-    struct Texel{const RegisteredTexture *record;uint64_t revision,base,bytes,gen;uint32_t format;};std::vector<Texel> texel;uint64_t checked_gen=0;size_t reserve=0;};   // checked_gen: memo_check_gen at its last passed image checks   // texel: resident uniform texel buffers (texel_acquire)
+struct DescMemo{
+    const LayoutEntry *entry;
+    VkDescriptorSet set;
+    VkPipelineLayout pipeline_layout;
+    std::vector<uint32_t> dynamic_offsets;
+    std::vector<MemoImage> images;
+    struct Dyn{
+        uint64_t order;
+        VkBuffer buffer;
+        uint32_t offset;
+        bool uniform;
+        uint8_t src=0,ns=0,bank=0;
+        uint64_t generation=0;
+    };
+    std::vector<Dyn> dyn;
+    bool persistent=false;
+    std::vector<std::pair<uint64_t,const void*>> tex_ids;
+    struct Stor{
+        uint64_t base,bytes;
+        VkBuffer buffer;
+        VkDeviceSize offset;
+        uint64_t generation=0;
+    };
+    std::vector<Stor> stor;
+    struct Texel{const RegisteredTexture *record;uint64_t revision,base,bytes,gen;uint32_t format;};
+    std::vector<Texel> texel;
+    uint64_t checked_gen=0; // memo_check_gen at the last successful image validation
+    size_t reserve=0;
+};
 struct DynUbo{uint64_t order,address;size_t copy;};
+// Vulkan handles may be reused after destruction. Persistent sets also compare
+// the allocation generation before reusing a descriptor containing a buffer.
 // Cross-frame memo (Claude C147): the memo lives per frame slot and survives submits. An entry is persistent when its set
 // holds no per-frame snapshot except dynamic uniform buffers (re-snapshotted on every hit, only the offset moves) and the
 // support / driver parameter blocks (recomputed on every hit, buffer must be the same arena buffer). Entries with storage
@@ -3986,9 +4019,9 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
                 else out.buffers.reserve(m.reserve);
                 for(auto &d:m.dyn){if(!d.uniform){
                         if(d.src==XBG_SOURCE_SUPPORT || d.src==XBG_SOURCE_DRIVER0 || d.src==XBG_SOURCE_DRIVER2){
-                            Buffer &blk=d.src==XBG_SOURCE_SUPPORT?support_block():driver_block(d.ns,d.bank);if(blk.buffer!=d.buffer){same=false;break;}out.keep(blk);offsets.push_back(uint32_t(blk.offset));}
+                            Buffer &blk=d.src==XBG_SOURCE_SUPPORT?support_block():driver_block(d.ns,d.bank);if(!blk.same_allocation(d.buffer,d.generation)){same=false;break;}out.keep(blk);offsets.push_back(uint32_t(blk.offset));}
                         else offsets.push_back(d.offset);continue;}
-                    if(fi>=fresh.size() || fresh[fi].first!=d.order || fresh[fi].second.buffer!=d.buffer){same=false;break;}offsets.push_back(uint32_t(fresh[fi].second.offset));++fi;}
+                    if(fi>=fresh.size() || fresh[fi].first!=d.order || !fresh[fi].second.same_allocation(d.buffer,d.generation)){same=false;break;}offsets.push_back(uint32_t(fresh[fi].second.offset));++fi;}
                 same=same && fi==fresh.size();
                 // 每个缓存项均核注册版本（包括 view）和存活图像；仅重建失效项。
                 // A registration may return to an earlier definition. Keep an immutable
@@ -4015,7 +4048,7 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
                 // Read-only storage ranges: refresh the snapshot (write-tracked resident copies only copy dirty pages); the set
                 // stays valid only if the range lands in the same buffer at the same offset as when the set was written.
                 if(same && m.persistent)for(auto &st:m.stor){snap_site=3;Buffer b=snapshot(st.base,st.bytes,properties.limits.minStorageBufferOffsetAlignment);snap_site=0;
-                    if(b.buffer!=st.buffer || b.offset!=st.offset){same=false;break;}}
+                    if(!b.same_allocation(st.buffer,st.generation) || b.offset!=st.offset){same=false;break;}}
                 if(same){
                 // 命中也走既有按 submit 节流的 CPU 内容复核，不强制重传。
                 // Hits retain get_image's bounded per-submit CPU checks, without forcing uploads.
@@ -4036,7 +4069,7 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
         DescMemo dm{out.entry,out.set,out.pipeline_layout,out.dynamic_offsets,desc_memo_images,desc_memo_dyn};dm.texel=desc_memo_texel;
         {size_t elements=0;for(unsigned st=0;st<5;st++)if(state.shader[st])for(auto &b:state.shader[st]->bindings)elements+=b.count;dm.reserve=elements*2+40;}
         dm.persistent=xmemo_enabled && memo_dyn_ok && out.written.empty();
-        for(auto &st:out.storage)dm.stor.push_back({st.first.first,st.first.second,st.second->buffer,st.second->offset});
+        for(auto &st:out.storage)dm.stor.push_back({st.first.first,st.first.second,st.second->buffer,st.second->offset,st.second->generation});
         for(auto &ti:dm.images)dm.tex_ids.push_back({ti.first->serial,ti.first->mem});
         for(auto &d:dm.dyn)if(!d.uniform && d.src!=XBG_SOURCE_SUPPORT && d.src!=XBG_SOURCE_DRIVER0 && d.src!=XBG_SOURCE_DRIVER2 && d.src!=XBG_SOURCE_C1)dm.persistent=false;
         if(dm.persistent){unsigned si=slot_index;VkDescriptorSetLayout lay=out.entry->layout;
@@ -4205,7 +4238,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                     }
                 }
                 need(n && n<=size_t(is_storage?properties.limits.maxStorageBufferRange:properties.limits.maxUniformBufferRange),"Descriptor range exceeds device limit");
-                if(write.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC){buffer_infos.push_back({buffer->buffer,0,n});if(desc_memo_recording)desc_memo_dyn.push_back({(uint64_t(b.binding)<<32)|element,buffer->buffer,uint32_t(buffer->offset+buffer_offset),b.source==XBG_SOURCE_UNIFORM,uint8_t(b.source),uint8_t(ns),uint8_t(b.source==XBG_SOURCE_DRIVER0?0:1)});dynamic_list.push_back({(uint64_t(b.binding)<<32)|element,uint32_t(buffer->offset+buffer_offset)});}
+                if(write.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC){buffer_infos.push_back({buffer->buffer,0,n});if(desc_memo_recording)desc_memo_dyn.push_back({(uint64_t(b.binding)<<32)|element,buffer->buffer,uint32_t(buffer->offset+buffer_offset),b.source==XBG_SOURCE_UNIFORM,uint8_t(b.source),uint8_t(ns),uint8_t(b.source==XBG_SOURCE_DRIVER0?0:1),buffer->generation});dynamic_list.push_back({(uint64_t(b.binding)<<32)|element,uint32_t(buffer->offset+buffer_offset)});}
                 else buffer_infos.push_back({buffer->buffer,buffer->offset+buffer_offset,n});write.pBufferInfo=&buffer_infos.back();
                 if(capture.active){char label[100];snprintf(label,sizeof(label),"st%u-bind%u-el%u-buffer",st,b.binding,element);capture_log("BUFFER label=%s shader=%s nvnStage=%u sourceKind=%u slot=%u guest=%p copied=%zu descriptorBytes=%zu bufferOffset=%zu",label,shader.key.c_str(),ns,b.source,slot,data,copy,n,buffer_offset);capture_data(label,static_cast<const uint8_t*>(buffer->mapped)+buffer_offset,n);}
                 if(capture_lut_inputs){
