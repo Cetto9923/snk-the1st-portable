@@ -7,6 +7,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class PointerDefaultsTests(unittest.TestCase):
+    def test_heap_tagging_preserves_existing_android_pointers(self):
+        source = (ROOT / "src/android/native/guest_boot_jni.cpp").read_text()
+        self.assertEqual(source.count("mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE)"), 2)
+        self.assertNotIn("PR_SET_TAGGED_ADDR_CTRL", source)
+
     def test_platform_default_and_marker(self):
         source = (ROOT / 'src/android/native/guest_boot_jni.cpp').read_text()
         start = source.index('        const std::string pointer_marker =')

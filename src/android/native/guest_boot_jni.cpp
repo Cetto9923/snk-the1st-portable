@@ -20,7 +20,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <malloc.h>
-#include <sys/prctl.h>
 #include <sys/system_properties.h>
 
 #ifndef M_BIONIC_SET_HEAP_TAGGING_LEVEL
@@ -28,9 +27,6 @@
 #endif
 #ifndef M_HEAP_TAGGING_LEVEL_NONE
 #define M_HEAP_TAGGING_LEVEL_NONE 0
-#endif
-#ifndef PR_SET_TAGGED_ADDR_CTRL
-#define PR_SET_TAGGED_ADDR_CTRL 55
 #endif
 
 #include <string>
@@ -87,10 +83,8 @@ void RedirectOutput(const std::string& path) {
 }
 
 void* GuestThreadMain(void* opaque) {
+    // Bionic retains the tagged-address ABI for pointers allocated before this call.
     mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
-#if defined(__aarch64__)
-    prctl(PR_SET_TAGGED_ADDR_CTRL, 0, 0, 0, 0);
-#endif
     GuestBootRequest* request = static_cast<GuestBootRequest*>(opaque);
     int app_pid = getpid();
     int guest_tid = CurrentThreadId();
@@ -228,10 +222,8 @@ static jlong StartGuest(JNIEnv* env,
                                                             jstring log_path, jlong quota,
                                                             jlong stack, jlong resources,
                                                             jobjectArray guest_args, jstring save_root) {
+    // Bionic retains the tagged-address ABI for pointers allocated before this call.
     mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
-#if defined(__aarch64__)
-    prctl(PR_SET_TAGGED_ADDR_CTRL, 0, 0, 0, 0);
-#endif
     pthread_mutex_lock(&g_boot_lock);
     if (g_boot_started) {
         pthread_mutex_unlock(&g_boot_lock);
