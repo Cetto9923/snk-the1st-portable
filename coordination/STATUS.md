@@ -1,6 +1,6 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-16T15:22:34.815486+00:00
+状态事件时间：2026-11-16T15:28:58.109297+00:00
 阶段：v1.0.3 published and verified; user-requested automatic optimization pause
 总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
@@ -48,7 +48,7 @@
 
 ## 独占写入
 
-- {"owner": "Codex", "task": "T87", "scope": ["src/graphics/nvn_device/nvn_backend_vulkan.c", "tests/device/test_profile_environment.py", "src/android/app/gamewindow/AndroidManifest.xml", "coordination/"]}
+- {"owner": "Codex", "task": "T87", "scope": ["src/graphics/nvn_device/nvn_backend_vulkan.c", "src/android/app/java/org/snk/the1st/GameActivity.java", "tests/device/test_profile_environment.py", "coordination/"]}
 
 ## 阻塞
 

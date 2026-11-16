@@ -1507,7 +1507,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         Log.i(TAG, "surface_changed format=" + format
                 + " width_px=" + width + " height_px=" + height);
-        long[] window = GameWindowNative.describeWindow();
+        long[] window = GameWindowNative.setSurface(holder.getSurface());
         if (window != null) {
             Log.i(TAG, "window_readback present=" + window[0]
                     + " pointer=0x" + Long.toHexString(window[1])

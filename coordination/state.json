@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-11-16T15:22:34.815486+00:00",
+  "updated_at": "2026-11-16T15:28:58.109297+00:00",
   "phase": "v1.0.3 published and verified; user-requested automatic optimization pause",
   "coordinator": "Codex",
   "integration_branch": "task/T71-submit-stall-counters",
@@ -29,8 +29,8 @@
       "task": "T87",
       "scope": [
         "src/graphics/nvn_device/nvn_backend_vulkan.c",
+        "src/android/app/java/org/snk/the1st/GameActivity.java",
         "tests/device/test_profile_environment.py",
-        "src/android/app/gamewindow/AndroidManifest.xml",
         "coordination/"
       ]
     }
@@ -1219,14 +1219,16 @@
         "src/graphics/nvn_device/nvn_backend_vulkan.c",
         "tests/device/test_profile_environment.py",
         "src/android/app/gamewindow/AndroidManifest.xml",
-        "coordination/"
+        "coordination/",
+        "src/android/app/java/org/snk/the1st/GameActivity.java"
       ],
       "acceptance": [
         "支持identity的所有设备使用窗口坐标呈现",
         "左右横屏及后台恢复画面方向和比例正常",
         "真实游戏读档、移动和菜单操作记录"
       ],
-      "recovery": "保留v1.0.6草稿及已安装包，原始数据和存档不覆盖"
+      "recovery": "保留v1.0.6草稿及已安装包，原始数据和存档不覆盖",
+      "checkpoint": "新会话接手7e360b2。修正残留tablet_profile编译失败，检查同一Surface resize后沿用旧2278x1537 swapchain导致3000x1920全屏拉伸。剧情切换后日志6–15FPS，白屏待复现。"
     }
   ],
   "blockers": [],

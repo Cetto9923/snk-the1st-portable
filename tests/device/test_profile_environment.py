@@ -131,6 +131,65 @@ int main(void) {
             subprocess.run([str(path / 'test')], check=True)
 
 
+    def test_surface_resize_rebuilds_before_acquiring_an_image(self):
+        source = (ROOT / 'src/graphics/nvn_device/nvn_backend_vulkan.c').read_text()
+        begin = source.index('    if (st->swapchain != VK_NULL_HANDLE &&',
+                             source.index('static int nvn_vulkan_present_image('))
+        end = source.index('    VkSemaphore acquire_sem', begin)
+        body = source[begin:end]
+        fixture = r"""#include <stdint.h>
+#include <assert.h>
+#include <stddef.h>
+#define VK_NULL_HANDLE 0
+#define NVN_PRESENT_SKIPPED 1
+struct State { int present_path_ready; int swapchain; void *surface; uint64_t window_generation; };
+static uint64_t generation = 1;
+static int destroyed, created;
+static int create_ok = 1;
+static uint64_t nso_host_native_window_generation(void) { return generation; }
+static void usleep(int delay) { (void)delay; }
+static void nvn_vulkan_destroy_window_surface(struct State *st, void *surface, int swapchain) {
+    (void)surface; (void)swapchain;
+    destroyed++; st->present_path_ready = 0; st->swapchain = 0;
+}
+static int nvn_vulkan_create_window_surface(struct State *st, void *window,
+                                          uint32_t *w, uint32_t *h, void **surface, void **swapchain) {
+    (void)window; (void)w; (void)h; (void)surface; (void)swapchain;
+    created++;
+    if (!create_ok) return 0;
+    st->present_path_ready = 1; st->swapchain = 1; st->window_generation = generation;
+    return 1;
+}
+static int prepare(struct State *st) {
+    struct State *device = st;
+    void *cur_win = st;
+""" + body + r"""
+    return 0;
+}
+int main(void) {
+    struct State state = {1, 1, NULL, 1};
+    assert(prepare(&state) == 0 && destroyed == 0 && created == 0);
+    generation = 2;
+    assert(prepare(&state) == 0 && destroyed == 1 && created == 1);
+    assert(state.window_generation == 2);
+    assert(prepare(&state) == 0 && destroyed == 1 && created == 1);
+    generation = 3; create_ok = 0;
+    assert(prepare(&state) == NVN_PRESENT_SKIPPED && destroyed == 2 && created == 2);
+    create_ok = 1;
+    assert(prepare(&state) == 0 && destroyed == 2 && created == 3);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / 'test.c').write_text(fixture)
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            str(path / 'test.c'), '-o', str(path / 'test')], check=True)
+            subprocess.run([str(path / 'test')], check=True)
+        activity = (ROOT / 'src/android/app/java/org/snk/the1st/GameActivity.java').read_text()
+        changed = activity[activity.index('    @Override public void surfaceChanged('):]
+        changed = changed[:changed.index('    @Override public void surfaceDestroyed(')]
+        self.assertIn('GameWindowNative.setSurface(holder.getSurface())', changed)
+
     def test_inline_gate_is_tablet_and_observed_gpu_only(self):
         source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
         anchor = source.index('vkGetPhysicalDeviceProperties(cfg.physical,&properties)')

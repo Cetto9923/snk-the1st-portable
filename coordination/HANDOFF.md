@@ -1166,3 +1166,12 @@
 - 源码754ddfb，新分支task/T87-landscape-transform。工作区因用户整理迁移到snk-the1st-portable，原community-release保留三项旧WIP，本任务在独立worktree开发。
 - 用户照片显示虚拟键横屏、游戏内容侧转拉伸。present为未预旋转blit，但旧代码仅tablet允许identity；现所有支持identity的surface走原平板路径。手机与平板、90/180/270及无identity回退组件测试4项通过，实际旋转和读档测试待执行。
 - 荣耀当前1.0.6/code8，抓到室内剧情有人物和背景，用户随后确认白屏已恢复。未确定瞬时发白根因。v1.0.6继续草稿，自动性能优化保持暂停。
+
+
+### T87 接手检查点与比例修复
+
+- 工作区迁移后的有效路径为 `/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116`，基线7e360b2，分支task/T87-landscape-transform。原任务连续Bad Request，本轮已读取原对话。修复残留tablet_profile导致的编译错误。
+- 旧包1.0.6/code8在荣耀A42BBB5109000333/PID24725，用2278x1537的旧swapchain铺到3000x1920。SurfaceFlinger实际scale x=1.3169/y=1.2492，用户比例变形得到验证。SurfaceChanged现重新发布window generation，present在acquire前按代际重建。未指定extent时从ANativeWindow取实际尺寸。原等比blit与黑边逻辑沿用。
+- 新包1.0.7-preview/code9，SHA256 dbe4ca7c44d789cc6220b8bd41866ace1b9e8e4915406c0fd028f733579819f9。同证书0203b980...覆盖安装/启动退出0。新日志generation2/swapchain3000x1920，1920x1080等比映射3000x1687、上下黑边116/117，标题及Continue确认框已视检。实际读档、窗口缩放/旋转及切换还在执行。
+- 原包及日志、完整源差异、逐帧CSV、SF、音频和热状态留在 `.local/publication/t87-resume/`。图形94项中93通过1私有输入skip、runtime11通过、profile5通过。首次tests/device全目录unittest发现不兼容需要CLI参数的脚本，已保存失败日志并改用该模块的正常入口。
+- 用户最新要求分辨率适配不同机器，原始比例保持，优化流畅度。旧进程场景切换后6–15FPS，SF实际6.699FPS。6帧GPU pass探针均指向3c2b8a10818baf41的118x1x1调度122880–124315us，相同shader76x1x1仅783–813us。不能把游戏提交尝试计数当最终显示帧率。白屏根因仍未确定，先前45秒录像实际只拍到标题标志，不能当切换复现。

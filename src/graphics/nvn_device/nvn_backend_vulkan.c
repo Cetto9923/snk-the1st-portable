@@ -28,9 +28,8 @@
 /* The Android surface and the present bits only exist when the platform is
  * declared before the Vulkan header. */
 #define VK_USE_PLATFORM_ANDROID_KHR
-/* The header is needed for the ANativeWindow type of the surface info. Its
- * functions live in libandroid.so, and this layer deliberately does not call
- * them: the size of the window comes from the surface instead. */
+/* Surface capabilities normally provide the drawable extent. Android window
+ * dimensions are the fallback when the surface leaves the extent undefined. */
 #include <android/native_window.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -109,6 +108,7 @@ typedef struct {
     uint32_t width;
     uint32_t height;
     uint32_t image_count;
+    uint64_t window_generation;
     VkImage *images;
     VkImageView *views;
     VkFramebuffer *framebuffers;
@@ -807,6 +807,7 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkResult result;
     uint32_t width, height;
+    uint64_t window_generation = nso_host_native_window_generation();
     uint32_t image_count;
     VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
     PFN_vkCreateAndroidSurfaceKHR create_android_surface;
@@ -863,9 +864,15 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
      * that range instead of being trusted blindly. */
     width = capabilities.currentExtent.width;
     height = capabilities.currentExtent.height;
-    if (capabilities.currentExtent.width != 0xFFFFFFFFu) {
-        if (width < capabilities.currentExtent.width) width = capabilities.currentExtent.width;
-        if (height < capabilities.currentExtent.height) height = capabilities.currentExtent.height;
+    if (width == UINT32_MAX) {
+        int window_width = ANativeWindow_getWidth((ANativeWindow *)native_window);
+        int window_height = ANativeWindow_getHeight((ANativeWindow *)native_window);
+        if (window_width <= 0 || window_height <= 0) {
+            vkDestroySurfaceKHR(st->instance, surface, NULL);
+            return 0;
+        }
+        width = (uint32_t)window_width;
+        height = (uint32_t)window_height;
     }
     if (width > capabilities.maxImageExtent.width) width = capabilities.maxImageExtent.width;
     if (height > capabilities.maxImageExtent.height) height = capabilities.maxImageExtent.height;
@@ -973,10 +980,7 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
      * swapchain with VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR for the same reason,
      * and falls back to the first mode the device reports when OPAQUE is not
      * offered. That fallback is kept here.
-     *
-     * Only the tablet profile changes. The handheld presents by rendering
-     * straight into the swapchain image, so no blit carries an alpha channel
-     * there, and its composite alpha stays exactly as it was. */
+     */
     if (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
         swapchain_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     } else if (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
@@ -990,10 +994,9 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
         }
     }
     fprintf(stderr, "[nvn] vulkan: composite alpha selected=%#x supported=%#x "
-                    "(tablet=%d; opaque game layer ignores the alpha of the copied frame)\n",
+                    "(opaque game layer ignores the alpha of the copied frame)\n",
             (unsigned)swapchain_info.compositeAlpha,
-            (unsigned)capabilities.supportedCompositeAlpha,
-            (tablet_profile && tablet_profile[0] == '1') ? 1 : 0);
+            (unsigned)capabilities.supportedCompositeAlpha);
     swapchain_info.presentMode = present_mode;
     swapchain_info.clipped = VK_TRUE;
     result = vkCreateSwapchainKHR(st->device, &swapchain_info, NULL, &swapchain);
@@ -1012,6 +1015,9 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
         return 0;
     }
 
+    st->window_generation = window_generation;
+    fprintf(stderr, "[nvn] window generation=%llu swapchain=%ux%u\n",
+            (unsigned long long)window_generation, width, height);
     st->present_timing_active = st->display_timing_enabled && present_mode == VK_PRESENT_MODE_FIFO_KHR;
     st->present_timing_id = 0;
     fprintf(stderr, "[nvn] vulkan: swapchain present timing active=%u\n", st->present_timing_active);
@@ -1212,6 +1218,14 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
         }
         usleep(16000);
         return NVN_PRESENT_SKIPPED; /* Drop frame gracefully while in background */
+    }
+
+    /* SurfaceChanged also publishes a generation when Android resizes the
+     * same native window. Some drivers keep acquiring the old buffers after
+     * a resize, so waiting only for OUT_OF_DATE can stretch the game frame. */
+    if (st->swapchain != VK_NULL_HANDLE &&
+        st->window_generation != nso_host_native_window_generation()) {
+        nvn_vulkan_destroy_window_surface(device, st->surface, st->swapchain);
     }
 
     if (!st->present_path_ready || st->swapchain == VK_NULL_HANDLE) {
