@@ -1,7 +1,7 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-16T16:04:19.160566+00:00
-阶段：荣耀无声、首幕切换白屏及性能排查中
+状态事件时间：2026-11-16T16:45:08.323775+00:00
+阶段：开场CG完整播放与音乐已确认，恢复草地显示并优化同点性能
 总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
 
@@ -49,7 +49,7 @@
 
 ## 独占写入
 
-- {"owner": "Codex", "task": "T88", "scope": ["src/graphics/nvn_vulkan/engine/xbg_game.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h", "coordination/", "src/runtime/hle/movie_decoder.cpp", "src/runtime/hle/audio_bridge.c"]}
+- {"owner": "Codex", "task": "T88", "scope": ["src/graphics/nvn_vulkan/engine/xbg_game.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h", "coordination/", "src/runtime/hle/movie_decoder.cpp", "src/runtime/hle/audio_bridge.c", "src/runtime/hle/guest_process.c", "src/runtime/hle/snk_hle_media.c", "tests/runtime/", "src/runtime/hle/audio_bridge.h"]}
 
 ## 阻塞
 

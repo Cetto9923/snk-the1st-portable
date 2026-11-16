@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <limits.h>
+#include <math.h>
 #include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -52,6 +53,7 @@ _Static_assert(sizeof(audio_timing_row)==64 && offsetof(audio_timing,rows)==64,
 typedef struct {
     void *key, *event;
     int channels, rate;
+    float volume;
     _Atomic int state;
     _Atomic int device_changed;
     pthread_mutex_t mutex;
@@ -135,6 +137,15 @@ static void release_buffer(audio_output *out,audio_buffer *buffer) {
     if (out->rt-out->rh>=64) {fputs("[audio] released queue overflow\n",stderr);abort();}
     out->released[out->rt++%64]=buffer;
     out->stats.released_buffers++;
+}
+static void apply_volume(int16_t *pcm,size_t samples,float volume) {
+    if(volume==1.0f)return;
+    for(size_t i=0;i<samples;++i) {
+        double sample=(double)pcm[i]*volume;
+        if(sample>INT16_MAX)sample=INT16_MAX;
+        if(sample<INT16_MIN)sample=INT16_MIN;
+        pcm[i]=(int16_t)sample;
+    }
 }
 static void scan_written(audio_output *out,const int16_t *pcm,uint64_t frames) {
     uint64_t samples=frames*(unsigned)out->channels;
@@ -347,6 +358,7 @@ static void *audio_transport_worker(void *argument) {
             pthread_cond_timedwait(&out->condition,&out->mutex,&when);continue;
         }
         uint32_t ask=ffrs_audio_fifo_peek(&out->fifo,scratch,1024);
+        apply_volume(scratch,(size_t)ask*out->channels,out->volume);
         out->transport_busy=1;uint64_t begin=audio_timing_begin(out);
         pthread_mutex_unlock(&out->mutex);
         aaudio_result_t wrote=AAudioStream_write(out->stream,scratch,(int32_t)ask,100000000ll);
@@ -396,6 +408,7 @@ static void *audio_worker(void *argument) {
         uint64_t position=0;
 #if defined(__ANDROID__)
         uint64_t frames=buffer->bytes/(2u*out->channels);
+        int16_t scratch[1024*8];
 
         if (atomic_exchange(&out->device_changed, 0) || !out->stream) {
             if (open_aaudio_stream(out) == AAUDIO_OK && out->stream) {
@@ -420,10 +433,19 @@ static void *audio_worker(void *argument) {
             }
 
             int32_t ask=(int32_t)(frames-position>1024?1024:frames-position);
+            const int16_t *pcm=(const int16_t*)buffer->data+position*out->channels;
+            pthread_mutex_lock(&out->mutex);
+            float volume=out->volume;
+            pthread_mutex_unlock(&out->mutex);
+            if(volume!=1.0f) {
+                memcpy(scratch,pcm,(size_t)ask*out->channels*sizeof(*pcm));
+                apply_volume(scratch,(size_t)ask*out->channels,volume);
+                pcm=scratch;
+            }
             int64_t timeout_ns = 100000000ll; /* 100ms: generous for Bluetooth A2DP packet scheduling */
 
             uint64_t write_begin=audio_timing_begin(out);
-            aaudio_result_t wrote=AAudioStream_write(out->stream,(const int16_t*)buffer->data+position*out->channels,ask,timeout_ns);
+            aaudio_result_t wrote=AAudioStream_write(out->stream,pcm,ask,timeout_ns);
             uint64_t write_end=write_begin?audio_now_ns():0;
             pthread_mutex_lock(&out->mutex);out->stats.write_calls++;
             audio_timing_record(out,3,write_begin,write_end,wrote,(uint32_t)ask);
@@ -456,7 +478,7 @@ static void *audio_worker(void *argument) {
                 pthread_mutex_unlock(&out->mutex);
                 usleep(1000);
             } else {
-                scan_written(out,(const int16_t*)buffer->data+position*out->channels,(uint32_t)wrote);
+                scan_written(out,pcm,(uint32_t)wrote);
                 if(wrote>0&&(!out->last_log_frames||out->stats.frames_written-out->last_log_frames>=(uint64_t)out->rate)){
                     log_stats(out,"progress");out->last_log_frames=out->stats.frames_written;
                 }
@@ -487,7 +509,7 @@ static uint32_t open_output_event(void *key,void *event,const void *parameter) {
     if(rate<8000 || rate>192000 || channels>8)return 0x2a2;
     audio_output *out=calloc(1,sizeof(*out));if(!out)return 0x2a2;
     atomic_init(&out->timing,NULL);
-    out->key=key;out->event=event;out->rate=rate;out->channels=channels;
+    out->key=key;out->event=event;out->rate=rate;out->channels=channels;out->volume=1.0f;
     pthread_mutex_lock(&audio_lock);
     if(platform_directory[0]){
         char marker[PATH_MAX];int n=snprintf(marker,sizeof marker,"%s/gfx-audio-paced-transport",platform_directory);
@@ -610,6 +632,22 @@ static int get_rate(const void *key) {audio_output *out=find_output(key);return 
 static int get_channels(const void *key) {audio_output *out=find_output(key);return out?out->channels:0;}
 static int get_format(const void *key) {return find_output(key)?2:0;}
 static int get_state(const void *key) {audio_output *out=find_output(key);return out?(atomic_load(&out->state)?0:1):1;}
+static unsigned get_buffer_count(const void *key) {
+    audio_output *out=find_output(key);
+    if(!out)return 0;
+    pthread_mutex_lock(&out->mutex);
+    unsigned count=out->pt-out->ph+(unsigned)out->busy;
+    pthread_mutex_unlock(&out->mutex);
+    return count;
+}
+int ffrs_audio_set_output_volume(const void *key,float volume) {
+    audio_output *out=find_output(key);
+    if(!out || !isfinite(volume) || volume<0.0f)return -1;
+    pthread_mutex_lock(&out->mutex);
+    out->volume=volume;
+    pthread_mutex_unlock(&out->mutex);
+    return 0;
+}
 static const char *get_name(const void *key) {return find_output(key)?(const char*)key+16:"";}
 static void buffer_info(audio_buffer *b,void *data,uint64_t cap,uint64_t bytes) {if(b){b->data=data;b->capacity=cap;b->bytes=bytes;}}
 static void *buffer_data(const audio_buffer *b) {return b?b->data:NULL;}
@@ -744,6 +782,7 @@ uint64_t ffrs_audio_lookup(const char *name, unsigned *arguments, unsigned *retu
     A("_ZN2nn5audio23GetAudioOutChannelCountEPKNS0_8AudioOutE",get_channels,1,1)
     A("_ZN2nn5audio23GetAudioOutSampleFormatEPKNS0_8AudioOutE",get_format,1,1)
     A("_ZN2nn5audio16GetAudioOutStateEPKNS0_8AudioOutE",get_state,1,1)
+    A("_ZN2nn5audio22GetAudioOutBufferCountEPKNS0_8AudioOutE",get_buffer_count,1,1)
     A("_ZN2nn5audio15GetAudioOutNameEPKNS0_8AudioOutE",get_name,1,1)
     A("_ZN2nn5audio21SetAudioOutBufferInfoEPNS0_14AudioOutBufferEPvmm",buffer_info,4,0)
     A("_ZN2nn5audio28GetAudioOutBufferDataPointerEPKNS0_14AudioOutBufferE",buffer_data,1,1)

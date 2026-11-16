@@ -948,9 +948,9 @@ static uint64_t snk_audio_trace_sink_remove(void *config, void *sink, void *fina
     return 0;
 }
 
-/* Preserve the existing output-volume stub result while capturing the
- * requested scalars. The transport still receives the same PCM bytes. */
+/* Keep the graph trace and apply the title's gain to its owned AudioOut. */
 static uint64_t snk_audio_trace_audio_out_volume(void *key, float gain) {
+    ffrs_audio_set_output_volume(key,gain);
     pthread_mutex_lock(&s_audio_lock);
     s_graph_audio_out_key = key;
     s_graph_audio_out_volume = gain;

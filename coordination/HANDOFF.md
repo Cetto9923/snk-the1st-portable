@@ -1187,3 +1187,13 @@
 - 当前完整runtime13项通过，先前图形94中93通过1skip。所有产物在.local/publication/t87-resume，源补丁及源HEAD留存。新源码最终运行范围待后续记录。
 
 - 后续观察：e049补齐NVN sync后OP仍白屏，因此同步缺口不构成已确认根因，未声称修复通过。当前新增每decoder input/callback/acquire/release计数定位时序，原始录像和日志保留。SPIRV通用性能passes因收益不足及76group退化已撤出产品源码，实验patch保存于source-before-optimizer-removal.patch。
+
+## 2026-11-17 T88 开场 CG 音频与调度检查点
+
+- 精确复现 New Game → 童年首幕 → START/X 跳到下一场景 → `sora_1st_op.mp4`。此前视频持续解码与释放，GetOutput 仅取首尾帧。主程序反汇编和一次性栈诊断显示影片调度把视频判为迟到，样本时间差221ms。原始日志、调用栈与诊断源码补丁保留于 `.local/publication/t87-resume/`，原始游戏素材不入库。
+- 根因是 typed resolver 先命中 `snk_hle_media_table.c` 的 AudioOut 通用占位条目，真实输出桥接被遮蔽。AudioOut 的打开、启动、缓冲提交和领取都未建立真实队列。将现有真实 AudioOut 优先于该表，并补齐 GetAudioOutBufferCount 的 pending+active 计数，复用已有输出工作线程和事件。Extractor fps 与 CRI VP9 milli-fps 单位分开，H.264 使用系统解码器并保留软件创建回退。
+- 装机路由验证包 `snk-the1st-1.0.7-cg-audio-route-arm64.apk` SHA256 `7267052bac82b655938753d31dd6e22c1ad9eaf474022880c5f2cebd5ae14122`。荣耀 A42BBB5109000333 真实开场 CG 完整播放约109秒后进入成年艾丝蒂尔剧情，输出5234880个48kHz音频帧。用户明确确认能听到 CG 音乐。视频纹理已连续更新至frame3000/PTS100.266833秒，录屏 `cg-route-real-playback.mp4`，`cg-route-complete.log` 与 `cg-route-frame.csv`。三个300帧窗口均299次不同image_writer，实际约29.999FPS。该结论仅覆盖这段CG和已记录流程。
+- 后续音量候选让原 SetAudioOutVolume 图诊断同步应用到真实输出，在自有PCM副本上缩放和饱和，原guest缓冲不写。17项runtime组件测试通过，日志 `runtime-final-tests.log`。构建 `snk-the1st-1.0.7-cg-volume-arm64.apk` SHA256 `aa75427a89ec330c39dbb99d02adec5badf4e4a2ae17e21dc7dc5ec639a16ba6`。首次启动2秒发生 ART JIT/Mutex SIGABRT，尚未加载草地shader，证据 `scalar-restored-crash.txt`，相同包重试中。
+- 性能对照把 gfx-grass-scalar 临时设0后，用户在当前家外草地报告闪烁。已设回1并覆盖重启。既有 C43/C44 明确记载相同原聚合路径会掉草/闪烁，不能再以该路径的8ms调度作为正确优化结果。原逐实例计数的同类118组旧调度约123ms，继续保持正确显示优化。
+- 通过游戏SAVE → 新建保存资料 → 是，新增独立 save009 保留用户当前家外草地位置。原save000–008与015保留。后续按正常Continue/Load Game读回save009，不能覆盖现有槽。当前图形诊断pass采样会影响resident快路径，采样后必须重启再测正常移动。
+- 比例修复 `0197f5e` 与默认有声路径 `9111c69` 继续保留。尚未完成草地同点流畅度验收与跨机比例实测。

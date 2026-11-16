@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-11-16T16:04:19.160566+00:00",
-  "phase": "荣耀无声、首幕切换白屏及性能排查中",
+  "updated_at": "2026-11-16T16:45:08.323775+00:00",
+  "phase": "开场CG完整播放与音乐已确认，恢复草地显示并优化同点性能",
   "coordinator": "Codex",
   "integration_branch": "task/T71-submit-stall-counters",
   "baseline": {
@@ -33,7 +33,11 @@
         "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h",
         "coordination/",
         "src/runtime/hle/movie_decoder.cpp",
-        "src/runtime/hle/audio_bridge.c"
+        "src/runtime/hle/audio_bridge.c",
+        "src/runtime/hle/guest_process.c",
+        "src/runtime/hle/snk_hle_media.c",
+        "tests/runtime/",
+        "src/runtime/hle/audio_bridge.h"
       ]
     }
   ],
@@ -1255,7 +1259,11 @@
         "src/graphics/nvn_vulkan/engine/xbg_game.cpp",
         "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp",
         "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h",
-        "coordination/"
+        "coordination/",
+        "src/runtime/hle/guest_process.c",
+        "src/runtime/hle/movie_decoder.cpp",
+        "src/runtime/hle/audio_bridge.c",
+        "tests/runtime/"
       ],
       "acceptance": [
         "保持计算结果和原始游戏行为",
@@ -1263,7 +1271,7 @@
         "原始SF和工作帧证据"
       ],
       "recovery": "已归档旧APK和dbe4横屏包，沿用签名覆盖，原游戏数据与存档保留",
-      "checkpoint": "用户确认默认音频路径测试有声。影片补齐sync后仍只输出首尾帧，继续诊断领取/释放时序。SPIRV通用优化收益不足已撤出产品源码，原始实验补丁保留。开始原聚合计数路径诊断对照，marker0仅实验。"
+      "checkpoint": "开场CG路由包7267052b已完整播放109秒，用户确认CG音乐，实际独立工作帧约30FPS。17项runtime组件通过。音量候选aa75427a首次ART JIT启动abort后同包重试。草地实验scalar0闪烁已恢复1，新增独立save009保存当前家外位置，同点性能仍待优化。"
     }
   ],
   "blockers": [],

@@ -41,12 +41,12 @@ constexpr uint32_t OK=0,UNKNOWN=0x1000,STATE=0x1006,SHORT_BUFFER=0x100a,
     END_OF_STREAM=0x2000;
 enum Kind { I32=0,I64=1,SIZE=2,FLOAT=3,DOUBLE=4,POINTER=5,STRING=6,RECT=7,BYTES=8 };
 struct Value {Kind kind=I32;int64_t number=0;std::string text;std::array<int,4> rect{};std::vector<uint8_t> bytes;};
-struct Metadata {std::map<std::string,Value> values;};
+struct Metadata {std::map<std::string,Value> values;bool frame_rate_in_milli=false;};
 struct MediaData {Metadata *impl;};
 static_assert(sizeof(MediaData)==8,"MediaData object ABI");
 void md_ctor(MediaData *m) {m->impl=new Metadata;}
 void md_dtor(MediaData *m) {if(m)delete m->impl;}
-void md_clear(MediaData *m) {if(m&&m->impl)m->impl->values.clear();}
+void md_clear(MediaData *m) {if(m&&m->impl)*m->impl=Metadata{};}
 void md_copy(MediaData *m,const MediaData *from) {m->impl=new Metadata;if(from&&from->impl)*m->impl=*from->impl;}
 MediaData *md_assign(MediaData *m,const MediaData *from) {if(m&&m!=from&&m->impl&&from&&from->impl)*m->impl=*from->impl;return m;}
 Value *md_put(MediaData *m,const char *key,Kind kind) {
@@ -82,8 +82,8 @@ AMediaFormat *format_make(const Metadata &m) {
     AMediaFormat *f=AMediaFormat_new();if(!f)return nullptr;
     for(auto &p:m.values){auto &v=p.second;
         if(v.kind==I32){
-            /* Nintendo movie/CRI pass milli-frames per second, main5e177cc. */
-            if(p.first=="frame-rate")AMediaFormat_setFloat(f,p.first.c_str(),float(v.number)/1000.0f);
+            /* Extractor metadata uses fps. The CRI VP9 helper receives milli-fps. */
+            if(p.first=="frame-rate")AMediaFormat_setFloat(f,p.first.c_str(),float(v.number)/(m.frame_rate_in_milli?1000.0f:1.0f));
             else AMediaFormat_setInt32(f,p.first.c_str(),int32_t(v.number));
         } else if(v.kind==I64)AMediaFormat_setInt64(f,p.first.c_str(),v.number);
         else if(v.kind==STRING)AMediaFormat_setString(f,p.first.c_str(),v.text.c_str());
@@ -197,12 +197,13 @@ uint32_t configure(Decoder *self,const MediaData *metadata) {
     }
     AMediaCodec *codec = nullptr;
     const char *preferred = nullptr;
+    if (d->type == 1) codec = AMediaCodec_createDecoderByType(mime);
     if (d->type == 1) preferred = "c2.android.avc.decoder";
     else if (d->type == 2) preferred = "c2.android.vp8.decoder";
     else if (d->type == 3) preferred = "c2.android.vp9.decoder";
     else if (d->type == 4) preferred = "c2.android.aac.decoder";
     else if (d->type == 5) preferred = "c2.android.vorbis.decoder";
-    if (preferred) {
+    if (!codec && preferred) {
         codec = AMediaCodec_createCodecByName(preferred);
         if (codec) fprintf(stderr, "[movie] created preferred software codec: %s\n", preferred);
     }
@@ -448,6 +449,7 @@ uint32_t buffer_format(Decoder *self,int index,MediaData *out) {
 uint32_t output_with_format(Decoder *self,int index,Buffer *out,MediaData *format) {uint32_t r=get_output(self,index,out);return r?r:buffer_format(self,index,format);}
 bool vp9_configuration(int w,int h,int fps,MediaData *out) {
     if(!out||!out->impl)return false;md_string(out,"mime","video/x-vnd.on2.vp9");md_i32(out,"width",w);md_i32(out,"height",h);md_i32(out,"frame-rate",fps);
+    out->impl->frame_rate_in_milli=true;
     if(w>0&&h>0&&uint64_t(w)*h<=INT_MAX)md_i32(out,"max-input-size",w*h);return true;
 }
 /* main5e16f44 receives NAL bytes without the 3/4-byte Annex-B start code. */

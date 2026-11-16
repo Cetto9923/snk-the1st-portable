@@ -1410,6 +1410,10 @@ uint64_t guest_process_resolve(uint32_t index,const char *name) {
     if (snk) return snk;
     uint64_t libcxx = snk_libcxx_lookup(name, NULL, NULL);
     if (libcxx) return libcxx;
+    /* AudioOut has an owned playback queue. Resolve it before the legacy
+     * media table's generic AudioOut entries, which have no playback state. */
+    uint64_t audio = ffrs_audio_lookup(name, NULL, NULL);
+    if (audio) return audio;
     uint64_t media = snk_hle_media_lookup(name, NULL, NULL, NULL, NULL, NULL);
     if (media) return media;
     uint64_t component = ffrs_sdk_component_lookup(name, NULL, NULL);
@@ -1421,8 +1425,6 @@ uint64_t guest_process_resolve(uint32_t index,const char *name) {
     if (movie) return movie;
     movie = ffrs_multiwait_lookup(name, NULL, NULL);
     if (movie) return movie;
-    uint64_t audio = ffrs_audio_lookup(name, NULL, NULL);
-    if (audio) return audio;
     static const char *const typed[]={
         "_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE","nnfsSetAllocator",
         "_ZN2nn2fs22QueryMountRomCacheSizeEPm","nnfsQueryMountRomCacheSize",

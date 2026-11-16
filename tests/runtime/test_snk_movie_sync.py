@@ -7,6 +7,62 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class MovieSyncTests(unittest.TestCase):
+    def test_extractor_fps_and_cri_milli_fps_remain_distinct(self):
+        decoder = (ROOT / 'src/runtime/hle/movie_decoder.cpp').read_text()
+        metadata = decoder[decoder.index('enum Kind '):decoder.index('void format_read(')]
+        make_format = decoder[decoder.index('AMediaFormat *format_make('):
+                              decoder.index('struct Buffer {')]
+        begin = decoder.index('bool vp9_configuration(')
+        vp9 = decoder[begin:decoder.index('/* main5e16f44', begin)]
+        program = r'''
+#include <array>
+#include <cassert>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+struct AMediaFormat { float frame_rate = 0; };
+AMediaFormat *AMediaFormat_new() { return new AMediaFormat; }
+void AMediaFormat_setFloat(AMediaFormat *format, const char *, float value) {
+    format->frame_rate = value;
+}
+void AMediaFormat_setInt32(AMediaFormat *, const char *, int32_t) {}
+void AMediaFormat_setInt64(AMediaFormat *, const char *, int64_t) {}
+void AMediaFormat_setString(AMediaFormat *, const char *, const char *) {}
+void AMediaFormat_setBuffer(AMediaFormat *, const char *, const void *, size_t) {}
+''' + metadata + make_format + vp9 + r'''
+int main() {
+    MediaData extractor, cri, copied;
+    md_ctor(&extractor); md_ctor(&cri);
+    md_i32(&extractor, "frame-rate", 30);
+    auto *format = format_make(*extractor.impl);
+    assert(format->frame_rate == 30.0f); delete format;
+    assert(vp9_configuration(1920, 1080, 29970, &cri));
+    format = format_make(*cri.impl);
+    assert(std::abs(format->frame_rate - 29.97f) < 0.0001f); delete format;
+    md_copy(&copied, &cri);
+    format = format_make(*copied.impl);
+    assert(std::abs(format->frame_rate - 29.97f) < 0.0001f); delete format;
+    md_assign(&copied, &extractor);
+    format = format_make(*copied.impl);
+    assert(format->frame_rate == 30.0f); delete format;
+    md_clear(&cri); md_i32(&cri, "frame-rate", 60);
+    format = format_make(*cri.impl);
+    assert(format->frame_rate == 60.0f); delete format;
+    md_dtor(&extractor); md_dtor(&cri); md_dtor(&copied);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            source = path / 'movie_rate.cpp'
+            source.write_text(program)
+            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', str(source), '-o', str(path / 'test')],
+                           check=True, capture_output=True)
+            subprocess.run([str(path / 'test')], check=True, capture_output=True)
+
     def test_texture_upload_completes_before_publishing_client_sync(self):
         engine = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
         begin = engine.index('    provenance_write(image,__LINE__);commands.finish();',
