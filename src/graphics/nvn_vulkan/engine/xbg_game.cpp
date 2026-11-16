@@ -83,6 +83,7 @@ extern "C" __attribute__((weak)) int xbg_host_command_callback(cmd_t *c,size_t n
 #include <unistd.h>
 #include <dlfcn.h>
 #include <map>
+#include <set>
 #include <new>
 #include <type_traits>
 #include <unordered_map>
@@ -1685,20 +1686,38 @@ enum State:uint8_t{EMPTY,CACHED,VOLATILE,UNTRACKED};
 struct Entry{Buffer buffer;uint64_t stamp=0,filled=0,retry=0;State state=EMPTY;};
 struct KeyHash{size_t operator()(const std::pair<uint64_t,uint64_t> &k)const{uint64_t x=k.first*0x9E3779B97F4A7C15ull^k.second*0xC2B2AE3D27D4EB4Full;return size_t(x^(x>>29));}};
 std::unordered_map<std::pair<uint64_t,uint64_t>,Entry,KeyHash> map;Arena arena;
+// Pool destruction needs an address range lookup, while draws keep exact hash
+// lookups. The longest range bounds the possible overlaps preceding the pool.
+std::set<std::pair<uint64_t,uint64_t>> ranges;
+uint64_t longest_range=0;
+Entry &entry(uint64_t address,size_t bytes){
+    const auto key=std::make_pair(address,uint64_t(bytes));
+    auto inserted=map.try_emplace(key);
+    if(inserted.second){ranges.insert(key);longest_range=std::max(longest_range,uint64_t(bytes));}
+    return inserted.first->second;
+}
 size_t live(){return map.size();}
 void release(){
     for(auto &chunk:arena.chunks)Arena::destroy(chunk);
-    arena.chunks.clear();arena.current=0;arena.used_total=0;arena.peak=0;map.clear();
+    arena.chunks.clear();arena.current=0;arena.used_total=0;arena.peak=0;map.clear();ranges.clear();longest_range=0;
 }
 VkDeviceSize arena_bytes(){return arena.used_total;}
 bool overlaps_wtrack(uint64_t a,uint64_t n){unsigned k=wtrack::nregions.load(std::memory_order_acquire);
     for(unsigned i=0;i<k;i++){uint64_t b=wtrack::regions[i].begin.load(std::memory_order_relaxed),e=wtrack::regions[i].end.load(std::memory_order_relaxed);if(a<e && a+n>b)return true;}return false;}
-void flush(){if(arena.chunks.empty() && map.empty())return;std::vector<ArenaChunk> old;old.swap(arena.chunks);arena.current=0;arena.used_total=0;arena.peak=0;map.clear();++flushes;
+void flush(){if(arena.chunks.empty() && map.empty())return;std::vector<ArenaChunk> old;old.swap(arena.chunks);arena.current=0;arena.used_total=0;arena.peak=0;map.clear();ranges.clear();longest_range=0;++flushes;
     retire_handle([old]()mutable{for(auto &c:old)Arena::destroy(c);});}   // after the recording slot retires, no submission reads them
-void drop_pool(uint64_t base,uint64_t bytes){for(auto it=map.begin();it!=map.end();){if(it->first.first<base+bytes && it->first.first+it->first.second>base)it=map.erase(it);else ++it;}}
+void drop_pool(uint64_t base,uint64_t bytes){
+    auto it=ranges.lower_bound({base>longest_range?base-longest_range:0,0});
+    while(it!=ranges.end() && (it->first<base || it->first-base<bytes)){
+        if(xbg_wb_overlaps(base,bytes,it->first,it->second)){
+            map.erase(*it);
+            it=ranges.erase(it);
+        }else ++it;
+    }
+}
 bool lookup(uint64_t address,size_t bytes,Buffer &out){
     if(bytes<min_bytes || !nvn_dirty_since || !nvn_dirty_tracked || !nvn_dirty_protect || !nvn_dirty_now)return false;
-    const void *p=reinterpret_cast<const void*>(uintptr_t(address));Entry &e=map[{address,uint64_t(bytes)}];
+    const void *p=reinterpret_cast<const void*>(uintptr_t(address));Entry &e=entry(address,bytes);
     if(e.state==VOLATILE || e.state==UNTRACKED){if(slot_serial<e.retry)return false;e.state=EMPTY;}
     if(e.state==CACHED){
         if(!nvn_dirty_since(p,bytes,e.stamp)){++hits;hit_bytes+=bytes;out=e.buffer;return true;}
@@ -1707,7 +1726,7 @@ bool lookup(uint64_t address,size_t bytes,Buffer &out){
     }
     if(!nvn_dirty_tracked(p,bytes) || overlaps_wtrack(address,bytes)){e.state=UNTRACKED;e.retry=slot_serial+retry_after;++untracked;return false;}
     if(arena.used_total+bytes>budget)flush();
-    Entry &f=map[{address,uint64_t(bytes)}];   // flush() may have cleared the map
+    Entry &f=entry(address,bytes);   // flush() may have cleared the map and range index
     uint64_t stamp=nvn_dirty_now();nvn_dirty_protect(p,bytes);
     Buffer b=arena.alloc(bytes);memcpy(b.mapped,p,bytes);b.flush();
     f.buffer=b;f.stamp=stamp;f.filled=slot_serial;f.state=CACHED;++fills;fill_bytes+=bytes;out=b;return true;
