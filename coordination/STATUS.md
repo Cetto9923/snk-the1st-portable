@@ -1,7 +1,7 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-16T15:28:58.109297+00:00
-阶段：v1.0.3 published and verified; user-requested automatic optimization pause
+状态事件时间：2026-11-16T16:04:19.160566+00:00
+阶段：荣耀无声、首幕切换白屏及性能排查中
 总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
 
@@ -45,10 +45,11 @@
 | T85 | ANDROID | in_progress | Codex | T83 | 无额外门禁 | task/T84-oneplus-crash |
 | T86 | RELEASE | blocked | Codex | T85 | 无额外门禁 | task/T86-release-106 |
 | T87 | GRAPHICS | in_progress | Codex | T83 | 无额外门禁 | task/T87-landscape-transform |
+| T88 | GRAPHICS | in_progress | Codex | T83 | 无额外门禁 | task/T87-landscape-transform |
 
 ## 独占写入
 
-- {"owner": "Codex", "task": "T87", "scope": ["src/graphics/nvn_device/nvn_backend_vulkan.c", "src/android/app/java/org/snk/the1st/GameActivity.java", "tests/device/test_profile_environment.py", "coordination/"]}
+- {"owner": "Codex", "task": "T88", "scope": ["src/graphics/nvn_vulkan/engine/xbg_game.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h", "coordination/", "src/runtime/hle/movie_decoder.cpp", "src/runtime/hle/audio_bridge.c"]}
 
 ## 阻塞
 

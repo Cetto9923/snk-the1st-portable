@@ -3136,7 +3136,8 @@ VkShaderModule load_module(const std::string &key,uint32_t vertex_kinds=0){
     std::vector<uint8_t> b;if(!read_shader_bundle(key,b,nullptr))return VK_NULL_HANDLE;
     xbg_shader_header h;memcpy(&h,b.data(),sizeof(h));if(h.magic!=0x31534758 || h.version!=1 || h.spirv_bytes%4)return VK_NULL_HANDLE;
     size_t off=sizeof(h)+size_t(h.binding_count)*sizeof(xbg_shader_binding)+size_t(h.input_count)*4+h.c1_bytes;if(off+h.spirv_bytes!=b.size())return VK_NULL_HANDLE;
-    std::vector<uint32_t> w(h.spirv_bytes/4);memcpy(w.data(),b.data()+off,h.spirv_bytes);spv_override(key,w);boss_interface_rewrite(w,h.stage,key.c_str(),"warm");snk_counter_rewrite(w,h.stage,key.c_str(),"warm");histogram_sync_rewrite(w,h.stage,key.c_str(),"warm");stencil_rewrite(w,h.stage,key.c_str(),"warm");
+    std::vector<uint32_t> w(h.spirv_bytes/4);memcpy(w.data(),b.data()+off,h.spirv_bytes);spv_override(key,w);
+    boss_interface_rewrite(w,h.stage,key.c_str(),"warm");snk_counter_rewrite(w,h.stage,key.c_str(),"warm");histogram_sync_rewrite(w,h.stage,key.c_str(),"warm");stencil_rewrite(w,h.stage,key.c_str(),"warm");
 #ifdef XBG_HAVE_SPIRV_OPT
     honor_inline_rewrite(w,key,"warm");
 #endif
@@ -7578,6 +7579,7 @@ extern "C" int xbg_game_texture_write_rgba(const void *texture,const uint8_t *rg
     image.transition(commands.command,VK_IMAGE_LAYOUT_GENERAL);
     image.uploaded=true;image.gpu_written=true;image.last_write=++write_seq;
     provenance_write(image,__LINE__);commands.finish();
+    complete_all();
     return 0;
 }
 extern "C" void *xbg_host_command_memory(cmd_t *owner,size_t n){gfx_drain();std::lock_guard<std::recursive_mutex> lock(mutex);need(n<=64*1024*1024 && host_bytes+n<=256ull*1024*1024,"Host command memory cap reached; finalize handles before reusing");auto p=std::make_unique<uint8_t[]>(n);void *out=p.get();host_ranges[uintptr_t(out)]=n;host_segments.push_back({owner,std::move(p),n});host_bytes+=n;return out;}

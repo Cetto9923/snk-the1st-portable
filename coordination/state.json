@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-11-16T15:28:58.109297+00:00",
-  "phase": "v1.0.3 published and verified; user-requested automatic optimization pause",
+  "updated_at": "2026-11-16T16:04:19.160566+00:00",
+  "phase": "荣耀无声、首幕切换白屏及性能排查中",
   "coordinator": "Codex",
   "integration_branch": "task/T71-submit-stall-counters",
   "baseline": {
@@ -26,12 +26,14 @@
   "active_writers": [
     {
       "owner": "Codex",
-      "task": "T87",
+      "task": "T88",
       "scope": [
-        "src/graphics/nvn_device/nvn_backend_vulkan.c",
-        "src/android/app/java/org/snk/the1st/GameActivity.java",
-        "tests/device/test_profile_environment.py",
-        "coordination/"
+        "src/graphics/nvn_vulkan/engine/xbg_game.cpp",
+        "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp",
+        "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h",
+        "coordination/",
+        "src/runtime/hle/movie_decoder.cpp",
+        "src/runtime/hle/audio_bridge.c"
       ]
     }
   ],
@@ -1229,6 +1231,39 @@
       ],
       "recovery": "保留v1.0.6草稿及已安装包，原始数据和存档不覆盖",
       "checkpoint": "新会话接手7e360b2。修正残留tablet_profile编译失败，检查同一Surface resize后沿用旧2278x1537 swapchain导致3000x1920全屏拉伸。剧情切换后日志6–15FPS，白屏待复现。"
+    },
+    {
+      "id": "T88",
+      "role": "GRAPHICS",
+      "owner": "Codex",
+      "status": "in_progress",
+      "branch": "task/T87-landscape-transform",
+      "objective": "定位荣耀剧情切换白屏及6FPS，优化已测3c2b8a计算瓶颈",
+      "inputs": [
+        "0197f5e",
+        "荣耀旧进程6帧GPU pass原始采样",
+        "用户固定原始比例与流畅度要求"
+      ],
+      "outputs": [
+        "同场景性能对照",
+        "候选APK和准确验收范围"
+      ],
+      "dependencies": [
+        "T83"
+      ],
+      "write_scope": [
+        "src/graphics/nvn_vulkan/engine/xbg_game.cpp",
+        "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp",
+        "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h",
+        "coordination/"
+      ],
+      "acceptance": [
+        "保持计算结果和原始游戏行为",
+        "荣耀真实移动/剧情切换及白屏复现",
+        "原始SF和工作帧证据"
+      ],
+      "recovery": "已归档旧APK和dbe4横屏包，沿用签名覆盖，原游戏数据与存档保留",
+      "checkpoint": "用户确认默认音频路径测试有声。影片补齐sync后仍只输出首尾帧，继续诊断领取/释放时序。SPIRV通用优化收益不足已撤出产品源码，原始实验补丁保留。开始原聚合计数路径诊断对照，marker0仅实验。"
     }
   ],
   "blockers": [],

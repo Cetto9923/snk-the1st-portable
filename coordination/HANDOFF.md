@@ -1175,3 +1175,15 @@
 - 新包1.0.7-preview/code9，SHA256 dbe4ca7c44d789cc6220b8bd41866ace1b9e8e4915406c0fd028f733579819f9。同证书0203b980...覆盖安装/启动退出0。新日志generation2/swapchain3000x1920，1920x1080等比映射3000x1687、上下黑边116/117，标题及Continue确认框已视检。实际读档、窗口缩放/旋转及切换还在执行。
 - 原包及日志、完整源差异、逐帧CSV、SF、音频和热状态留在 `.local/publication/t87-resume/`。图形94项中93通过1私有输入skip、runtime11通过、profile5通过。首次tests/device全目录unittest发现不兼容需要CLI参数的脚本，已保存失败日志并改用该模块的正常入口。
 - 用户最新要求分辨率适配不同机器，原始比例保持，优化流畅度。旧进程场景切换后6–15FPS，SF实际6.699FPS。6帧GPU pass探针均指向3c2b8a10818baf41的118x1x1调度122880–124315us，相同shader76x1x1仅783–813us。不能把游戏提交尝试计数当最终显示帧率。白屏根因仍未确定，先前45秒录像实际只拍到标题标志，不能当切换复现。
+
+
+### T88 音频恢复、影片同步与性能定位检查点
+
+- 荣耀新开档第一幕后接`sora_1st_op.mp4`时复现白屏，音频解码按PTS持续推进，视频仅GetOutput两帧（0及108708600us）。`.local/publication/t87-resume/media-white-full.log`、录屏、LLDB栈保留。对照本地nxnative `dm/host/hle_movie.c` 原生纹理模式的NVN sync契约，发现本项目写纹理后完全没有完成Buffer.sync。现先complete_all等待实际GPU上传完成，再通过现有nvn_sync_family_fence发布完成状态。ASan/UBSan回归覆盖上传成功/失败/无sync与完成顺序。第一幕跳过及OP连续播放正在实测。
+- AAudio low latency的旧流在正常接受PCM时持续欠载，读帧领先写帧、xrun数每秒快速增加。切到PERFORMANCE_MODE_NONE后用户明确确认“已经有声音”，实际burst1443/cap2886/xruns0。已对精确ro.product.model=ROD2-W69设默认NONE，诊断audio-performance-mode仍能0/1覆盖。用户确认对应bea3诊断包+marker0。当前e049297179f98128e916f73ce46d26ca93af222462b04e3bd41e645cd4239c1f已覆盖，marker移名保存以验证包内默认。其余机型使用原选择。
+- scrcpy playback录音两次都为零值，且低延迟与默认流皆如此，本轮不能用该录音判定物理扬声器无声。最终声音依据以用户直接确认及后续实际设备为准。系统MUSIC80/150、speaker路由、未静音。
+- 性能候选使用SPIRV-Tools性能passes，保留原始精确审计分类与两套模块入口。3c模块38341→10786 words，主机真实当前设备shader已重跑ASan/UBSan和spirv-val。第一轮主机输入误取本地旧LocalSize1，已改用设备当前LocalSize64且SHA48500c84...的模块复核。
+- 该优化在相同118group瓶颈仍112.5–113.9ms，旧为122.9–124.3ms，76group反而从约0.8ms到6.8ms。尚无稳定30收益验收，不能作为完成依据。当前还需排查该kernel的数据相关长循环与CPU快照压力。
+- 当前完整runtime13项通过，先前图形94中93通过1skip。所有产物在.local/publication/t87-resume，源补丁及源HEAD留存。新源码最终运行范围待后续记录。
+
+- 后续观察：e049补齐NVN sync后OP仍白屏，因此同步缺口不构成已确认根因，未声称修复通过。当前新增每decoder input/callback/acquire/release计数定位时序，原始录像和日志保留。SPIRV通用性能passes因收益不足及76group退化已撤出产品源码，实验patch保存于source-before-optimizer-removal.patch。

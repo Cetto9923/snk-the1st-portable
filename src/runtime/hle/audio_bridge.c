@@ -19,6 +19,7 @@
 #if defined(__ANDROID__)
 #include <aaudio/AAudio.h>
 #include <sys/syscall.h>
+#include <sys/system_properties.h>
 #endif
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *device_events[8];
@@ -212,7 +213,22 @@ static aaudio_result_t open_aaudio_stream(audio_output *out) {
     AAudioStreamBuilder_setChannelCount(builder, out->channels);
     AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
-    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    /* Honor ROD2-W69's low-latency MMAP stream kept underrunning while
+     * accepting PCM. The default path restored audible output on this device. */
+    char model[PROP_VALUE_MAX]={0};
+    __system_property_get("ro.product.model",model);
+    aaudio_performance_mode_t performance=strcmp(model,"ROD2-W69")
+        ?AAUDIO_PERFORMANCE_MODE_LOW_LATENCY:AAUDIO_PERFORMANCE_MODE_NONE;
+    AAudioStreamBuilder_setPerformanceMode(builder,performance);
+    char mode_path[PATH_MAX];
+    int mode_length=snprintf(mode_path,sizeof(mode_path),"%s/audio-performance-mode",platform_directory);
+    FILE *mode_file=mode_length>0 && (size_t)mode_length<sizeof(mode_path)?fopen(mode_path,"rb"):NULL;
+    if(mode_file){
+        int value=fgetc(mode_file);
+        if(value=='0' || value=='1')AAudioStreamBuilder_setPerformanceMode(builder,
+            value=='0'?AAUDIO_PERFORMANCE_MODE_NONE:AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        fclose(mode_file);
+    }
 
     status = AAudioStreamBuilder_openStream(builder, &out->stream);
     if(status!=AAUDIO_OK){

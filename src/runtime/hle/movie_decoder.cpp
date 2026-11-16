@@ -32,6 +32,7 @@ extern "C" {
 #include "../../graphics/nvn_device/nvn_bridge.h"
 int nvn_bridge_texture_copy(const void *,ffrs_tex *) __attribute__((weak));
 int xbg_game_texture_write_rgba(const void *,const uint8_t *,size_t,uint32_t,uint32_t) __attribute__((weak));
+void nvn_sync_family_fence(void *) __attribute__((weak));
 }
 
 namespace {
@@ -100,6 +101,7 @@ struct DecoderImpl {
     std::deque<int> available_inputs,available_outputs;
     std::set<int> acquired_inputs;std::map<int,Output> outputs;
     std::vector<uint8_t> video_nv12,video_rgba;
+    uint64_t output_calls=0,texture_frames=0,input_calls=0,acquired_frames=0,callback_frames=0,released_frames=0;
     DecoderImpl(int t,int o,int m,int p):type(t),output(o),mode(m),priority(p){}
 };
 struct Decoder {void **vtable;DecoderImpl *impl;};
@@ -128,7 +130,12 @@ void callback_input(AMediaCodec *,void *user,int32_t index) {
 }
 void callback_output(AMediaCodec *,void *user,int32_t index,AMediaCodecBufferInfo *info) {
     auto *d=static_cast<DecoderImpl*>(user);std::lock_guard<std::mutex> l(d->mutex);
-    if(d->stopping)return;d->outputs[index]=Output{*info,d->format,false};d->available_outputs.push_back(index);signal(d,1);
+    if(d->stopping)return;
+    ++d->callback_frames;
+    if(d->callback_frames<=4 || d->callback_frames%300==0)
+        fprintf(stderr,"[movie] callback type=%d count=%llu index=%d pts=%lld size=%d flags=%u\n",
+            d->type,(unsigned long long)d->callback_frames,index,(long long)info->presentationTimeUs,info->size,info->flags);
+    d->outputs[index]=Output{*info,d->format,false};d->available_outputs.push_back(index);signal(d,1);
 }
 void callback_format(AMediaCodec *,void *user,AMediaFormat *format) {
     auto *d=static_cast<DecoderImpl*>(user);std::lock_guard<std::mutex> l(d->mutex);
@@ -277,6 +284,10 @@ uint32_t send_input(Decoder *self,int index,int offset,int size,int64_t pts,uint
     {std::lock_guard<std::mutex> l(d->mutex);codec=d->codec;if(!codec||!d->acquired_inputs.count(index))return ARGUMENT;
         size_t n=0;uint8_t *p=AMediaCodec_getInputBuffer(codec,size_t(index),&n);if(!p||size_t(offset)>n||size_t(size)>n-size_t(offset))return ARGUMENT;
         diagnose_input(d,p+offset,size_t(size),pts,flags);d->acquired_inputs.erase(index);}
+    ++d->input_calls;
+    if(d->input_calls<=4 || d->input_calls%300==0)
+        fprintf(stderr,"[movie] input self=%p type=%d count=%llu pts=%lld size=%d flags=%u\n",
+            self,d->type,(unsigned long long)d->input_calls,(long long)pts,size,flags);
     media_status_t r=AMediaCodec_queueInputBuffer(codec,size_t(index),offset,size,pts,flags);
     if(r!=AMEDIA_OK){std::lock_guard<std::mutex> l(d->mutex);d->error=UNKNOWN;d->native_error=r;signal(d,3);fprintf(stderr,"[movie] queue input failed status=%d index=%d bytes=%d\n",r,index,size);return UNKNOWN;}return OK;
 }
@@ -285,6 +296,10 @@ uint32_t acquire_output(Decoder *self,int *index,int64_t *pts,uint32_t *flags,in
     *index=-1;*pts=0;*flags=0;*remaining=0;if(d->error)return d->error;
     if(d->available_outputs.empty()){clear_event(d,1);return NO_OUTPUT;}
     *index=d->available_outputs.front();d->available_outputs.pop_front();auto &o=d->outputs.at(*index);o.acquired=true;*pts=o.info.presentationTimeUs;*flags=o.info.flags;*remaining=int(d->available_outputs.size());
+    ++d->acquired_frames;
+    if(d->acquired_frames<=4 || d->acquired_frames%300==0)
+        fprintf(stderr,"[movie] acquired self=%p type=%d count=%llu pts=%lld index=%d remaining=%d\n",
+            self,d->type,(unsigned long long)d->acquired_frames,(long long)*pts,*index,*remaining);
     if(!d->available_outputs.empty())signal(d,1);else clear_event(d,1);return OK;
 }
 uint32_t buffer_size(Decoder *self,int *bytes,int *auxiliary) {
@@ -346,9 +361,13 @@ uint32_t get_output(Decoder *self,int index,Buffer *out) {
     std::lock_guard<std::recursive_mutex> api(d->api_mutex);std::lock_guard<std::mutex> l(d->mutex);
     out->offset=out->size=0;auto i=d->outputs.find(index);if(!d->codec||i==d->outputs.end()||!i->second.acquired)return ARGUMENT;
     auto &o=i->second;if(o.info.offset<0||o.info.size<0)return UNKNOWN;
-    static std::atomic<unsigned> contract_logs{0};
-    if(contract_logs.fetch_add(1)<6)fprintf(stderr,"[movie] get_output contract self=%p vtable=%p size_slot=%p expected=%p buffer=%p capacity=%llu\n",
-        self,self->vtable,self->vtable[14],virtual_gates[14],out,(unsigned long long)out->capacity);
+    ++d->output_calls;
+    if(d->output_calls<=4 || d->output_calls%300==0)
+        fprintf(stderr,"[movie] get_output self=%p type=%d call=%llu index=%d pts=%lld flags=%u bytes=%d buffer=%p capacity=%llu\n",
+            self,d->type,(unsigned long long)d->output_calls,index,
+            (long long)o.info.presentationTimeUs,o.info.flags,o.info.size,out,
+            (unsigned long long)out->capacity);
+    if(d->output_calls<=4)fprintf(stderr,"[movie] output sync self=%p type=%d sync=%p\n",self,d->type,out->sync);
     if(!o.info.size)return OK;
     size_t n=0;uint8_t *p=AMediaCodec_getOutputBuffer(d->codec,size_t(index),&n);
     if(size_t(o.info.offset)>n||size_t(o.info.size)>n-size_t(o.info.offset))return UNKNOWN;
@@ -369,7 +388,7 @@ uint32_t get_output(Decoder *self,int index,Buffer *out) {
         static std::atomic<unsigned> target_logs{0};
         if(target_logs.fetch_add(1)<4)fprintf(stderr,"[movie] NVN output destination object=%p known=%d target=%d format=%#x extent=%ux%ux%u levels=%u samples=%d\n",
             out->base,known,texture.d.target,texture.d.format,texture.d.width,texture.d.height,texture.d.depth,texture.d.levels,texture.d.samples);
-        if(!known || !xbg_game_texture_write_rgba)return ARGUMENT;
+        if(!known || !xbg_game_texture_write_rgba || (out->sync && !nvn_sync_family_fence))return ARGUMENT;
         int width=i32(o.format,"width"),height=i32(o.format,"height");
         if(width<=0 || height<=0 || width>32768 || height>32768 ||
            texture.d.width!=uint32_t(width) || texture.d.height!=uint32_t(height) ||
@@ -385,10 +404,15 @@ uint32_t get_output(Decoder *self,int index,Buffer *out) {
             uint32_t(width),uint32_t(height),i32(o.format,"color-standard"),i32(o.format,"color-range")))return ARGUMENT;
         if(xbg_game_texture_write_rgba(&texture,d->video_rgba.data(),d->video_rgba.size(),
             uint32_t(width),uint32_t(height)))return UNKNOWN;
+        // The upload has completed on the real GPU before publishing the
+        // caller's NVN sync. The movie player polls this sync before advancing.
+        if(out->sync)nvn_sync_family_fence(out->sync);
         out->size=int32_t(texture.L.size);
-        static std::atomic<unsigned> texture_logs{0};
-        if(texture_logs.fetch_add(1)<6)fprintf(stderr,"[movie] decoded NVN texture frame index=%d texture=%p serial=%llu format=%#x extent=%dx%d rgba=%zu\n",
-            index,out->base,(unsigned long long)texture.serial,texture.d.format,width,height,d->video_rgba.size());
+        ++d->texture_frames;
+        if(d->texture_frames<=4 || d->texture_frames%300==0)
+            fprintf(stderr,"[movie] decoded NVN texture self=%p frame=%llu pts=%lld index=%d texture=%p serial=%llu format=%#x extent=%dx%d rgba=%zu\n",
+                self,(unsigned long long)d->texture_frames,(long long)o.info.presentationTimeUs,
+                index,out->base,(unsigned long long)texture.serial,texture.d.format,width,height,d->video_rgba.size());
         return OK;
     }
     // Raw output destinations retain their advertised capacity contract.
@@ -408,6 +432,10 @@ uint32_t release_output(Decoder *self,int index) {
     if(!self||!self->impl)return ARGUMENT;auto *d=self->impl;
     std::lock_guard<std::recursive_mutex> api(d->api_mutex);AMediaCodec *codec;
     {std::lock_guard<std::mutex> l(d->mutex);auto i=d->outputs.find(index);if(i==d->outputs.end()||!i->second.acquired)return ARGUMENT;codec=d->codec;d->outputs.erase(i);}
+    ++d->released_frames;
+    if(d->released_frames<=4 || d->released_frames%300==0)
+        fprintf(stderr,"[movie] released self=%p type=%d count=%llu index=%d\n",
+            self,d->type,(unsigned long long)d->released_frames,index);
     media_status_t r = codec ? AMediaCodec_releaseOutputBuffer(codec,size_t(index),false) : AMEDIA_ERROR_UNKNOWN;
     if (r != AMEDIA_OK) fprintf(stderr, "[movie] releaseOutputBuffer index=%d failed status=%d\n", index, r);
     return r==AMEDIA_OK?OK:UNKNOWN;
