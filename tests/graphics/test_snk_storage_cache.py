@@ -169,7 +169,7 @@ int main(){test_pages(4096);test_pages(16384);test_budget();}
         self.assertLess(snapshot.index('cpu_access(address,bytes,1)'), snapshot.index('storage_cache::snapshot('))
         self.assertIn('storage_cache::drop_pool(uintptr_t(p),pit->second)', source)
         self.assertIn('vcache::release();storage_cache::release();wtrack::release()', source)
-        self.assertIn('xbg_dirty_enable(properties.vendorID==0x13b5 && (vcache::enabled || storage_cache::mode))', source)
+        self.assertIn('xbg_dirty_enable((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && (vcache::enabled || storage_cache::mode))', source)
 
 
 if __name__ == '__main__':

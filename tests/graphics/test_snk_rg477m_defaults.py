@@ -75,6 +75,10 @@ int main(int argc,char **argv){
     configure(dir,"1",0x13b5);
     assert(defer_events==0 && !vcache::enabled && !tex_dirty);
     assert(storage_cache::mode==2 && slot_count==8 && perf_sample==7 && perf_frame_timed);
+    configure(dir,"0",0x5143);
+    assert(storage_cache::mode==2 && slot_count==8 && !vcache::enabled);
+    configure(dir,"0",0x8086);
+    assert(storage_cache::mode==0 && slot_count==8);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

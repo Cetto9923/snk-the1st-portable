@@ -136,7 +136,8 @@ int main(){
         slots[0].copy_readers.clear();pending_writebacks.clear();assert(!lease.expired());
         slots[1].retire.objects.clear();assert(lease.expired());
     }
-    reset();properties.vendorID=0x5143;select_dispatch();assert(!picked && copies==0);
+    reset();properties.vendorID=0x5143;select_dispatch();assert(picked && copies==1);
+    reset();properties.vendorID=0x8086;select_dispatch();assert(!picked && copies==0);
     reset();select_dispatch();assert(picked && copies==1);
     reset();properties.vendorID=0x5143;pending_writebacks.back().slot=&slots[1];select_dispatch();assert(picked && copies==0);
     reset();owned_input_copy_enabled=false;select_dispatch();assert(!picked && copies==0);
@@ -175,7 +176,7 @@ int main(){
     assert(!pin_indexed_input({"texel",0,65,pool_address,pool_bytes}));
     assert(pin_indexed_input({"texel",0,17,pool_address,pool_bytes}) && copies==1);
     // Real slow-frame shape: args+132, counter and 262160-byte data all from an older slot.
-    reset_old_args();select_dispatch(0x1100+132);
+    reset_old_args();properties.vendorID=0x5143;select_dispatch(0x1100+132);
     assert(picked && begins==1 && copies==3 && resolves==0);
     assert((copied_sizes==std::vector<size_t>{16,262160,3040}));
     assert(slots[0].copy_readers.size()==3 && slots[1].retire.objects.size()==3);
@@ -186,7 +187,7 @@ int main(){
     select_dispatch();assert(!picked && begins==0 && copies==0 && resolves==0);
     for(unsigned gate=0;gate<7;++gate){
         reset_old_args();
-        if(gate==0)properties.vendorID=0x5143;if(gate==1)owned_input_copy_enabled=false;
+        if(gate==0)properties.vendorID=0x8086;if(gate==1)owned_input_copy_enabled=false;
         if(gate==2)capture.active=true;if(gate==3)capture.probe=true;
         if(gate==4)provenance_file=&shader;if(gate==5)pass_prof_enabled=true;if(gate==6)g_ui_moff=1;
         select_dispatch();assert(!picked && begins==0 && copies==0 && resolves==0);

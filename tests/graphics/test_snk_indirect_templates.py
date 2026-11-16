@@ -295,13 +295,14 @@ int main(){
 #include <vector>
 namespace evguard { struct EngineRead { EngineRead(const void *,size_t) {} }; }
 bool cpu_clean=true;
-bool indirect_cpu_clean(uint64_t,size_t) { return cpu_clean; }
+size_t checked_bytes=0;
+bool indirect_cpu_clean(uint64_t,size_t bytes) { checked_bytes=bytes;return cpu_clean; }
 constexpr unsigned XBG_SOURCE_STORAGE=1;
 struct Input { bool snk_instance=true,snk_particle=false,snk_grass=false;uint64_t address=0,bytes=0;std::vector<uint32_t> words; };
 struct Output { std::shared_ptr<Input> indirect_input=std::make_shared<Input>(); };
 int main() {
-    uint32_t actual[5]={2076,0,0,0,0},stale[5]={};
-    const void *data=actual;size_t n=sizeof(actual),buffer_offset=0;
+    uint32_t actual[7]={2076,0,0,0,0,0xffffffff,0xffffffff},stale[7]={};
+    const void *data=actual;size_t n=20,buffer_offset=0;
     struct Binding { unsigned binding=29,source=XBG_SOURCE_STORAGE; } b;
     struct Buffer { const void *mapped; } mapped{stale};auto *buffer=&mapped;
     bool is_storage=true;unsigned element=0;Output out;
@@ -315,6 +316,9 @@ int main() {
     out.indirect_input->snk_grass=true;b.binding=41;
     actual[0]=720;out.indirect_input->words.clear();prepare();
     assert(out.indirect_input->words.size()==5 && out.indirect_input->words[0]==720);
+    n=sizeof(actual);out.indirect_input->words.clear();prepare();
+    assert(checked_bytes==20 && out.indirect_input->words.size()==7);
+    assert(out.indirect_input->words[5]==0 && out.indirect_input->words[6]==0);
     out.indirect_input->words.clear();cpu_clean=false;prepare();
     assert(out.indirect_input->words.empty());
 }

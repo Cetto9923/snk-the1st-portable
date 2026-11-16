@@ -2285,6 +2285,21 @@ void cpu_access(uint64_t address,uint64_t bytes,unsigned why){
             if(xbg_wb_overwritten(address,bytes,it->addr,it->bytes,it->modified_bytes)){
                 it=pending_writebacks.erase(it);
             }else{
+                // Publish only the surviving GPU suffix after a CPU prefix overwrite.
+                if(address<=it->addr && address+bytes>it->addr && address+bytes<it->addr+it->bytes &&
+                   !((address+bytes-it->addr)&3u)){
+                    bool image_alias=false;
+                    for_images_overlapping(it->addr,it->bytes,[&](Image &){image_alias=true;});
+                    if(!image_alias){
+                        const uint64_t removed=address+bytes-it->addr;
+                        it->addr+=removed;it->bytes-=removed;
+                        it->buffer.offset+=removed;
+                        it->buffer.mapped=static_cast<uint8_t*>(it->buffer.mapped)+removed;
+                        it->buffer.size=size_t(it->bytes);
+                        if(it->modified_bytes)it->modified_bytes-=removed;
+                        it->indirect.reset();it->snk_cull_patch.reset();it->snk_cull_metadata=false;
+                    }
+                }
                 ++it;
             }
         }
@@ -4031,6 +4046,35 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
 }
 static bool begin_lut_input_capture(bool compute);
 static void dump_lut_input_bytes(const char *key,const char *kind,uint32_t binding,const void *data,size_t bytes);
+bool storage_writeback_overlay(uint64_t address,uint64_t bytes,Buffer &out){
+    if(!slots[slot_index].recording)return false;
+    std::vector<XbgWritebackOverlay> plan;
+    if(!xbg_wb_overlay_plan(pending_writebacks,address,bytes,plan))return false;
+    for(const auto &report:pending_reports)
+        if(xbg_wb_overlaps(address,bytes,report.addr,sizeof(NVNcounterData)))return false;
+    for(const auto &copy:plan){
+        const auto &source=pending_writebacks[copy.index].buffer;
+        if((source.offset+copy.source_offset)&3u)return false;
+        if(copy.source_offset>source.size || copy.bytes>source.size-copy.source_offset)return false;
+    }
+    Slot &consumer=slots[slot_index];
+    out=readback_buffer(bytes,reinterpret_cast<const void*>(address),bytes);
+    end_open_pass();full_barrier(consumer.cmd);
+    for(const auto &copy:plan){
+        const auto &write=pending_writebacks[copy.index];
+        Buffer source=write.buffer;source.offset+=copy.source_offset;
+        if(write.owner)consumer.retire.objects.push_back(write.owner);
+        if(!write.owner && write.slot!=&consumer){
+            ++xviews;consumer.xview=true;
+            auto *producer=const_cast<Slot*>(static_cast<const Slot*>(write.slot));
+            producer->viewed.push_back({source.buffer,source.offset,source.offset+copy.bytes});
+        }
+        VkBufferCopy region{source.offset,out.offset+copy.dest_offset,copy.bytes};
+        vkCmdCopyBuffer(consumer.cmd,source.buffer,out.buffer,1,&region);
+        full_barrier(consumer.cmd);
+    }
+    return true;
+}
 void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCOPE(Descriptor);DescriptorRoot descriptor_measurement(&cpu_scope);
     const bool capture_lut_inputs=begin_lut_input_capture(compute);
     const bool capture_tone_metadata=tone_metadata_pending(compute);
@@ -4072,6 +4116,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
     for(auto &r:merged){uint64_t base=r.begin,bytes=r.end-base;
         if(r.written){Buffer view,*b;
             if(pending_view(base,bytes,1,view)){b=out.keep(readback_buffer(bytes,nullptr,0,false));VkCommandBuffer cmd=recording_slot().cmd;end_open_pass();VkBufferCopy region{view.offset,b->offset,bytes};vkCmdCopyBuffer(cmd,view.buffer,b->buffer,1,&region);full_barrier(cmd);}
+            else if(storage_writeback_overlay(base,bytes,view)){b=out.keep(view);}
             else{
                 static unsigned miss_logs=0;
                 if(miss_logs++<20 || honor_pipeline_diagnostics){
@@ -4117,12 +4162,14 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                 if(out.indirect_input && out.indirect_input->snk_instance &&
                    b.binding==(out.indirect_input->snk_particle?17u:out.indirect_input->snk_grass?41u:29u) && b.source==XBG_SOURCE_STORAGE && is_storage && element==0){
                     out.indirect_input->address=uint64_t(data);out.indirect_input->bytes=n;
-                    if(!out.indirect_input->snk_particle && n<=65536 && !(n&3) && indirect_cpu_clean(uint64_t(data),n)){
-                        // A queued GPU copy can still have stale mapped bytes even
-                        // after another binding resolved its source writeback.
-                        evguard::EngineRead read(data,n);
-                        out.indirect_input->words.resize(n/4);
-                        std::memcpy(out.indirect_input->words.data(),data,n);
+                    const size_t argument_bytes=n/20*20;
+                    if(!out.indirect_input->snk_particle && n<=65536 && !(n&3) && argument_bytes &&
+                       indirect_cpu_clean(uint64_t(data),argument_bytes)){
+                        // Complete argument rows come from synchronized guest bytes.
+                        // The trailing alignment bytes never form a template row.
+                        evguard::EngineRead read(data,argument_bytes);
+                        out.indirect_input->words.assign(n/4,0);
+                        std::memcpy(out.indirect_input->words.data(),data,argument_bytes);
                     }
                 }
                 if(out.indirect_input && out.indirect_input->snk_particle && element==0){
@@ -5874,7 +5921,7 @@ void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct
     if(indirect_address){
         need(!(indirect_address&3) && indirect_address+12>=indirect_address,"Invalid indirect dispatch address");
         ++disp_indirect_total;
-        const bool can_pin=properties.vendorID==0x13b5 && owned_input_copy_enabled &&
+        const bool can_pin=(properties.vendorID==0x13b5 || properties.vendorID==0x5143) && owned_input_copy_enabled &&
             !capture.active && !capture.probe && !provenance_file && !pass_prof_enabled && g_ui_moff==0;
         bool current_args=current_pending_range(indirect_address,12,4);
         if(can_pin && !current_args){
@@ -7310,9 +7357,11 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         else if(!strcmp(height,"540"))native_render_height=540;
         else if(!strcmp(height,"720"))native_render_height=720;
     }
-    if(properties.vendorID==0x13b5){
+    {
         std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
-        FILE *marker=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mali-render-height").c_str(),"rb");
+        std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
+        FILE *marker=fopen((base+"/gfx-native-render-height").c_str(),"rb");
+        if(!marker && properties.vendorID==0x13b5)marker=fopen((base+"/gfx-mali-render-height").c_str(),"rb");
         unsigned height=0;
         if(marker){native_render_height=0;if(fscanf(marker,"%u",&height)==1 && (height==450 || height==540 || height==720))native_render_height=height;fclose(marker);}
     }
@@ -7399,10 +7448,10 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         readback_cached=cached_marker>=0?cached_marker=='1':cached_env?*cached_env=='1':properties.vendorID==0x13b5;}texel_memo_enabled=marker("/gfx-no-texel-memo")<0;no_occlusion_queries=marker("/gfx-no-occlusion")=='1';occlusion_force_visible=marker("/gfx-occlusion-visible")=='1';samples_report_seen=false;open_occlusion=OpenOcclusion{};occlusion_queries_started=0;occlusion_batch_enabled=marker("/gfx-query-per-draw")!='1' && marker("/gfx-no-query-batch")<0;heavy_timestamps=marker("/gfx-heavy-timestamps")=='1';xbg_logf("NVN persistent framebuffers=%d slot command pools=%d cached readback=%d texel memo=%d no_occlusion=%d occlusion_visible=%d (markers gfx-no-persistent-fb, gfx-no-slot-pools, gfx-readback-cached, gfx-no-texel-memo, gfx-no-occlusion, gfx-occlusion-visible)",int(persistent_fb_enabled),int(slot_pools_enabled),int(readback_cached),int(texel_memo_enabled),int(no_occlusion_queries),int(occlusion_force_visible));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-wtrack").c_str(),"rb");wtrack::marker=properties.vendorID==0x13b5?0:-1;if(w){wtrack::marker=fgetc(w)=='1'?1:0;fclose(w);}wtrack::enabled=wtrack::marker==1;}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-wtrack").c_str(),"rb");if(w){wtrack::enabled=false;wtrack::marker=0;fclose(w);}xbg_logf("NVN wtrack enabled=%d (markers gfx-no-wtrack, gfx-wtrack=0)",int(wtrack::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-images").c_str(),"rb");no_mutable_images=true;if(w){no_mutable_images=fgetc(w)!='1';fclose(w);}xbg_logf("NVN mutable-format images=%d (marker gfx-mutable-images)",int(!no_mutable_images));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-test").c_str(),"rb");mutable_test=0;if(w){if(fscanf(w,"%u",&mutable_test)!=1)mutable_test=0;fclose(w);}if(mutable_test)xbg_logf("NVN mutable upgrade test every %u images (marker gfx-mutable-test)",mutable_test);}
      {FILE *storage_marker=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-storage-cache").c_str(),"rb");
       storage_cache::mode=rg_profile?1:0;
-      if(storage_marker){const int request=fgetc(storage_marker);if(properties.vendorID==0x13b5)storage_cache::mode=request=='1'?1:request=='2'?2:0;fclose(storage_marker);}
+      if(storage_marker){const int request=fgetc(storage_marker);if(properties.vendorID==0x13b5 || properties.vendorID==0x5143)storage_cache::mode=request=='1'?1:request=='2'?2:0;fclose(storage_marker);}
       xbg_logf("NVN storage cache mode=%d",storage_cache::mode);}
-     xbg_dirty_enable(properties.vendorID==0x13b5 && (vcache::enabled || storage_cache::mode));
-     xbg_logf("NVN host geometry tracker=%d",int(properties.vendorID==0x13b5 && vcache::enabled));
+     xbg_dirty_enable((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && (vcache::enabled || storage_cache::mode));
+     xbg_logf("NVN host geometry tracker=%d",int((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && vcache::enabled));
      /* Android: no guest memory remapping probe. */
      {FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pipe-stats").c_str(),"rb");if(m){fclose(m);pstat_props=reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(cfg.device,"vkGetPipelineExecutablePropertiesKHR"));
        pstat_stats=reinterpret_cast<PFN_vkGetPipelineExecutableStatisticsKHR>(vkGetDeviceProcAddr(cfg.device,"vkGetPipelineExecutableStatisticsKHR"));pipe_stats=pstat_props && pstat_stats;}xbg_logf("NVN pipeline statistics=%d (marker gfx-pipe-stats)",int(pipe_stats));}
