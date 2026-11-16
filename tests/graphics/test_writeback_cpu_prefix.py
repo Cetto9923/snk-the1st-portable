@@ -13,6 +13,10 @@ class WritebackPrefixTests(unittest.TestCase):
         trim = source[start:source.index('    if(why==3){', start)]
         start = source.index('bool storage_writeback_overlay(')
         overlay = source[start:source.index('void descriptors_build(', start)]
+        start = source.index('void full_barrier(VkCommandBuffer cmd){')
+        barrier = source[start:source.index('\n//', start)]
+        start = source.index('if(pending_view(base,bytes,1,view)){')
+        descriptor_copy = source[start + source[start:].index('{') + 1:source.index('else if(storage_writeback_overlay(', start)].rsplit('}', 1)[0]
         program = r'''
 #include "xbg_writeback_policy.h"
 #include <array>
@@ -39,14 +43,38 @@ template<class F>void for_images_overlapping(uint64_t,uint64_t,F function){if(im
 struct VkBufferCopy {uint64_t srcOffset,dstOffset,size;};
 std::array<uint8_t,4096> destination;
 unsigned copies=0,allocations=0;
-Buffer readback_buffer(uint64_t bytes,const void *data,uint64_t count){
-    ++allocations;assert(count==bytes && bytes<=2048);std::memcpy(destination.data()+256,data,count);
+Buffer readback_buffer(uint64_t bytes,const void *data=nullptr,uint64_t count=0,bool zero=true){
+    ++allocations;assert(bytes<=2048);
+    if(data){assert(count==bytes);std::memcpy(destination.data()+256,data,count);}
+    else assert(!count && !zero);
     return {destination.data(),256,bytes,destination.data()+256};
 }
 void end_open_pass(){}
-void full_barrier(int){}
+constexpr int VK_STRUCTURE_TYPE_MEMORY_BARRIER=1;
+constexpr unsigned VK_ACCESS_MEMORY_WRITE_BIT=1,VK_ACCESS_MEMORY_READ_BIT=2;
+constexpr unsigned VK_PIPELINE_STAGE_ALL_COMMANDS_BIT=4;
+struct VkMemoryBarrier {int sType;void *pNext=nullptr;unsigned srcAccessMask=0,dstAccessMask=0;};
+uint64_t write_seq=1,barrier_seq=0,last_finish_ops=~0ull,barrier_by[64]={};
+unsigned cur_op=0,barriers=0;
+struct {uint64_t ops=1;} perf;
+bool copy_pending=false;
+void vkCmdPipelineBarrier(int,unsigned before,unsigned after,unsigned flags,unsigned count,
+    const VkMemoryBarrier *barrier,unsigned,const void *,unsigned,const void *){
+    assert(before==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && after==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    assert(flags==0 && count==1 && barrier->srcAccessMask==VK_ACCESS_MEMORY_WRITE_BIT);
+    assert(barrier->dstAccessMask==(VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT));
+    copy_pending=false;++barriers;
+}
+''' + barrier + r'''
 void vkCmdCopyBuffer(int,uint8_t *source,uint8_t *target,unsigned count,const VkBufferCopy *copy){
-    assert(count==1);++copies;std::memcpy(target+copy->dstOffset,source+copy->srcOffset,copy->size);
+    assert(count==1 && !copy_pending);copy_pending=true;++copies;std::memcpy(target+copy->dstOffset,source+copy->srcOffset,copy->size);
+}
+Slot &recording_slot(){return slots[slot_index];}
+struct Descriptors {Buffer stored;Buffer *keep(Buffer value){stored=value;return &stored;}};
+Buffer descriptor_copy(Buffer view,uint64_t bytes){
+    Descriptors out;Buffer *b;
+''' + descriptor_copy + r'''
+    return *b;
 }
 void trim(uint64_t address,uint64_t bytes){unsigned why=4;
 ''' + trim + r'''
@@ -68,10 +96,12 @@ int main(){
     Buffer merged;
     assert(storage_writeback_overlay(address,96,merged));
     assert(copies==1 && allocations==1 && slots[1].retire.objects.size()==1);
+    assert(!copy_pending && barriers==2);
     for(unsigned i=0;i<96;++i)assert(static_cast<uint8_t *>(merged.mapped)[i]==(i<88?3:7));
     // Later writebacks replace only their own intersection in original order.
     pending_writebacks.push_back({address+92,4,{newer.data(),0,4,newer.data()},&slots[0]});
     assert(storage_writeback_overlay(address,96,merged));
+    assert(!copy_pending && barriers==4);
     for(unsigned i=0;i<96;++i)assert(static_cast<uint8_t *>(merged.mapped)[i]==(i<88?3:i<92?7:9));
     assert(slots[0].viewed.size()==1 && slots[0].viewed[0].begin==0 && slots[0].viewed[0].end==4 && slots[1].xview);
     pending_writebacks.clear();
@@ -91,15 +121,24 @@ int main(){
     reset();slots[1].recording=false;assert(!storage_writeback_overlay(address,96,merged));slots[1].recording=true;
     assert(!storage_writeback_overlay(address,95,merged));
     assert(copies==before && allocations==allocated);
+    // Exercise the actual pending-view descriptor path that SyncVal reported.
+    // Both calls run inside one Commands operation, so perf.ops stays fixed.
+    Buffer input{gpu.data(),0,96,gpu.data()};
+    unsigned prior_barriers=barriers;
+    descriptor_copy(input,96);
+    assert(!copy_pending && barriers==prior_barriers+1);
+    descriptor_copy(input,96);
+    assert(!copy_pending && barriers==prior_barriers+2);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             (path / 'prefix.cpp').write_text(program)
-            subprocess.run(['clang++', '-std=c++17', '-fsanitize=address,undefined',
+            built = subprocess.run(['clang++', '-std=c++17', '-fsanitize=address,undefined',
                             '-I', str(ROOT / 'src/graphics/nvn_vulkan/engine'),
                             str(path / 'prefix.cpp'), '-o', str(path / 'prefix')],
-                           check=True, capture_output=True)
+                           capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
             subprocess.run([str(path / 'prefix')], check=True, capture_output=True)
 
 

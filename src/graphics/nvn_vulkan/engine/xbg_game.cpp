@@ -967,7 +967,7 @@ void fold_completion_wait_stats(){
     block_ns[SITE_LEGACY_WAIT]+=pending.ns;block_calls[SITE_LEGACY_WAIT]+=pending.calls;legacy_wait_ns+=pending.ns;
 }
 struct SiteScope{int old;explicit SiteScope(int site,bool force=false):old(sync_site){if(force || sync_site==SITE_OTHER)sync_site=site;}~SiteScope(){sync_site=old;}};
-uint64_t write_seq=1,barrier_seq=0; uint64_t last_finish_ops=~0ull; // image writes vs. last full barrier (render-pass merging); last_finish_ops: perf.ops right after the previous non-draw Commands::finish() barrier
+uint64_t write_seq=1,barrier_seq=0; uint64_t last_finish_ops=~0ull; // GPU writes vs. last full barrier (render-pass merging); last_finish_ops: perf.ops right after the previous non-draw Commands::finish() barrier
 // Render-pass merging: consecutive draws into the same framebuffer share one
 // render pass. Any non-draw operation, a texture read of something written
 // since the last barrier, or a layout change ends the open pass first.
@@ -1067,6 +1067,8 @@ bool render_cond_enabled=true;
 // dispatch.  These counters show which path a frame took and how often the fallback
 // produced an empty dispatch.
 uint64_t disp_indirect_total=0,disp_gpu_indirect=0,disp_cpu_fallback=0,disp_cpu_zero=0,disp_cpu_xyz[3]={};
+// Copies followed by full_barrier advance write_seq, so the barrier cannot
+// be coalesced with one preceding the copy in the same Commands operation.
 void full_barrier(VkCommandBuffer cmd){if(barrier_seq==write_seq && last_finish_ops==perf.ops)return;VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;b.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&b,0,nullptr,0,nullptr);barrier_seq=write_seq;last_finish_ops=perf.ops;++barrier_by[cur_op<64?cur_op:63];}
 // The shared barrier_seq means visibility to every subsequent consumer, not
 // just shader reads: indirect fetch, transfer and attachment reuse also occur.
@@ -4104,6 +4106,7 @@ bool storage_writeback_overlay(uint64_t address,uint64_t bytes,Buffer &out){
         }
         VkBufferCopy region{source.offset,out.offset+copy.dest_offset,copy.bytes};
         vkCmdCopyBuffer(consumer.cmd,source.buffer,out.buffer,1,&region);
+        ++write_seq;
         full_barrier(consumer.cmd);
     }
     return true;
@@ -4148,7 +4151,15 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
     for(auto &r:ranges){if(!merged.empty() && r.begin<merged.back().end){merged.back().end=std::max(merged.back().end,r.end);merged.back().written=merged.back().written||r.written;}else merged.push_back(r);}
     for(auto &r:merged){uint64_t base=r.begin,bytes=r.end-base;
         if(r.written){Buffer view,*b;
-            if(pending_view(base,bytes,1,view)){b=out.keep(readback_buffer(bytes,nullptr,0,false));VkCommandBuffer cmd=recording_slot().cmd;end_open_pass();VkBufferCopy region{view.offset,b->offset,bytes};vkCmdCopyBuffer(cmd,view.buffer,b->buffer,1,&region);full_barrier(cmd);}
+            if(pending_view(base,bytes,1,view)){
+                b=out.keep(readback_buffer(bytes,nullptr,0,false));
+                VkCommandBuffer cmd=recording_slot().cmd;
+                end_open_pass();
+                VkBufferCopy region{view.offset,b->offset,bytes};
+                vkCmdCopyBuffer(cmd,view.buffer,b->buffer,1,&region);
+                ++write_seq;
+                full_barrier(cmd);
+            }
             else if(storage_writeback_overlay(base,bytes,view)){b=out.keep(view);}
             else{
                 static unsigned miss_logs=0;
@@ -4439,6 +4450,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                                 end_open_pass();
                                 VkBufferCopy region{view.offset,buf->offset,bytes};
                                 vkCmdCopyBuffer(cmd,view.buffer,buf->buffer,1,&region);
+                                ++write_seq;
                                 full_barrier(cmd);
                             }else{
                                 cpu_access(base,bytes,8);
@@ -4455,6 +4467,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                                 end_open_pass();
                                 VkBufferCopy region{view.offset,buf->offset,bytes};
                                 vkCmdCopyBuffer(cmd,view.buffer,buf->buffer,1,&region);
+                                ++write_seq;
                                 full_barrier(cmd);
                                 out.storage.push_back({{base,bytes},buf});
                                 static unsigned pv_hits=0;
@@ -6591,7 +6604,10 @@ bool gpu_buffer_copy(uint64_t src,uint64_t dst,uint64_t n){preflight_cpu_reads()
     Buffer view;if(!pending_view(src,n,1,view))return false;
     invalidate_cpu_range(dst,n);
     Slot &s=recording_slot();end_open_pass();Buffer b=readback_buffer(n);
-    VkBufferCopy region{view.offset,b.offset,n};vkCmdCopyBuffer(s.cmd,view.buffer,b.buffer,1,&region);full_barrier(s.cmd);
+    VkBufferCopy region{view.offset,b.offset,n};
+    vkCmdCopyBuffer(s.cmd,view.buffer,b.buffer,1,&region);
+    ++write_seq;
+    full_barrier(s.cmd);
     const uint64_t trace_id=indirect_trace_record("gpu-copy","none",dst,n,b,parent_trace_id,src);
     pending_writebacks.push_back({dst,n,b,&s,{},{},trace_id});return true;
 }
