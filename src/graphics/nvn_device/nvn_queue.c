@@ -749,7 +749,8 @@ void nvn_queue_fence_sync(void *queue, void *sync, int condition, int flags) {
     s_stats.fences_taken++;
     pthread_mutex_unlock(&s_queue_lock);
     nvn_sync_family_fence(sync);
-    fprintf(stderr, "[nvn] nvnQueueFenceSync: queue=%p sync=%p condition=%d flags=%d; the sync object is fenced "
+    if (nvn_trace_enabled())
+        fprintf(stderr, "[nvn] nvnQueueFenceSync: queue=%p sync=%p condition=%d flags=%d; the sync object is fenced "
                     "with the fence value of the last submission the host made\n",
             queue, sync, condition, flags);
     NVN_VOID_RETURN();

@@ -352,7 +352,8 @@ void nvn_device_get_integer(void *device, int info, int *out_value) {
         *out_value = 0;
         fprintf(stderr, "[nvn] nvnDeviceGetInteger: selector 0x%02x is not in the table -> 0\n", w);
     }
-    fprintf(stderr, "[nvn] nvnDeviceGetInteger: selector 0x%02x -> %d\n", w, *out_value);
+    if (nvn_trace_enabled())
+        fprintf(stderr, "[nvn] nvnDeviceGetInteger: selector 0x%02x -> %d\n", w, *out_value);
     NVN_VOID_RETURN();
 }
 
