@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-11-16T14:56:49.083019+00:00",
+  "updated_at": "2026-11-16T15:22:34.815486+00:00",
   "phase": "v1.0.3 published and verified; user-requested automatic optimization pause",
   "coordinator": "Codex",
   "integration_branch": "task/T71-submit-stall-counters",
@@ -23,7 +23,18 @@
     "honor_test_status": "user_authorized_install_awaiting_connection"
   },
   "update_mode": "event_driven_no_background_scheduler",
-  "active_writers": [],
+  "active_writers": [
+    {
+      "owner": "Codex",
+      "task": "T87",
+      "scope": [
+        "src/graphics/nvn_device/nvn_backend_vulkan.c",
+        "tests/device/test_profile_environment.py",
+        "src/android/app/gamewindow/AndroidManifest.xml",
+        "coordination/"
+      ]
+    }
+  ],
   "tasks": [
     {
       "id": "T00",
@@ -1126,7 +1137,7 @@
       "id": "T85",
       "role": "ANDROID",
       "owner": "Codex",
-      "status": "passed",
+      "status": "in_progress",
       "branch": "task/T84-oneplus-crash",
       "objective": "手机启动自动横屏并生成可覆盖安装候选包",
       "inputs": [
@@ -1150,13 +1161,13 @@
         "真实游戏读档与按键横屏布局截图保存"
       ],
       "recovery": "1.0.5候选与honor-previous.apk",
-      "checkpoint": "APK SHA256 b85a30cd9204b6fc1d5e2842cd9bab209281f198f705f29c8c09e31c9119526c。构建/荣耀覆盖安装退出0，标题正常，读档到世界地图教学及游戏画面，PID9686无fault记录。手机左右横握的实测等待对方覆盖安装。"
+      "checkpoint": "APK SHA256 b85a30cd9204b6fc1d5e2842cd9bab209281f198f705f29c8c09e31c9119526c。构建/荣耀覆盖安装退出0，标题正常，读档到世界地图教学及游戏画面，PID9686无fault记录。手机左右横握的实测等待对方覆盖安装。 用户照片确认手机游戏图像侧转拉伸，重新打开呈现层验收。"
     },
     {
       "id": "T86",
       "role": "RELEASE",
       "owner": "Codex",
-      "status": "in_progress",
+      "status": "blocked",
       "branch": "task/T86-release-106",
       "objective": "发布最新1.0.6正式应用包和简洁说明",
       "inputs": [
@@ -1182,7 +1193,40 @@
         "上传附件回下载SHA256一致",
         "机型和已知限制准确表述"
       ],
-      "recovery": "v1.0.3正式Release及1.0.6-preview本机候选"
+      "recovery": "v1.0.3正式Release及1.0.6-preview本机候选",
+      "checkpoint": "用户照片确认手机呈现侧转拉伸，v1.0.6保持草稿，等待T87实机验收后另发修正版。"
+    },
+    {
+      "id": "T87",
+      "role": "GRAPHICS",
+      "owner": "Codex",
+      "status": "in_progress",
+      "branch": "task/T87-landscape-transform",
+      "objective": "修复手机呈现旋转与自适应横屏，复查荣耀短暂白屏",
+      "inputs": [
+        "754ddfb",
+        "用户HEIC显示触控横屏而游戏侧转拉伸",
+        "荣耀白屏用户反馈随后恢复"
+      ],
+      "outputs": [
+        "同签名横屏修复候选APK",
+        "呈现回归测试及荣耀实机操作记录"
+      ],
+      "dependencies": [
+        "T83"
+      ],
+      "write_scope": [
+        "src/graphics/nvn_device/nvn_backend_vulkan.c",
+        "tests/device/test_profile_environment.py",
+        "src/android/app/gamewindow/AndroidManifest.xml",
+        "coordination/"
+      ],
+      "acceptance": [
+        "支持identity的所有设备使用窗口坐标呈现",
+        "左右横屏及后台恢复画面方向和比例正常",
+        "真实游戏读档、移动和菜单操作记录"
+      ],
+      "recovery": "保留v1.0.6草稿及已安装包，原始数据和存档不覆盖"
     }
   ],
   "blockers": [],

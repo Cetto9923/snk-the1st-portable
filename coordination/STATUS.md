@@ -1,6 +1,6 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-16T14:56:49.083019+00:00
+状态事件时间：2026-11-16T15:22:34.815486+00:00
 阶段：v1.0.3 published and verified; user-requested automatic optimization pause
 总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
@@ -42,12 +42,13 @@
 | T82 | RELEASE | passed | Codex | T80 | 无额外门禁 | task/T82-community-103-release |
 | T83 | DATA | passed | Codex | T82 | 无额外门禁 | task/T83-data-delta |
 | T84 | RUNTIME | in_progress | Codex | T83 | 无额外门禁 | task/T84-oneplus-crash |
-| T85 | ANDROID | passed | Codex | T83 | 无额外门禁 | task/T84-oneplus-crash |
-| T86 | RELEASE | in_progress | Codex | T85 | 无额外门禁 | task/T86-release-106 |
+| T85 | ANDROID | in_progress | Codex | T83 | 无额外门禁 | task/T84-oneplus-crash |
+| T86 | RELEASE | blocked | Codex | T85 | 无额外门禁 | task/T86-release-106 |
+| T87 | GRAPHICS | in_progress | Codex | T83 | 无额外门禁 | task/T87-landscape-transform |
 
 ## 独占写入
 
-- 无
+- {"owner": "Codex", "task": "T87", "scope": ["src/graphics/nvn_device/nvn_backend_vulkan.c", "tests/device/test_profile_environment.py", "src/android/app/gamewindow/AndroidManifest.xml", "coordination/"]}
 
 ## 阻塞
 

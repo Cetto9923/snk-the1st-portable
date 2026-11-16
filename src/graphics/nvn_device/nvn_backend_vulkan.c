@@ -955,9 +955,7 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
     swapchain_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     /* This blit writes in window orientation, without applying a device pre-rotation.
      * Ask the presentation engine to perform the transform when identity is supported. */
-    const char *tablet_profile = getenv("FFRS_PROFILE_TABLET");
-    swapchain_info.preTransform = (tablet_profile && tablet_profile[0] == '1' &&
-                                  (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR))
+    swapchain_info.preTransform = (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
         ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : capabilities.currentTransform;
     fprintf(stderr, "[nvn] surface transform current=%#x supported=%#x requested=%#x\n",
             (unsigned)capabilities.currentTransform, (unsigned)capabilities.supportedTransforms,

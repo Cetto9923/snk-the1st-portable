@@ -94,9 +94,9 @@ int main(int argc, char **argv) {
             subprocess.run([str(path / 'test'), 'external'], env=env, check=True)
 
 
-    def test_surface_transform_keeps_handheld_path(self):
+    def test_surface_transform_matches_unrotated_blit_for_all_profiles(self):
         source = (ROOT / 'src/graphics/nvn_device/nvn_backend_vulkan.c').read_text()
-        start = source.index('    const char *tablet_profile = getenv("FFRS_PROFILE_TABLET");')
+        start = source.index('    swapchain_info.preTransform =')
         end = source.index('    fprintf(stderr, "[nvn] surface transform', start)
         body = source[start:end]
         fixture = r"""#include <stdlib.h>
@@ -111,12 +111,14 @@ static unsigned select_transform(unsigned current, unsigned supported) {
 }
 int main(void) {
     unsetenv("FFRS_PROFILE_TABLET");
-    if (select_transform(4, 0x1ff) != 4) return 1;
+    if (select_transform(2, 0x1ff) != 1) return 1;
     setenv("FFRS_PROFILE_TABLET", "0", 1);
-    if (select_transform(4, 0x1ff) != 4) return 2;
+    if (select_transform(4, 0x1ff) != 1) return 2;
     setenv("FFRS_PROFILE_TABLET", "1", 1);
-    if (select_transform(4, 0x1ff) != 1) return 3;
+    if (select_transform(8, 0x1ff) != 1) return 3;
     if (select_transform(4, 4) != 4) return 4;
+    if (select_transform(1, 1) != 1) return 5;
+    if (select_transform(8, 8) != 8) return 6;
     return 0;
 }
 """

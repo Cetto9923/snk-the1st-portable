@@ -1159,3 +1159,10 @@
 - 新包1.0.6-preview/versionCode7，manifest增加sensorLandscape，允许左右横握，APK实际xmltree screenOrientation=6。SHA256 `b85a30cd9204b6fc1d5e2842cd9bab209281f198f705f29c8c09e31c9119526c`。构建/安装日志、活动dump与图片在 `.local/publication/landscape-106/`，精确构建命令见会话工具记录。
 - 荣耀A42BBB5109000333现已连接，前包1.0.4/5回读为honor-previous.apk后覆盖安装退出0，PID9686，系统活动方向SENSOR_LANDSCAPE，3000x1920截图。新缺省original_allocator_pointer_tests=1已写入该轮日志，未见fault，真实标题和当前进度读档可见，截图honor-game.png/honor-gameplay.png。虚拟按键沿用按新视图尺寸重算的既有布局。该次只验证启动/读档窗口。
 - 新包已通过open -R在访达定位。手机方向与完整游戏流程等待对方实测。性能自动优化继续按用户要求暂停。公开Release仍为此前阶段版本。
+
+
+## T87 手机呈现旋转修复候选
+
+- 源码754ddfb，新分支task/T87-landscape-transform。工作区因用户整理迁移到snk-the1st-portable，原community-release保留三项旧WIP，本任务在独立worktree开发。
+- 用户照片显示虚拟键横屏、游戏内容侧转拉伸。present为未预旋转blit，但旧代码仅tablet允许identity；现所有支持identity的surface走原平板路径。手机与平板、90/180/270及无identity回退组件测试4项通过，实际旋转和读档测试待执行。
+- 荣耀当前1.0.6/code8，抓到室内剧情有人物和背景，用户随后确认白屏已恢复。未确定瞬时发白根因。v1.0.6继续草稿，自动性能优化保持暂停。
