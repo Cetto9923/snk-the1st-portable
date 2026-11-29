@@ -197,7 +197,6 @@ uint32_t configure(Decoder *self,const MediaData *metadata) {
     }
     AMediaCodec *codec = nullptr;
     const char *preferred = nullptr;
-    if (d->type == 1) codec = AMediaCodec_createDecoderByType(mime);
     if (d->type == 1) preferred = "c2.android.avc.decoder";
     else if (d->type == 2) preferred = "c2.android.vp8.decoder";
     else if (d->type == 3) preferred = "c2.android.vp9.decoder";

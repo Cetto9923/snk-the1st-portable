@@ -1,5 +1,6 @@
 #include "nso_host.h"
 #include "address_region.h"
+#include "heap_owner.h"
 #include "mutex.h"
 #include "exit_registry.h"
 #include "guest_process.h"
@@ -33,8 +34,9 @@ extern void xbg_dirty_write_end(int) __attribute__((weak));
 #include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <dlfcn.h>
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
 #include <sys/syscall.h>
 #endif
 #if defined(__ANDROID__) || (defined(NSO_WITH_CXX_GUARDS) && NSO_WITH_CXX_GUARDS)
@@ -266,10 +268,75 @@ static bool thread_object_owned(const void *thread) {
     return owned;
 }
 
+/* Keep guest worker threads off the highest-frequency prime cores so the
+ * graphics translator owns them without migration churn. Excludes all CPUs
+ * matching the highest max frequency when the SoC has distinct tiers (e.g.
+ * 1+3+4 or 2+6). Opt-out via files/gfx-no-thread-prime-guard. */
+static void thread_avoid_prime_core(void) {
+#if defined(__ANDROID__)
+    static int enabled = -1;
+    static unsigned long keep_mask = 0;
+    if (enabled < 0) {
+        static const char *dirs[] = {
+            "/storage/emulated/0/Android/data/org.snk.the1st/files",
+            "/sdcard/Android/data/org.snk.the1st/files",
+            "/storage/emulated/0/Android/data/org.ffrs.gamewindow/files",
+        };
+        int c = -1;
+        const char *env_dir = getenv("FFRS_APP_FILES_DIR");
+        if (env_dir && env_dir[0]) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/gfx-no-thread-prime-guard", env_dir);
+            FILE *m = fopen(path, "rb");
+            if (m) { c = fgetc(m); fclose(m); }
+        }
+        for (unsigned i = 0; c < 0 && i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
+            char path[256];
+            snprintf(path, sizeof(path), "%s/gfx-no-thread-prime-guard", dirs[i]);
+            FILE *m = fopen(path, "rb");
+            if (m) { c = fgetc(m); fclose(m); break; }
+        }
+        enabled = (c == '0' || c == '1') ? 0 : 1;
+        long prime = 0, second = 0;
+        long freqs[64] = {0};
+        const long ncpu = sysconf(_SC_NPROCESSORS_CONF);
+        for (long cpu = 0; cpu < ncpu && cpu < 64; ++cpu) {
+            char fpath[128];
+            snprintf(fpath, sizeof(fpath), "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", cpu);
+            FILE *f = fopen(fpath, "rb");
+            if (!f) continue;
+            long v = 0;
+            if (fscanf(f, "%ld", &v) != 1) v = 0;
+            fclose(f);
+            if (v <= 0) continue;
+            freqs[cpu] = v;
+            if (v > prime) { second = prime; prime = v; }
+            else if (v < prime && v > second) second = v;
+        }
+        if (prime > 0 && second > 0 && prime > second) {
+            unsigned long mask = 0;
+            for (long cpu = 0; cpu < ncpu && cpu < 64; ++cpu) {
+                if (freqs[cpu] != prime) mask |= 1ul << cpu;
+            }
+            if (mask) {
+                keep_mask = mask;
+                fprintf(stderr, "[hle] thread prime-core guard on: prime_khz=%ld keep_mask=0x%lx\n",
+                        prime, keep_mask);
+            }
+        }
+    }
+    if (!enabled || !keep_mask) return;
+    unsigned long mask[128 / sizeof(unsigned long)];
+    memset(mask, 0, sizeof(mask));
+    mask[0] = keep_mask;
+    syscall(__NR_sched_setaffinity, 0, sizeof(mask), mask);
+#endif
+}
 
 static void *thread_worker(void *arg) {
     nso_host_thread *th = (nso_host_thread *)arg;
     s_current_host_thread=th;
+    thread_avoid_prime_core();
     uint64_t tid = current_native_tid();
 
     pthread_mutex_lock(&th->mutex);
@@ -1101,6 +1168,9 @@ typedef struct {
     int in_use;
     int fd;
     int mode;
+    int dirty;
+    int closing;
+    uint32_t active_reads;
     int64_t file_size;
     char nn_path[256];
     char host_path[512];
@@ -1108,6 +1178,10 @@ typedef struct {
 
 static nso_fs_file_entry s_fs_open_files[NSO_FS_MAX_OPEN_FILES];
 static pthread_mutex_t s_fs_file_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_fs_file_cond = PTHREAD_COND_INITIALIZER;
+static uint64_t s_fs_read_total_bytes;
+static uint32_t s_fs_read_count;
+static int s_fs_closed_write_error;
 
 int nso_host_fs_resolve_path(const char *nn_path, char *out_host_path, size_t out_size) {
     if (!nn_path || !out_host_path || out_size == 0) return -1;
@@ -1196,6 +1270,9 @@ static nso_fs_file_entry *allocate_file_slot(void) {
         if (!s_fs_open_files[i].in_use) {
             s_fs_open_files[i].in_use = 1;
             s_fs_open_files[i].fd = -1;
+            s_fs_open_files[i].dirty = 0;
+            s_fs_open_files[i].closing = 0;
+            s_fs_open_files[i].active_reads = 0;
             return &s_fs_open_files[i];
         }
     }
@@ -1210,7 +1287,7 @@ static nso_fs_file_entry *validate_file_handle(nn_fs_file_handle handle) {
     if (ptr < base || ptr >= base + NSO_FS_MAX_OPEN_FILES * size) return NULL;
     if ((ptr - base) % size != 0) return NULL;
     nso_fs_file_entry *entry = (nso_fs_file_entry *)handle.handle;
-    if (!entry->in_use || entry->fd < 0) return NULL;
+    if (!entry->in_use || entry->closing || entry->fd < 0) return NULL;
     return entry;
 }
 
@@ -1307,6 +1384,27 @@ int32_t nso_host_fs_get_file_size(int64_t *out_size, nn_fs_file_handle handle) {
     return 0;
 }
 
+typedef struct {
+    nso_fs_file_entry *entry;
+    ssize_t bytes;
+    uint64_t total_bytes;
+    uint32_t count;
+} nso_fs_read_scope;
+
+/* Also runs if a host thread is cancelled in pread, so close can progress. */
+static void nso_fs_finish_read(void *opaque) {
+    nso_fs_read_scope *scope = (nso_fs_read_scope *)opaque;
+    pthread_mutex_lock(&s_fs_file_mutex);
+    scope->entry->active_reads--;
+    if (scope->entry->closing && !scope->entry->active_reads) pthread_cond_broadcast(&s_fs_file_cond);
+    if (scope->bytes >= 0) {
+        s_fs_read_total_bytes += (uint64_t)scope->bytes;
+        scope->total_bytes = s_fs_read_total_bytes;
+        scope->count = ++s_fs_read_count;
+    }
+    pthread_mutex_unlock(&s_fs_file_mutex);
+}
+
 int32_t nso_host_fs_read_file(size_t *out_bytes_read, nn_fs_file_handle handle, int64_t offset, void *buffer, size_t size) {
     if (!buffer) {
         fprintf(stderr, "[hle] nn::fs::ReadFile: null buffer pointer\n");
@@ -1323,30 +1421,38 @@ int32_t nso_host_fs_read_file(size_t *out_bytes_read, nn_fs_file_handle handle, 
         fprintf(stderr, "[hle] nn::fs::ReadFile: invalid file handle %p\n", handle.handle);
         return 1;
     }
+    if (entry->active_reads == UINT32_MAX) {
+        pthread_mutex_unlock(&s_fs_file_mutex);
+        return 1;
+    }
     int fd = entry->fd;
+    entry->active_reads++;
+    nso_fs_read_scope scope = {entry, -1, 0, 0};
     pthread_mutex_unlock(&s_fs_file_mutex);
 
+    ssize_t n;
+    int read_errno;
+    pthread_cleanup_push(nso_fs_finish_read, &scope);
     // Kernel writes return EFAULT on tracked read-only pages instead of faulting.
     int dirty_lease = xbg_dirty_write_begin && xbg_dirty_write_end ? xbg_dirty_write_begin(buffer, size) : 0;
     if (size && xbg_wtrack_prepare) xbg_wtrack_prepare(buffer, size);
-    ssize_t n = pread(fd, buffer, size, (off_t)offset);
-    int read_errno = errno;
+    n = pread(fd, buffer, size, (off_t)offset);
+    read_errno = errno;
     if (xbg_dirty_write_end) xbg_dirty_write_end(dirty_lease);
+    scope.bytes = n;
+    pthread_cleanup_pop(1);
     errno = read_errno;
     if (n < 0) {
         fprintf(stderr, "[hle] nn::fs::ReadFile: pread failed fd=%d offset=%lld size=%zu errno=%d (%s)\n",
-                fd, (long long)offset, size, errno, strerror(errno));
+                fd, (long long)offset, size, read_errno, strerror(read_errno));
         return 1;
     }
     if (out_bytes_read) {
         *out_bytes_read = (size_t)n;
     }
-    static uint64_t s_fs_read_total_bytes = 0;
-    static uint32_t s_fs_read_count = 0;
-    s_fs_read_total_bytes += (size_t)n;
-    if (++s_fs_read_count <= 20 || (s_fs_read_count & 511) == 0) {
+    if (scope.count <= 20 || (scope.count & 511) == 0) {
         fprintf(stderr, "[hle] nn::fs::ReadFile: count=%u total_mb=%llu last=[handle=%p offset=%lld req_size=%zu read_bytes=%zd]\n",
-                s_fs_read_count, (unsigned long long)(s_fs_read_total_bytes / (1024 * 1024)),
+                scope.count, (unsigned long long)(scope.total_bytes / (1024 * 1024)),
                 handle.handle, (long long)offset, size, n);
     }
     return 0;
@@ -1354,6 +1460,13 @@ int32_t nso_host_fs_read_file(size_t *out_bytes_read, nn_fs_file_handle handle, 
 
 int32_t nso_host_fs_read_file_no_out(nn_fs_file_handle handle, int64_t offset, void *buffer, size_t size) {
     return nso_host_fs_read_file(NULL, handle, offset, buffer, size);
+}
+
+/* pthread_cond_wait reacquires the mutex before cancellation cleanup. */
+static void nso_fs_cancel_close_wait(void *opaque) {
+    nso_fs_file_entry *entry = (nso_fs_file_entry *)opaque;
+    entry->closing = 0;
+    pthread_mutex_unlock(&s_fs_file_mutex);
 }
 
 void nso_host_fs_close_file(nn_fs_file_handle handle) {
@@ -1365,17 +1478,33 @@ void nso_host_fs_close_file(nn_fs_file_handle handle) {
         return;
     }
     int fd = entry->fd;
+    entry->closing = 1;
+    pthread_cleanup_push(nso_fs_cancel_close_wait, entry);
+    while (entry->active_reads) pthread_cond_wait(&s_fs_file_cond, &s_fs_file_mutex);
+    pthread_cleanup_pop(0);
     char path[256];
     strncpy(path, entry->nn_path, sizeof(path) - 1);
     path[sizeof(path) - 1] = '\0';
 
+    int mode = entry->mode;
+    int dirty = entry->dirty;
+    pthread_mutex_unlock(&s_fs_file_mutex);
+    int sync_error = 0;
+    if (fd >= 0) {
+        if ((mode & 2) && dirty && fsync(fd)) {
+            sync_error = 1;
+            fprintf(stderr, "[hle] nn::fs::CloseFile: writable file sync failed errno=%d\n", errno);
+        }
+        if (close(fd) && (mode & 2)) sync_error = 1;
+    }
+    pthread_mutex_lock(&s_fs_file_mutex);
+    if (sync_error) s_fs_closed_write_error = 1;
     entry->in_use = 0;
     entry->fd = -1;
+    entry->dirty = 0;
+    entry->closing = 0;
+    pthread_cond_broadcast(&s_fs_file_cond);
     pthread_mutex_unlock(&s_fs_file_mutex);
-
-    if (fd >= 0) {
-        close(fd);
-    }
     fprintf(stderr, "[hle] nn::fs::CloseFile: closed handle=%p (path='%s')\n", handle.handle, path);
 }
 
@@ -1388,9 +1517,16 @@ int32_t nso_host_fs_flush_file(nn_fs_file_handle handle) {
         return 1;
     }
     int fd = entry->fd;
+    entry->active_reads++;
     pthread_mutex_unlock(&s_fs_file_mutex);
 
-    if (fsync(fd)) return 0x2a2;
+    int result = fsync(fd);
+    pthread_mutex_lock(&s_fs_file_mutex);
+    if (entry->active_reads) entry->active_reads--;
+    if (entry->closing && !entry->active_reads) pthread_cond_broadcast(&s_fs_file_cond);
+    if (!result && entry->in_use && entry->fd == fd) entry->dirty = 0;
+    pthread_mutex_unlock(&s_fs_file_mutex);
+    if (result) return 0x2a2;
     fprintf(stderr, "[hle] nn::fs::FlushFile: flushed handle=%p\n", handle.handle);
     return 0;
 }
@@ -1408,6 +1544,7 @@ int32_t nso_host_fs_set_file_size(nn_fs_file_handle handle, int64_t size) {
     int res = ftruncate(fd, (off_t)size);
     if (res == 0) {
         entry->file_size = size;
+        if (entry->mode & 2) entry->dirty = 1;
     }
     pthread_mutex_unlock(&s_fs_file_mutex);
     fprintf(stderr, "[hle] nn::fs::SetFileSize: handle=%p size=%lld res=%d\n", handle.handle, (long long)size, res);
@@ -1425,9 +1562,9 @@ int32_t nso_host_fs_write_file(nn_fs_file_handle handle, int64_t offset, const v
         return 1;
     }
     int fd = entry->fd;
-    pthread_mutex_unlock(&s_fs_file_mutex);
-
+    if (entry->mode & 2) entry->dirty = 1;
     ssize_t n = pwrite(fd, data, size, (off_t)offset);
+    pthread_mutex_unlock(&s_fs_file_mutex);
     if (n < 0 || (size_t)n != size) {
         fprintf(stderr, "[hle] nn::fs::WriteFile: pwrite failed fd=%d size=%zu written=%zd\n", fd, size, n);
         return 1;
@@ -1740,7 +1877,13 @@ int32_t nso_host_fs_create_file(const char *path, int64_t size) {
     int fd = open(host_path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) return errno == EEXIST ? 0x402 : 0x202;
     int result = ftruncate(fd, (off_t)size);
+    if (!result && fsync(fd)) result = -1;
     if (close(fd)) result = -1;
+    if (result) {
+        pthread_mutex_lock(&s_fs_file_mutex);
+        s_fs_closed_write_error = 1;
+        pthread_mutex_unlock(&s_fs_file_mutex);
+    }
     return result ? 0x2a2 : 0;
 }
 
@@ -1751,11 +1894,40 @@ int32_t nso_host_fs_commit_save_data(const char *name) {
         if (s_fs_mounts[i].in_use && s_fs_mounts[i].writable && !strcmp(s_fs_mounts[i].name, name))
             mount = &s_fs_mounts[i];
     if (!mount) return 0x2a2;
-    int result = 0;
     pthread_mutex_lock(&s_fs_file_mutex);
+    int result = s_fs_closed_write_error ? 0x2a2 : 0;
+    for (;;) {
+        int closing_writers = 0;
+        for (int i = 0; i < NSO_FS_MAX_OPEN_FILES; i++) {
+            nso_fs_file_entry *file = &s_fs_open_files[i];
+            if (file->in_use && (file->mode & 2) && file->closing) closing_writers++;
+        }
+        if (!closing_writers) break;
+        pthread_cond_wait(&s_fs_file_cond, &s_fs_file_mutex);
+    }
+    int fds[NSO_FS_MAX_OPEN_FILES];
+    nso_fs_file_entry *pinned[NSO_FS_MAX_OPEN_FILES];
+    int pinned_count = 0;
     for (int i = 0; i < NSO_FS_MAX_OPEN_FILES; i++) {
         nso_fs_file_entry *file = &s_fs_open_files[i];
-        if (file->in_use && (file->mode & 2) && fsync(file->fd)) result = 0x2a2;
+        if (!(file->in_use && (file->mode & 2) && !file->closing && file->fd >= 0)) continue;
+        file->active_reads++;
+        fds[pinned_count] = file->fd;
+        pinned[pinned_count] = file;
+        pinned_count++;
+    }
+    pthread_mutex_unlock(&s_fs_file_mutex);
+    int synced[NSO_FS_MAX_OPEN_FILES] = {0};
+    for (int i = 0; i < pinned_count; i++) {
+        if (fsync(fds[i])) result = 0x2a2;
+        else synced[i] = 1;
+    }
+    pthread_mutex_lock(&s_fs_file_mutex);
+    for (int i = 0; i < pinned_count; i++) {
+        nso_fs_file_entry *file = pinned[i];
+        if (synced[i] && file->in_use && file->fd == fds[i]) file->dirty = 0;
+        if (file->active_reads) file->active_reads--;
+        if (file->closing && !file->active_reads) pthread_cond_broadcast(&s_fs_file_cond);
     }
     pthread_mutex_unlock(&s_fs_file_mutex);
     int fd = open(mount->host_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -2787,6 +2959,9 @@ struct nso_event_entry {
     bool initialized;
     uint32_t waiters;
     uint32_t users;
+    bool dying;
+    bool retired;
+    uint64_t retire_seq;
     struct nso_event_entry *next;
 };
 
@@ -2803,13 +2978,78 @@ static inline size_t event_hash(const void *obj) {
     return (size_t)(k & EVENT_HASH_MASK);
 }
 static pthread_mutex_t s_event_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_event_release_cond = PTHREAD_COND_INITIALIZER;
 static struct nso_event_entry *s_event_buckets[EVENT_HASH_SIZE];
+static struct nso_event_entry *s_retired_buckets[EVENT_HASH_SIZE];
+static unsigned s_retired_count;
+static uint64_t s_retired_seq;
+#define EVENT_RETIRED_MAX 1024
 
 static struct nso_event_entry *find_event_locked(void *object) {
     size_t b = event_hash(object);
     struct nso_event_entry *e = s_event_buckets[b];
     while (e && e->object != object) e = e->next;
     return e;
+}
+
+static struct nso_event_entry *find_retired_locked(void *object) {
+    size_t b = event_hash(object);
+    struct nso_event_entry *e = s_retired_buckets[b];
+    struct nso_event_entry *found = NULL;
+    while (e) {
+        if (e->object == object) found = e;
+        e = e->next;
+    }
+    return found;
+}
+
+static void retire_event_locked(struct nso_event_entry *e) {
+    e->retired = true;
+    e->retire_seq = ++s_retired_seq;
+    size_t b = event_hash(e->object);
+    e->next = s_retired_buckets[b];
+    s_retired_buckets[b] = e;
+    s_retired_count++;
+}
+
+static void trim_retired_events(void) {
+    struct nso_event_entry *candidates[16];
+    unsigned count = 0;
+    pthread_mutex_lock(&s_event_registry_mutex);
+    if (s_retired_count > EVENT_RETIRED_MAX) {
+        for (size_t b = 0; b < EVENT_HASH_SIZE && count < 16; b++) {
+            for (struct nso_event_entry *e = s_retired_buckets[b]; e && count < 16; e = e->next) {
+                if (e->users) continue;
+                unsigned at = count++;
+                while (at > 0 && candidates[at - 1]->retire_seq > e->retire_seq) {
+                    candidates[at] = candidates[at - 1];
+                    at--;
+                }
+                candidates[at] = e;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s_event_registry_mutex);
+
+    for (unsigned i = 0; i < count; i++) {
+        struct nso_event_entry *e = candidates[i];
+        if (ffrs_multiwait_event_referenced && ffrs_multiwait_event_referenced(e->object)) continue;
+        bool removed = false;
+        pthread_mutex_lock(&s_event_registry_mutex);
+        size_t b = event_hash(e->object);
+        struct nso_event_entry **slot = &s_retired_buckets[b];
+        while (*slot && *slot != e) slot = &(*slot)->next;
+        if (*slot) {
+            *slot = e->next;
+            s_retired_count--;
+            removed = true;
+        }
+        pthread_mutex_unlock(&s_event_registry_mutex);
+        if (!removed) continue;
+        pthread_cond_destroy(&e->cond);
+        pthread_mutex_destroy(&e->mutex);
+        free(e);
+    }
 }
 
 static struct nso_event_entry *borrow_event(void *object) {
@@ -2820,6 +3060,16 @@ static struct nso_event_entry *borrow_event(void *object) {
     pthread_mutex_lock(&s_event_registry_mutex);
     struct nso_event_entry *e = find_event_locked(object);
     if (!e) {
+        if (find_retired_locked(object)) {
+            pthread_mutex_unlock(&s_event_registry_mutex);
+            static int retired_refused;
+            int refused = __atomic_add_fetch(&retired_refused, 1, __ATOMIC_RELAXED);
+            if (refused <= 5 || (refused & 1023) == 0) {
+                fprintf(stderr, "[hle] nn::os::Event: event=%p was finalized; use refused (count=%d)\n",
+                        object, refused);
+            }
+            return NULL;
+        }
         /* Auto-register statically initialized or dynamically allocated event */
         uint8_t *b = (uint8_t *)object;
         bool signaled = b[0x10] != 0;
@@ -2849,7 +3099,13 @@ static void release_event(struct nso_event_entry *e) {
     if (!e) return;
     pthread_mutex_lock(&s_event_registry_mutex);
     if (e->users > 0) e->users--;
+    if (e->users == 0) pthread_cond_broadcast(&s_event_release_cond);
     pthread_mutex_unlock(&s_event_registry_mutex);
+}
+
+static void event_waiter_leave(struct nso_event_entry *e) {
+    if (e->waiters > 0) e->waiters--;
+    if (e->dying && e->waiters == 0) pthread_cond_signal(&e->cond);
 }
 
 void nso_host_os_initialize_event(void *event, bool initially_signaled, int32_t clear_mode) {
@@ -2862,9 +3118,25 @@ void nso_host_os_initialize_event(void *event, bool initially_signaled, int32_t 
         return;
     }
 
+    bool multiwait_referenced = ffrs_multiwait_event_referenced &&
+                                ffrs_multiwait_event_referenced(event);
     pthread_mutex_lock(&s_event_registry_mutex);
     struct nso_event_entry *e = find_event_locked(event);
     if (!e) {
+        struct nso_event_entry *stale = find_retired_locked(event);
+        if (stale && !stale->users && !multiwait_referenced) {
+            size_t sb = event_hash(event);
+            struct nso_event_entry **sslot = &s_retired_buckets[sb];
+            while (*sslot && *sslot != stale) sslot = &(*sslot)->next;
+            if (*sslot) {
+                *sslot = stale->next;
+                s_retired_count--;
+            }
+            stale->next = NULL;
+            pthread_cond_destroy(&stale->cond);
+            pthread_mutex_destroy(&stale->mutex);
+            free(stale);
+        }
         e = (struct nso_event_entry *)calloc(1, sizeof(*e));
         if (!e) {
             pthread_mutex_unlock(&s_event_registry_mutex);
@@ -2898,7 +3170,8 @@ void nso_host_os_initialize_event(void *event, bool initially_signaled, int32_t 
     bytes[0x11] = initially_signaled ? 1 : 0;
     bytes[0x12] = (uint8_t)clear_mode;
     bytes[0x13] = 1; /* initialized state */
-    *(uint64_t *)(bytes + 0x14) = 0;
+    uint64_t zero_word = 0;
+    memcpy(bytes + 0x14, &zero_word, sizeof zero_word);
     *(uint32_t *)(bytes + 0x1c) = 0;
     *(uint32_t *)(bytes + 0x20) = 0;
 
@@ -2914,8 +3187,12 @@ void nso_host_os_finalize_event(void *event) {
         fprintf(stderr, "[hle] nn::os::FinalizeEvent: null event pointer\n");
         return;
     }
-    if(ffrs_multiwait_event_waiting && ffrs_multiwait_event_waiting(event)) {
-        fprintf(stderr,"[multiwait] refusing Event finalization during active wait\n");abort();
+    bool multiwait_waiting = ffrs_multiwait_event_waiting && ffrs_multiwait_event_waiting(event);
+    bool multiwait_referenced = ffrs_multiwait_event_referenced && ffrs_multiwait_event_referenced(event);
+    if (multiwait_waiting) {
+        fprintf(stderr, "[multiwait] refusing Event finalization during active wait: event=%p "
+                        "(race recorded; the event is retired, the waiting holder is released, "
+                        "the process continues)\n", event);
     }
     pthread_mutex_lock(&s_event_registry_mutex);
     size_t b_idx = event_hash(event);
@@ -2923,27 +3200,61 @@ void nso_host_os_finalize_event(void *event) {
     while (*slot && (*slot)->object != event) {
         slot = &(*slot)->next;
     }
-    if (*slot) {
-        struct nso_event_entry *e = *slot;
-        *slot = e->next;
-        pthread_mutex_lock(&e->mutex);
-        e->initialized = false;
-        pthread_cond_broadcast(&e->cond);
-        pthread_mutex_unlock(&e->mutex);
-        pthread_cond_destroy(&e->cond);
-        pthread_mutex_destroy(&e->mutex);
-        free(e);
+    struct nso_event_entry *e = *slot;
+    if (!e) {
+        bool retired = find_retired_locked(event) != NULL;
+        if (!retired) ((uint8_t *)event)[0x13] = 0;
+        pthread_mutex_unlock(&s_event_registry_mutex);
+        fprintf(stderr, "[hle] nn::os::FinalizeEvent: event=%p (no entry%s)\n",
+                event, retired ? ", already finalized" : "");
+        return;
     }
-    /* Clear guest initialized state */
+    *slot = e->next;
+    e->dying = true;
     ((uint8_t *)event)[0x13] = 0;
     pthread_mutex_unlock(&s_event_registry_mutex);
 
-    fprintf(stderr, "[hle] nn::os::FinalizeEvent: event=%p\n", event);
+    pthread_mutex_lock(&e->mutex);
+    e->initialized = false;
+    pthread_cond_broadcast(&e->cond);
+    while (e->waiters) pthread_cond_wait(&e->cond, &e->mutex);
+    pthread_mutex_unlock(&e->mutex);
+
+    pthread_mutex_lock(&s_event_registry_mutex);
+    while (e->users) pthread_cond_wait(&s_event_release_cond, &s_event_registry_mutex);
+    retire_event_locked(e);
+    pthread_mutex_unlock(&s_event_registry_mutex);
+
+    if (multiwait_waiting) {
+        pthread_mutex_lock(&e->mutex);
+        e->signaled = true;
+        pthread_mutex_unlock(&e->mutex);
+        if (ffrs_multiwait_notify_event) ffrs_multiwait_notify_event(event);
+    }
+    trim_retired_events();
+
+    fprintf(stderr, "[hle] nn::os::FinalizeEvent: event=%p retired (multiwait_waiting=%d multiwait_referenced=%d)\n",
+            event, multiwait_waiting ? 1 : 0, multiwait_referenced ? 1 : 0);
 }
 
 void nso_host_os_signal_event(void *event) {
     struct nso_event_entry *e = borrow_event(event);
-    if (!e) return;
+    if (!e) {
+        struct nso_event_entry *r = NULL;
+        pthread_mutex_lock(&s_event_registry_mutex);
+        r = find_retired_locked(event);
+        if (r) {
+            pthread_mutex_lock(&r->mutex);
+            r->signaled = true;
+            pthread_mutex_unlock(&r->mutex);
+        }
+        pthread_mutex_unlock(&s_event_registry_mutex);
+        if (r) {
+            if (ffrs_multiwait_notify_event) ffrs_multiwait_notify_event(event);
+            else if (ffrs_multiwait_notify) ffrs_multiwait_notify();
+        }
+        return;
+    }
 
     pthread_mutex_lock(&e->mutex);
     if (!e->signaled) {
@@ -2990,9 +3301,9 @@ void nso_host_os_wait_event(void *event) {
     while (!e->signaled && e->initialized) {
         e->waiters++;
         pthread_cond_wait(&e->cond, &e->mutex);
-        e->waiters--;
+        event_waiter_leave(e);
     }
-    if (e->clear_mode == NN_OS_EVENT_CLEAR_MODE_AUTO) {
+    if (e->signaled && e->clear_mode == NN_OS_EVENT_CLEAR_MODE_AUTO) {
         e->signaled = false;
         ((uint8_t *)event)[0x10] = 0;
     }
@@ -3053,7 +3364,7 @@ bool nso_host_os_timed_wait_event(void *event, int64_t timeout_ns) {
     while (!e->signaled && e->initialized) {
         e->waiters++;
         int rc = pthread_cond_timedwait(&e->cond, &e->mutex, &deadline);
-        e->waiters--;
+        event_waiter_leave(e);
         if (rc != 0) {
             if (rc != ETIMEDOUT) {
                 fprintf(stderr, "[hle] TimedWaitEvent: pthread_cond_timedwait error rc=%d\n", rc);
@@ -3084,7 +3395,14 @@ bool nso_host_os_is_event_signaled(void *event) {
         s = e->signaled;
         pthread_mutex_unlock(&e->mutex);
     } else {
-        s = ((uint8_t *)event)[0x10] != 0;
+        struct nso_event_entry *r = find_retired_locked(event);
+        if (r) {
+            pthread_mutex_lock(&r->mutex);
+            s = r->signaled;
+            pthread_mutex_unlock(&r->mutex);
+        } else {
+            s = ((uint8_t *)event)[0x10] != 0;
+        }
     }
     pthread_mutex_unlock(&s_event_registry_mutex);
     return s;
@@ -3104,9 +3422,19 @@ bool nso_host_os_consume_if_auto(void *event) {
         }
         pthread_mutex_unlock(&e->mutex);
     } else {
-        s = ((uint8_t *)event)[0x10] != 0;
-        if (s && ((uint8_t *)event)[0x12] == NN_OS_EVENT_CLEAR_MODE_AUTO) {
-            ((uint8_t *)event)[0x10] = 0;
+        struct nso_event_entry *r = find_retired_locked(event);
+        if (r) {
+            pthread_mutex_lock(&r->mutex);
+            s = r->signaled;
+            if (s && r->clear_mode == NN_OS_EVENT_CLEAR_MODE_AUTO) {
+                r->signaled = false;
+            }
+            pthread_mutex_unlock(&r->mutex);
+        } else {
+            s = ((uint8_t *)event)[0x10] != 0;
+            if (s && ((uint8_t *)event)[0x12] == NN_OS_EVENT_CLEAR_MODE_AUTO) {
+                ((uint8_t *)event)[0x10] = 0;
+            }
         }
     }
     pthread_mutex_unlock(&s_event_registry_mutex);
@@ -3259,13 +3587,44 @@ void nso_host_vi_open_default_display(nso_vi_display **out_display) {
 static pthread_t s_vsync_thread;
 static volatile bool s_vsync_thread_started = false;
 
+#if defined(__APPLE__)
+__attribute__((weak)) int guest_process_get_target_fps(void) { return 0; }
+#else
+extern int guest_process_get_target_fps(void) __attribute__((weak));
+#endif
+
 static void *vsync_worker_thread(void *arg) {
     (void)arg;
-    struct timespec ts;
-    ts.tv_sec = 0;
-    ts.tv_nsec = 16666667; // 60 Hz = ~16.67ms
+    struct timespec now_ts;
+    clock_gettime(CLOCK_MONOTONIC, &now_ts);
+    uint64_t next_ns = (uint64_t)now_ts.tv_sec * 1000000000ull + (uint64_t)now_ts.tv_nsec;
     while (1) {
-        nanosleep(&ts, NULL);
+        int target_fps = guest_process_get_target_fps ? guest_process_get_target_fps() : 0;
+        if (target_fps <= 0) {
+            const char *env_fps = getenv("FFRS_TARGET_FPS");
+            if (env_fps && atoi(env_fps) > 0) target_fps = atoi(env_fps);
+        }
+        uint64_t interval_ns = 16666667; // default 60 Hz ticker (~16.67ms)
+        if (target_fps == 40) {
+            // Use the 120 Hz grid (3x40, 4x30) rather than 25 ms so a single 26 ms
+            // frame does not drop straight to 50 ms (20 Hz); xbg_frame_pace holds 40 FPS.
+            interval_ns = 8333333;
+        } else if (target_fps > 60) {
+            interval_ns = 1000000000ull / (uint64_t)target_fps;
+        }
+
+        next_ns += interval_ns;
+        clock_gettime(CLOCK_MONOTONIC, &now_ts);
+        uint64_t now_ns = (uint64_t)now_ts.tv_sec * 1000000000ull + (uint64_t)now_ts.tv_nsec;
+        if (now_ns < next_ns) {
+            uint64_t wait_ns = next_ns - now_ns;
+            struct timespec ts;
+            ts.tv_sec = (time_t)(wait_ns / 1000000000ull);
+            ts.tv_nsec = (long)(wait_ns % 1000000000ull);
+            nanosleep(&ts, NULL);
+        } else if (now_ns - next_ns > interval_ns) {
+            next_ns = now_ns;
+        }
         nso_host_vi_signal_vsync_event();
     }
     return NULL;
@@ -3459,6 +3818,7 @@ int nso_host_posix_memalign(void **memptr, size_t alignment, size_t size) {
     if(try_game_aligned_alloc(alignment,size,&ptr)) {
         errno=saved_errno;
         if(!ptr && size)return ENOMEM;
+        heap_owner_record(ptr,size,HEAP_OWNER_GUEST_PAGE);
         *memptr=ptr;return 0;
     }
     size_t alloc_size = (size == 0) ? sizeof(void *) : size;
@@ -3469,6 +3829,7 @@ int nso_host_posix_memalign(void **memptr, size_t alignment, size_t size) {
         return rc;
     }
     memset(ptr, 0, alloc_size);
+    heap_owner_record(ptr,alloc_size,HEAP_OWNER_HOST_SCUdo);
     *memptr = ptr;
     fprintf(stderr, "[hle] posix_memalign: memptr=%p alignment=%zu (0x%zx) size=%zu (0x%zx) -> *memptr=%p rc=0\n",
             (void *)memptr, alignment, alignment, size, size, ptr);
@@ -3481,7 +3842,10 @@ void *nso_host_memalign(size_t alignment, size_t size) {
         return NULL;
     }
     void *ptr = NULL;
-    if(try_game_aligned_alloc(alignment,size,&ptr))return ptr;
+    if(try_game_aligned_alloc(alignment,size,&ptr)) {
+        heap_owner_record(ptr,size,HEAP_OWNER_GUEST_PAGE);
+        return ptr;
+    }
     size_t alloc_align = alignment < sizeof(void *) ? sizeof(void *) : alignment;
     size_t alloc_size = (size == 0) ? sizeof(void *) : size;
     int rc = posix_memalign(&ptr, alloc_align, alloc_size);
@@ -3491,6 +3855,7 @@ void *nso_host_memalign(size_t alignment, size_t size) {
         return NULL;
     }
     memset(ptr, 0, alloc_size);
+    heap_owner_record(ptr,alloc_size,HEAP_OWNER_HOST_SCUdo);
     fprintf(stderr, "[hle] memalign: alignment=%zu (0x%zx) size=%zu (0x%zx) -> %p\n",
             alignment, alignment, size, size, ptr);
     return ptr;
@@ -3504,10 +3869,36 @@ void *nso_host_valloc(size_t size) {
     return nso_host_memalign(4096, size);
 }
 
+#if defined(__APPLE__)
+__attribute__((weak)) int guest_process_is_guest_memory(uintptr_t addr) { (void)addr; return 0; }
+__attribute__((weak)) int guest_process_interposed_free(void *ptr) { (void)ptr; return 0; }
+__attribute__((weak)) int guest_process_release_guest_page_block(void *ptr, size_t bytes) { (void)ptr; (void)bytes; return -1; }
+#else
+extern int guest_process_is_guest_memory(uintptr_t) __attribute__((weak));
+extern int guest_process_interposed_free(void *) __attribute__((weak));
+extern int guest_process_release_guest_page_block(void *, size_t) __attribute__((weak));
+#endif
+
 void nso_host_free(void *ptr) {
-    if (ptr) {
-        free(ptr);
+    if (!ptr) {
+        return;
     }
+    size_t bytes = 0;
+    enum heap_owner_kind owner = heap_owner_lookup(ptr, &bytes);
+    int is_guest = (owner == HEAP_OWNER_GUEST_PAGE) ||
+                   (guest_process_is_guest_memory ? guest_process_is_guest_memory((uintptr_t)ptr) : 0);
+    if (is_guest) {
+        heap_owner_forget(ptr);
+        if (guest_process_interposed_free && guest_process_interposed_free(ptr) == 1) {
+            return;
+        }
+        if (owner == HEAP_OWNER_GUEST_PAGE && guest_process_release_guest_page_block) {
+            if (guest_process_release_guest_page_block(ptr, bytes) == 0) return;
+        }
+        return;
+    }
+    if (owner == HEAP_OWNER_HOST_SCUdo) heap_owner_forget(ptr);
+    free(ptr);
 }
 
 static int is_readable(const void *ptr, size_t len) {

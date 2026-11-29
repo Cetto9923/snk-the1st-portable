@@ -151,6 +151,7 @@ if(ANDROID)
         "${FFRS_GUEST_HLE_DIR}/guest_context.c"
         "${FFRS_GUEST_HLE_DIR}/guest_process.c"
         "${FFRS_GUEST_HLE_DIR}/nso_host.c"
+        "${FFRS_GUEST_HLE_DIR}/heap_owner.c"
         "${FFRS_GUEST_HLE_DIR}/hid_bridge.c"
         "${FFRS_GUEST_HLE_DIR}/sdk_component.c"
         "${FFRS_GUEST_HLE_DIR}/movie_buffer.c"

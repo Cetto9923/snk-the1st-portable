@@ -14,6 +14,7 @@
 #include "snk_libcxx.h"
 #include "guest_context.h"
 #include "guest_pages.h"
+#include "heap_owner.h"
 #include "native_boundary.h"
 #include "guest_os_tls.h"
 #include "module_tls.h"
@@ -505,7 +506,7 @@ static void guest_process_text_filter(void *text, size_t bytes, void *opaque) {
      * The guard is bit 32, not bit 36: guest heap pointers live at 0x6ff8_xxxxxxxx, whose
      * bit 36 is clear, so a bit-36 test rejected every real pointer. If x21 is a non-pointer
      * (e.g. 0x300) it skips to 0x355394 to avoid SIGSEGV at 0x3553c0. */
-    if (bytes > 0x355610) {
+    if (bytes > 0x355610 && !(original_pointer_tests && original_pointer_tests[0] == '1')) {
         uint32_t *insns = (uint32_t *)text;
         if (insns[0x3553b0 / 4] == 0x54000080 && insns[0x355608 / 4] == 0x00000000 && insns[0x35560c / 4] == 0x00000000) {
             insns[0x3553b0 / 4] = 0x540012c0; /* b.eq 0x355608 */
@@ -834,9 +835,28 @@ static uint32_t allocate_pages(uintptr_t address,size_t bytes) {
     return result;
 }
 static uint32_t free_pages(uintptr_t address,size_t bytes) {
+    /* A block that the host heap owns has to go back to the host heap. The
+     * guest's nn::os path would otherwise hand a host chunk address to the
+     * page allocator, which cannot own it. */
+    size_t owned_bytes=0;
+    enum heap_owner_kind owner=heap_owner_lookup((const void *)address,&owned_bytes);
+    if(owner==HEAP_OWNER_HOST_SCUdo) {
+        fprintf(stderr,"[heap-owner] CROSS_HEAP_FREE ptr=0x%" PRIxPTR " bytes=%zu owner=HOST_SCUdo path=host-free\n",
+                (uintptr_t)address,owned_bytes);
+        heap_owner_forget((const void *)address);
+        free((void *)address);
+        return 0;
+    }
     guest_process *p=required_current();pthread_mutex_lock(&p->mutex);
     struct guest_pages_result r=guest_pages_free_allocations(p->pages,address,bytes);
     return finish_page_service(p,"free-allocations",address,bytes,r);
+}
+/* Release a block of the guest's own page heap without entering the guest.
+ * The host free path uses it when a guest page address would otherwise be
+ * handed to the host allocator. */
+int guest_process_release_guest_page_block(void *ptr,size_t bytes) {
+    if(!ptr)return 0;
+    return free_pages((uintptr_t)ptr,bytes)==0?0:-1;
 }
 static guest_process *tls_current(void) {
     guest_process *p=required_current();
@@ -1305,6 +1325,17 @@ int guest_process_interposed_free(void *pointer) {
 int guest_process_interposed_delete(void *pointer, bool array) {
     return interposed_deallocate(pointer, array ? INTERPOSED_DELETE_ARRAY : INTERPOSED_DELETE,
                                 array ? "_ZdaPv" : "_ZdlPv");
+}
+int guest_process_is_guest_memory(uintptr_t address) {
+    if(!address)return 0;
+    if(nso_host_is_guest_memory(address))return 1;
+    guest_process *p=current_process?current_process:exclusive_process;
+    if(p && p->module) {
+        uintptr_t base=(uintptr_t)nso_base(p->module);
+        size_t size=(size_t)nso_image_size(p->module);
+        if(address>=base && address-base<size)return 1;
+    }
+    return 0;
 }
 /* Called after nb_call_child returns and before unbinding either TLS domain. */
 int guest_process_invoke_thread_exit(void (*destructor)(void *),void *value) {

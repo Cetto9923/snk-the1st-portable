@@ -1,16 +1,18 @@
 #define _GNU_SOURCE
 #include "address_region.h"
+#include "rb_tree.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 struct accessible_interval {
     uintptr_t begin,end;
-    struct accessible_interval *next;
+    struct hle_rb_node rb;
 };
 struct reservation {
     uintptr_t address;
@@ -18,9 +20,43 @@ struct reservation {
     size_t mapping_size,requested_size;
     size_t mapped_guest_bytes;
     int quarantined;
-    struct accessible_interval *accessible;
+    struct hle_rb_node *accessible;
     struct reservation *next;
 };
+_Static_assert(sizeof(struct accessible_interval)<=224,"accessible_interval exceeds metadata slab");
+_Static_assert(sizeof(struct reservation)<=224,"reservation exceeds metadata slab");
+
+static struct accessible_interval *iv_first(struct hle_rb_node *root) {
+    struct hle_rb_node *n=hle_rb_first(root);
+    return n?HLE_RB_ENTRY(n,struct accessible_interval,rb):NULL;
+}
+
+static struct accessible_interval *iv_next(struct accessible_interval *i) {
+    struct hle_rb_node *n=hle_rb_next(&i->rb);
+    return n?HLE_RB_ENTRY(n,struct accessible_interval,rb):NULL;
+}
+
+/* First disjoint interval with end > x in inorder traversal. */
+static struct accessible_interval *iv_first_ending_after(struct hle_rb_node *root,uintptr_t x) {
+    struct accessible_interval *best=NULL;
+    struct hle_rb_node *cur=root;
+    while(cur) {
+        struct accessible_interval *i=HLE_RB_ENTRY(cur,struct accessible_interval,rb);
+        if(i->end>x) {best=i;cur=cur->child[0];}
+        else cur=cur->child[1];
+    }
+    return best;
+}
+
+static void iv_insert(struct hle_rb_node **root,struct accessible_interval *z) {
+    struct hle_rb_node **link=root,*parent=NULL;
+    while(*link) {
+        struct accessible_interval *i=HLE_RB_ENTRY(*link,struct accessible_interval,rb);
+        parent=*link;
+        link=&parent->child[z->begin>=i->begin];
+    }
+    hle_rb_link_and_insert(root,parent,link,&z->rb);
+}
 static pthread_mutex_t region_mutex=PTHREAD_MUTEX_INITIALIZER;
 static struct reservation *regions;
 static struct nso_region_allocator node_allocator;
@@ -87,7 +123,7 @@ static struct nso_owned_page_result page_contract(uintptr_t address,size_t size)
     if(!size || size>UINTPTR_MAX-address)
         return page_result(NSO_OWNED_PAGE_UNSUPPORTED,NSO_OWNED_PAGE_DETAIL_RANGE,0,0);
     size_t page=host_page_size();
-    if(!page || address%4096 || size%4096 || address%page || size%page)
+    if(!page || page%4096 || address%4096 || size%4096)
         return page_result(NSO_OWNED_PAGE_UNSUPPORTED,NSO_OWNED_PAGE_DETAIL_ALIGNMENT,0,0);
     return page_result(NSO_OWNED_PAGE_OK,NSO_OWNED_PAGE_DETAIL_NONE,0,0);
 }
@@ -96,6 +132,47 @@ static struct reservation *find_owner(uintptr_t address,size_t size) {
         if(address>=r->address && address-r->address<r->requested_size &&
                 size<=r->requested_size-(address-r->address))return r;
     return NULL;
+}
+static int accessible_outside(struct reservation *r,uintptr_t host_begin,uintptr_t host_end,
+                              uintptr_t begin,uintptr_t end) {
+    if(host_begin<begin) {
+        uintptr_t head_end=host_end<begin?host_end:begin;
+        struct accessible_interval *i=iv_first_ending_after(r->accessible,host_begin);
+        if(i && i->begin<head_end)return 1;
+    }
+    if(end<host_end) {
+        uintptr_t tail_begin=host_begin>end?host_begin:end;
+        struct accessible_interval *i=iv_first_ending_after(r->accessible,tail_begin);
+        if(i && i->begin<host_end)return 1;
+    }
+    return 0;
+}
+static void unshared_host_span(struct reservation *r,uintptr_t begin,uintptr_t end,
+                              uintptr_t *host_begin,uintptr_t *host_end) {
+    size_t page=host_page_size();
+    /* Owned reservations include host-rounded padding. Only the two boundary
+     * pages can contain live guest bytes outside this gapless/disjoint range. */
+    *host_begin=begin&~(uintptr_t)(page-1);
+    *host_end=(end+page-1)&~(uintptr_t)(page-1);
+    /* Complete boundary host pages have no bytes outside the requested range. */
+    if(*host_begin==begin && *host_end==end)return;
+    if(accessible_outside(r,*host_begin,*host_begin+page,begin,end))*host_begin+=page;
+    if(*host_begin<*host_end && accessible_outside(r,*host_end-page,*host_end,begin,end))
+        *host_end-=page;
+}
+static void zero_shared_edges(uintptr_t begin,uintptr_t end,uintptr_t host_begin,uintptr_t host_end) {
+    if(host_begin==host_end)memset((void *)begin,0,end-begin);
+    else {
+        if(begin<host_begin)memset((void *)begin,0,host_begin-begin);
+        if(host_end<end)memset((void *)host_end,0,end-host_end);
+    }
+}
+int nso_host_is_guest_memory(uintptr_t address) {
+    if(!address)return 0;
+    pthread_mutex_lock(&region_mutex);
+    struct reservation *r=find_owner(address,1);
+    pthread_mutex_unlock(&region_mutex);
+    return r!=NULL;
 }
 uint32_t nso_host_allocate_address_region(uintptr_t *out,size_t size) {
     /* SDK VammManager +0x145da0: 64-KiB alignment below 2 MiB,
@@ -148,11 +225,9 @@ uint32_t nso_host_free_address_region(uintptr_t address) {
         abort();
     }
     *slot=r->next;
-    struct accessible_interval *interval=r->accessible;
-    while(interval) {
-        struct accessible_interval *next=interval->next;
-        release_node(2,interval);interval=next;
-    }
+    struct hle_rb_node *interval;
+    while((interval=hle_rb_pop_vine(&r->accessible))!=NULL)
+        release_node(2,HLE_RB_ENTRY(interval,struct accessible_interval,rb));
     pthread_mutex_unlock(&region_mutex);
     fprintf(stderr,"[address-region] released address=0x%" PRIxPTR " size=0x%zx\n",address,r->requested_size);
     release_node(1,r);
@@ -168,28 +243,34 @@ struct nso_owned_page_result nso_host_owned_pages_map(uintptr_t address,size_t s
     if(!r)result=page_result(NSO_OWNED_PAGE_NOT_OWNED,NSO_OWNED_PAGE_DETAIL_NONE,0,0);
     else if(r->quarantined)result=page_result(NSO_OWNED_PAGE_QUARANTINED,NSO_OWNED_PAGE_DETAIL_NONE,0,0);
     else {
-        struct accessible_interval **slot=&r->accessible;
-        while(*slot && (*slot)->end<=address)slot=&(*slot)->next;
-        if(*slot && (*slot)->begin<end)
+        struct accessible_interval *hit=iv_first_ending_after(r->accessible,address);
+        if(hit && hit->begin<end)
             result=page_result(NSO_OWNED_PAGE_UNSUPPORTED,NSO_OWNED_PAGE_DETAIL_OVERLAP,0,0);
         else {
             struct accessible_interval *node=allocate_node(2,sizeof(*node));
+            uintptr_t host_begin,host_end;
+            unshared_host_span(r,address,end,&host_begin,&host_end);
             if(!node)result=page_result(NSO_OWNED_PAGE_NO_MEMORY,NSO_OWNED_PAGE_DETAIL_NONE,ENOMEM,0);
-            else if(protect_owned((void *)address,size,PROT_READ|PROT_WRITE)) {
+            else if(host_begin<host_end && protect_owned((void *)host_begin,host_end-host_begin,PROT_READ|PROT_WRITE)) {
                 int failure=errno,restore=0,restore_failed=0;
                 /* An unsuccessful mprotect may already have changed a prefix.
-                 * This span was entirely PROT_NONE, so restore that whole span. */
-                if(protect_owned((void *)address,size,PROT_NONE)) {
+                 * Restore only newly opened host pages, never a live neighbor. */
+                if(protect_owned((void *)host_begin,host_end-host_begin,PROT_NONE)) {
                     restore=errno;restore_failed=1;r->quarantined=1;
                 }
                 release_node(2,node);
                 result=page_result(restore_failed?NSO_OWNED_PAGE_QUARANTINED:NSO_OWNED_PAGE_SYSTEM_ERROR,
                                    NSO_OWNED_PAGE_DETAIL_NONE,failure,restore);
             } else {
-                *node=(struct accessible_interval){address,end,*slot};
+                /* New anonymous host pages are already zero and stay lazy.
+                 * Clear only new guest bytes sharing a live neighbor's page. */
+                zero_shared_edges(address,end,host_begin,host_end);
                 /* Owned containment plus disjointness bounds the sum by the
                  * requested reservation size, so this addition cannot wrap. */
-                *slot=node;r->mapped_guest_bytes+=size;
+                node->begin=address;
+                node->end=end;
+                iv_insert(&r->accessible,node);
+                r->mapped_guest_bytes+=size;
             }
         }
     }
@@ -206,13 +287,11 @@ struct nso_owned_page_result nso_host_owned_pages_free(uintptr_t address,size_t 
     if(!r)result=page_result(NSO_OWNED_PAGE_NOT_OWNED,NSO_OWNED_PAGE_DETAIL_NONE,0,0);
     else if(r->quarantined)result=page_result(NSO_OWNED_PAGE_QUARANTINED,NSO_OWNED_PAGE_DETAIL_NONE,0,0);
     else {
-        struct accessible_interval **slot=&r->accessible;
-        while(*slot && (*slot)->end<=address)slot=&(*slot)->next;
-        struct accessible_interval *first=*slot,*cursor=first;
+        struct accessible_interval *first=iv_first_ending_after(r->accessible,address),*cursor=first;
         uintptr_t covered=address;
         while(cursor && cursor->begin<=covered && covered<end) {
             covered=cursor->end;
-            cursor=cursor->next;
+            cursor=iv_next(cursor);
         }
         if(covered<end)
             result=page_result(NSO_OWNED_PAGE_UNSUPPORTED,NSO_OWNED_PAGE_DETAIL_HOLES,0,0);
@@ -224,8 +303,11 @@ struct nso_owned_page_result nso_host_owned_pages_free(uintptr_t address,size_t 
             if(split && !right)
                 result=page_result(NSO_OWNED_PAGE_NO_MEMORY,NSO_OWNED_PAGE_DETAIL_NONE,ENOMEM,0);
             else {
-                void *mapped=replace_owned_none((void *)address,size);
-                if(mapped==MAP_FAILED || mapped!=(void *)address) {
+                uintptr_t host_begin,host_end;
+                unshared_host_span(r,address,end,&host_begin,&host_end);
+                void *mapped=(void *)host_begin;
+                if(host_begin<host_end)mapped=replace_owned_none((void *)host_begin,host_end-host_begin);
+                if(mapped==MAP_FAILED || mapped!=(void *)host_begin) {
                     int failure=mapped==MAP_FAILED?errno:EFAULT;
                     /* A failed destructive replacement cannot prove old data
                      * survived. Do not publish the old complete count or guess
@@ -233,17 +315,25 @@ struct nso_owned_page_result nso_host_owned_pages_free(uintptr_t address,size_t 
                     r->quarantined=1;release_node(2,right);
                     result=page_result(NSO_OWNED_PAGE_QUARANTINED,NSO_OWNED_PAGE_DETAIL_NONE,failure,0);
                 } else {
+                    zero_shared_edges(address,end,host_begin,host_end);
                     if(split) {
-                        *right=(struct accessible_interval){end,first->end,first->next};
-                        first->end=address;first->next=right;
+                        uintptr_t tail_end=first->end;
+                        first->end=address;
+                        right->begin=end;
+                        right->end=tail_end;
+                        iv_insert(&r->accessible,right);
                     } else {
-                        if(first->begin<address) {
-                            first->end=address;slot=&first->next;
+                        struct accessible_interval *node=first;
+                        if(node->begin<address) {
+                            node->end=address;
+                            node=iv_next(node);
                         }
-                        while(*slot && (*slot)->begin<end) {
-                            struct accessible_interval *node=*slot;
+                        while(node && node->begin<end) {
                             if(node->end>end) {node->begin=end;break;}
-                            *slot=node->next;release_node(2,node);
+                            struct accessible_interval *next=iv_next(node);
+                            hle_rb_erase(&r->accessible,&node->rb);
+                            release_node(2,node);
+                            node=next;
                         }
                     }
                     r->mapped_guest_bytes-=size;
@@ -270,7 +360,7 @@ struct nso_owned_page_result nso_host_owned_pages_usage(struct nso_owned_page_us
             out->mapped_guest_bytes_valid=0;break;
         }
         out->region_count++;out->reserved_guest_bytes+=r->requested_size;
-        for(struct accessible_interval *i=r->accessible;i;i=i->next) {
+        for(struct accessible_interval *i=iv_first(r->accessible);i;i=iv_next(i)) {
             if(node_allocator.owns && !node_allocator.owns(node_allocator.owner,2,i,sizeof(*i))) {
                 out->mapped_guest_bytes_valid=0;result=page_result(NSO_OWNED_PAGE_QUARANTINED,NSO_OWNED_PAGE_DETAIL_NONE,EFAULT,0);break;
             }
