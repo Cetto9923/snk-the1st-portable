@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">空之轨迹 the 1st</string>
+    <string name="report_shortcut_label">导出诊断报告</string>
 </resources>

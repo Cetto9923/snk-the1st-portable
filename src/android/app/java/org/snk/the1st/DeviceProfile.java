@@ -15,8 +15,16 @@ final class DeviceProfile {
     }
 
     int nativeRenderHeight() {
-        // Zero preserves the game's original docked render size.
+        // Zero preserves the game's original docked 1600x900 render size.
         return targetShortEdge <= 720 ? targetShortEdge : 0;
+    }
+
+    int renderTierWidth() { return targetShortEdge * 16 / 9; }
+
+    int renderTierHeight() { return targetShortEdge; }
+
+    boolean usesDockedRendering() {
+        return targetShortEdge >= 900;
     }
 
     static int formFactorWidthDp(int width, int height, int densityDpi, int windowWidthDp) {
@@ -25,7 +33,7 @@ final class DeviceProfile {
     }
 
     static DeviceProfile select(String soc, int smallestWidthDp, String override) {
-        return select(soc, null, smallestWidthDp, override);
+        return select(soc, null, smallestWidthDp, 0, override);
     }
 
     static DeviceProfile select(String soc, String model, int smallestWidthDp, String override) {
@@ -37,26 +45,49 @@ final class DeviceProfile {
         String id = override == null ? "" : override.trim().toLowerCase(Locale.ROOT);
         if (id.equals("rg477m")) return new DeviceProfile(id, 450, 30);
         if (id.equals("handheld_mid")) return new DeviceProfile(id, 540, 30);
-        if (id.equals("tablet_sd8s")) return new DeviceProfile(id, 1080, 30);
-        if (id.equals("odin_elite")) return new DeviceProfile(id, 1080, 30);
+        if (id.equals("tablet_sd8s")) return new DeviceProfile(id, 900, 60);
+        if (id.equals("tablet_elite")) return new DeviceProfile(id, 900, 60);
+        if (id.equals("odin_elite")) return new DeviceProfile(id, 900, 30);
         if (id.equals("phone_mali")) return new DeviceProfile(id, 720, 30);
-        if (id.equals("phone_adreno") || id.equals("phone_mali_high"))
-            return new DeviceProfile(id, 1080, 30);
+        if (id.equals("phone_adreno") || id.equals("phone_sd8g3") || id.equals("phone_mali_high"))
+            return new DeviceProfile(id, 900, 60);
+
         String device = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
-        if (device.contains("rg477m") || device.contains("rg-477m"))
+        if (device.contains("rg477m") || device.contains("rg-477m") || device.contains("anbernic"))
             return new DeviceProfile("rg477m", 450, 30);
+        if (device.contains("tb322fc") || device.contains("y700"))
+            return new DeviceProfile("tablet_elite", 900, 60);
+
         String chip = soc == null ? "" : soc.trim().toLowerCase(Locale.ROOT);
-        if (chip.equals("sm8635") && smallestWidthDp >= 600)
-            return new DeviceProfile("tablet_sd8s", 1080, 30);
-        int phoneHeight = displayShortEdge > 0 && displayShortEdge < 1080 ? 720 : 1080;
-        if (chip.matches(".*\\bsm8[0-9]{3}([^0-9].*)?") ||
-                chip.matches(".*\\bsnapdragon\\s+(8\\s|8s\\s|8[0-9]{2}\\b).*"))
-            return new DeviceProfile("phone_adreno", phoneHeight, 30);
-        if (chip.matches(".*\\bmt69[0-9]{2}([^0-9].*)?") ||
-                chip.matches(".*\\bdimensity\\s*9[0-9]{3}([^0-9].*)?"))
+        if (chip.contains("6897") || chip.contains("dimensity 8300") || chip.contains("dimensity 8200")
+                || chip.contains("rg477m"))
+            return new DeviceProfile("handheld_mid", 540, 30);
+
+        if (socMatchesFamily(chip, "sm8635") && smallestWidthDp >= 600)
+            return new DeviceProfile("tablet_sd8s", 900, 60);
+        if ((socMatchesFamily(chip, "sm8750") || socMatchesFamily(chip, "sm8850")) && smallestWidthDp >= 600)
+            return new DeviceProfile("tablet_elite", 900, 60);
+
+        int phoneHeight = displayShortEdge > 0 && displayShortEdge < 900 ? 720 : 900;
+        if (socMatchesFamily(chip, "sm8650") || socMatchesFamily(chip, "sm8750")
+                || socMatchesFamily(chip, "sm8850") || socMatchesFamily(chip, "sm8550")
+                || socMatchesFamily(chip, "sm8635"))
+            return new DeviceProfile("phone_adreno", phoneHeight, 60);
+        if (socMatchesFamily(chip, "sm8475") || socMatchesFamily(chip, "sm8450")
+                || socMatchesFamily(chip, "sm7675") || socMatchesFamily(chip, "sm7475"))
+            return new DeviceProfile("phone_adreno", 720, 30);
+
+        if (chip.matches(".*\\bmt69[0-9]{2}([^0-9].*)?")
+                || chip.matches(".*\\bdimensity\\s*9[0-9]{3}([^0-9].*)?"))
             return new DeviceProfile("phone_mali_high", phoneHeight, 30);
-        if (chip.startsWith("mt68") || chip.startsWith("mt69") || chip.startsWith("dimensity"))
+        if (chip.startsWith("mt68") || chip.startsWith("mt69") || chip.startsWith("dimensity")
+                || chip.startsWith("kirin"))
             return new DeviceProfile("phone_mali", 720, 30);
         return new DeviceProfile("handheld_mid", 720, 30);
+    }
+
+    private static boolean socMatchesFamily(String chip, String family) {
+        if (!chip.startsWith(family)) return false;
+        return chip.length() == family.length() || !Character.isDigit(chip.charAt(family.length()));
     }
 }

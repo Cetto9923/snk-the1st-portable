@@ -71,6 +71,8 @@ void RedirectOutput(const std::string& path) {
     if (path.empty()) return;
     fflush(stdout);
     fflush(stderr);
+    std::string prev = path + ".prev";
+    rename(path.c_str(), prev.c_str());
     int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         __android_log_print(ANDROID_LOG_WARN, kLogTag,
@@ -102,7 +104,6 @@ void* GuestThreadMain(void* opaque) {
     if (!request->romfs.empty()) {
         setenv("NN_FS_ROM_PATH", request->romfs.c_str(), 1);
     }
-    setenv("SNK_DUMP_SHADERS", "1", 1);
     setenv("DM_GFX_COMPLETION_WAIT", "1", 1);
     setenv("DM_GFX_WB_SKIP", "1", 1);
     setenv("DM_GFX_NOLOAD", "1", 1);
@@ -110,6 +111,7 @@ void* GuestThreadMain(void* opaque) {
     setenv("DM_GFX_CLEAR_OVERWRITE", "1", 1);
     setenv("DM_GFX_WARP32", "1", 1);
     setenv("DM_GFX_QUAD_DERIVATIVES", "1", 1);
+    setenv("DM_GFX_NAN_MINMAX", "1", 1);
     setenv("DM_GFX_NATIVE_BC", "1", 1);
     RedirectOutput(request->log_path);
     {
@@ -118,6 +120,11 @@ void* GuestThreadMain(void* opaque) {
         if (slash == std::string::npos) return nullptr;
         path.resize(slash);
         setenv("FFRS_APP_FILES_DIR", path.c_str(), 1);
+        const std::string dump_shaders_marker = path + "/gfx-dump-shaders";
+        FILE *dump_shaders_file = fopen(dump_shaders_marker.c_str(), "rb");
+        const bool dump_shaders = dump_shaders_file && fgetc(dump_shaders_file) == '1';
+        if (dump_shaders_file) fclose(dump_shaders_file);
+        setenv("SNK_DUMP_SHADERS", dump_shaders ? "1" : "0", 1);
         // All device tiers use the requested docked game mode. Internal
         // render resolution is selected independently by the device profile.
         setenv("FFRS_OPERATION_MODE", "1", 1);

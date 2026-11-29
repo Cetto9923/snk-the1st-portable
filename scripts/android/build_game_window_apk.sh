@@ -16,6 +16,8 @@ source "${FFRS_ROOT}/scripts/device/android_env.sh"
 
 FFRS_APK_DIR="${FFRS_APK_DIR:-${FFRS_ROOT}/.local/android-apk}"
 FFRS_BUILD_TOOLS="${FFRS_BUILD_TOOLS:-${FFRS_SDK}/build-tools/34.0.0}"
+FFRS_D8="${FFRS_D8:-$(ls -1d "${FFRS_SDK}"/build-tools/*/d8 2>/dev/null | awk -F/ '{v=$(NF-1);split(v,a,".");print a[1]*100000+a[2]*1000+a[3], $0}' | sort -n | tail -1 | cut -d' ' -f2-)}"
+FFRS_D8="${FFRS_D8:-${FFRS_BUILD_TOOLS}/d8}"
 FFRS_ANDROID_JAR="${FFRS_ANDROID_JAR:-${FFRS_SDK}/platforms/android-34/android.jar}"
 FFRS_APP_MANIFEST="${FFRS_APP_MANIFEST:-${FFRS_ROOT}/src/android/app/gamewindow/AndroidManifest.xml}"
 FFRS_APP_RES="${FFRS_APP_RES:-${FFRS_ROOT}/src/android/app/gamewindow/res}"
@@ -48,12 +50,16 @@ step() {
 
 printf 'root=%s\nbuild_tools=%s\nandroid_jar=%s\nndk=%s\nllvm=%s\n' \
     "${FFRS_ROOT}" "${FFRS_BUILD_TOOLS}" "${FFRS_ANDROID_JAR}" "${FFRS_NDK}" "${FFRS_LLVM}"
-for executable in aapt2 d8 zipalign apksigner; do
+for executable in aapt2 zipalign apksigner; do
     if [[ ! -x "${FFRS_BUILD_TOOLS}/${executable}" ]]; then
         echo "BLOCKED_TOOLCHAIN: missing ${FFRS_BUILD_TOOLS}/${executable}" >&2
         exit 2
     fi
 done
+if [[ ! -x "${FFRS_D8}" ]]; then
+    echo "BLOCKED_TOOLCHAIN: missing ${FFRS_D8}" >&2
+    exit 2
+fi
 for tool in javac jar zip cmake; do
     if ! command -v "${tool}" > /dev/null 2>&1; then
         echo "BLOCKED_TOOLCHAIN: missing ${tool}" >&2
@@ -100,20 +106,17 @@ step android-compile-native-window \
 mkdir -p "${FFRS_PACKAGE_DIR}/classes" "${FFRS_PACKAGE_DIR}/dex" \
     "${FFRS_PACKAGE_DIR}/payload/lib/arm64-v8a" "${FFRS_PACKAGE_DIR}/res"
 step javac javac --release 8 -classpath "${FFRS_ANDROID_JAR}" -g -d "${FFRS_PACKAGE_DIR}/classes" \
-    "${FFRS_APP_JAVA}/GameActivity.java" \
-    "${FFRS_APP_JAVA}/CheatMenu.java" \
-    "${FFRS_APP_JAVA}/DeviceProfile.java" \
-    "${FFRS_APP_JAVA}/GameWindowNative.java" \
-    "${FFRS_APP_JAVA}/DisplaySnapshot.java" \
-    "${FFRS_APP_JAVA}/NativeDataBundle.java" \
-    "${FFRS_APP_JAVA}/DataBundleInstaller.java"
+    "${FFRS_APP_JAVA}"/*.java
 step jar jar cf "${FFRS_PACKAGE_DIR}/classes.jar" -C "${FFRS_PACKAGE_DIR}/classes" .
-step d8 "${FFRS_BUILD_TOOLS}/d8" --min-api 28 --lib "${FFRS_ANDROID_JAR}" \
+step d8 "${FFRS_D8}" --min-api 28 --lib "${FFRS_ANDROID_JAR}" \
     --output "${FFRS_PACKAGE_DIR}/dex" "${FFRS_PACKAGE_DIR}/classes.jar"
 step aapt2-compile "${FFRS_BUILD_TOOLS}/aapt2" compile --dir "${FFRS_APP_RES}" \
     -o "${FFRS_PACKAGE_DIR}/res/resources.zip"
 FFRS_RUNTIME_ASSETS="${FFRS_PACKAGE_DIR}/runtime-assets"
 mkdir -p "${FFRS_RUNTIME_ASSETS}/licenses"
+if [[ -d "${FFRS_ROOT}/src/android/app/assets" ]]; then
+    cp -R "${FFRS_ROOT}/src/android/app/assets/." "${FFRS_RUNTIME_ASSETS}/"
+fi
 if [[ -n "${FFRS_APP_ASSETS:-}" ]]; then
     cp -R "${FFRS_APP_ASSETS}/." "${FFRS_RUNTIME_ASSETS}/"
 fi

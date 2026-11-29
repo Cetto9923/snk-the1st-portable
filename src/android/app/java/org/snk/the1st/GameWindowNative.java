@@ -25,6 +25,17 @@ public final class GameWindowNative {
     public static native void setProfileTargetFps(int fps, boolean tablet);
     public static native void setProfileRenderHeight(int height);
     public static native void setProfileGraphicsTuning(boolean rg477m);
+    /** Set the frame cap now, and the game render tier for the next guest start. */
+    public static native void setDisplaySettings(int fps, int renderHeight);
+    /** Queue a pressure hint. GPU resources are reclaimed on the renderer thread. */
+    public static native void requestMemoryTrim(int severity);
+    /** Successful game-frame presentations, sampled without the render lock. */
+    public static native long presentedFrames();
+    /** Rotate the final game presentation together with the Java touch overlay. */
+    public static native void setReverseLandscape(boolean reverse);
+    public static native void setSwkbdText(String text);
+    public static native String getSwkbdText();
+    public static native int nativeGuestThreadState();
     public static native boolean hostExitReady(boolean request);
     /** Returns {present, pointer, width, height, format, generation}. */
     public static native long[] setSurface(Surface surface);
