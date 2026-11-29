@@ -958,6 +958,114 @@ static uint64_t snk_time_finalize(void) {
     return 0;
 }
 
+/* nn::swkbd Software Keyboard subsystem implementation.
+ * Provides HLE emulation for text input / swkbd applet requests.
+ * The Switch SDK passes an output String struct (buffer pointer and capacity),
+ * ShowKeyboardArg (initial text, guide text, flags, etc.), and KeyboardConfig.
+ */
+static char s_swkbd_initial_text[512] = "";
+static char s_swkbd_guide_text[512] = "";
+static char s_swkbd_custom_text[512] = "";
+
+void snk_swkbd_set_custom_text(const char *text) {
+    if (text) {
+        strncpy(s_swkbd_custom_text, text, sizeof(s_swkbd_custom_text) - 1);
+        s_swkbd_custom_text[sizeof(s_swkbd_custom_text) - 1] = '\0';
+    } else {
+        s_swkbd_custom_text[0] = '\0';
+    }
+}
+
+const char *snk_swkbd_get_custom_text(void) {
+    return s_swkbd_custom_text;
+}
+
+/* nn::swkbd::MakePreset(KeyboardConfig *config, Preset preset) */
+static void snk_swkbd_make_preset(void *config, int preset) {
+    if (config) {
+        memset(config, 0, 0x518);
+        uint32_t mode = 2; /* Default UTF8 / text mode */
+        *(uint32_t *)config = mode;
+        *((uint32_t *)config + 7) = (preset == 1) ? 1 : 0;
+    }
+    fprintf(stderr, "[snk-hle] nn::swkbd::MakePreset: config=%p preset=%d\n", config, preset);
+}
+
+/* nn::swkbd::InitializeKeyboardConfig(KeyboardConfig *config) */
+static void snk_swkbd_initialize_keyboard_config(void *config) {
+    if (config) {
+        memset(config, 0, 0x518);
+    }
+}
+
+/* nn::swkbd::GetRequiredWorkBufferSize(bool useDictionary) */
+static size_t snk_swkbd_get_required_work_buffer_size(int use_dictionary) {
+    return use_dictionary ? 0xd000 : 0x1000;
+}
+
+/* nn::swkbd::GetRequiredStringBufferSize() */
+static size_t snk_swkbd_get_required_string_buffer_size(void) {
+    return 0x7d4; /* 2004 bytes matching official SDK */
+}
+
+/* nn::swkbd::SetInitialTextUtf8(ShowKeyboardArg *arg, const char *text) */
+static void snk_swkbd_set_initial_text_utf8(void *arg, const char *text) {
+    if (text) {
+        strncpy(s_swkbd_initial_text, text, sizeof(s_swkbd_initial_text) - 1);
+        s_swkbd_initial_text[sizeof(s_swkbd_initial_text) - 1] = '\0';
+    } else {
+        s_swkbd_initial_text[0] = '\0';
+    }
+    fprintf(stderr, "[snk-hle] nn::swkbd::SetInitialTextUtf8: arg=%p text='%s'\n", arg, s_swkbd_initial_text);
+}
+
+/* nn::swkbd::SetGuideTextUtf8(KeyboardConfig *config, const char *guide_text) */
+static void snk_swkbd_set_guide_text_utf8(void *config, const char *guide_text) {
+    if (guide_text) {
+        strncpy(s_swkbd_guide_text, guide_text, sizeof(s_swkbd_guide_text) - 1);
+        s_swkbd_guide_text[sizeof(s_swkbd_guide_text) - 1] = '\0';
+    } else {
+        s_swkbd_guide_text[0] = '\0';
+    }
+    fprintf(stderr, "[snk-hle] nn::swkbd::SetGuideTextUtf8: config=%p guide='%s'\n", config, s_swkbd_guide_text);
+}
+
+/* nn::swkbd::SetHeaderTextUtf8(KeyboardConfig *config, const char *header_text) */
+static void snk_swkbd_set_header_text_utf8(void *config, const char *header_text) {
+    (void)config; (void)header_text;
+}
+
+/* nn::swkbd::SetSubTextUtf8(KeyboardConfig *config, const char *sub_text) */
+static void snk_swkbd_set_sub_text_utf8(void *config, const char *sub_text) {
+    (void)config; (void)sub_text;
+}
+
+/* nn::swkbd::SetOkTextUtf8(KeyboardConfig *config, const char *ok_text) */
+static void snk_swkbd_set_ok_text_utf8(void *config, const char *ok_text) {
+    (void)config; (void)ok_text;
+}
+
+/* nn::swkbd::ShowKeyboard(String *out_string, const ShowKeyboardArg &arg) */
+static uint32_t snk_swkbd_show_keyboard(void *out_string, const void *arg) {
+    fprintf(stderr, "[snk-hle] nn::swkbd::ShowKeyboard: out_string=%p arg=%p\n", out_string, arg);
+    if (out_string) {
+        char **buffer_ptr = (char **)out_string;
+        size_t *capacity_ptr = (size_t *)((char *)out_string + 8);
+        if (buffer_ptr && *buffer_ptr && capacity_ptr && *capacity_ptr > 0) {
+            char *dest = *buffer_ptr;
+            size_t cap = *capacity_ptr;
+            const char *src = (s_swkbd_custom_text[0] != '\0') ? s_swkbd_custom_text
+                            : ((s_swkbd_initial_text[0] != '\0') ? s_swkbd_initial_text : "Estelle");
+            size_t len = strlen(src);
+            if (len >= cap) len = cap - 1;
+            memcpy(dest, src, len);
+            dest[len] = '\0';
+            fprintf(stderr, "[snk-hle] nn::swkbd::ShowKeyboard: returned text='%s' (len=%zu, cap=%zu)\n", dest, len, cap);
+        }
+    }
+    return 0; /* nn::ResultSuccess */
+}
+
 /* nn::time::ToCalendarTime(CalendarTime*, CalendarAdditionalInfo*, const PosixTime&) */
 static uint64_t snk_time_to_calendar_time(struct nn_calendar_time *out_calendar,
                                          struct nn_calendar_additional_info *out_info,
@@ -1080,6 +1188,17 @@ static const struct snk_entry s_entries[] = {
     { "stpcpy", (uintptr_t)&snk_stpcpy, 2, 1 },
     { "strtok", (uintptr_t)&snk_strtok, 2, 1 },
     { "__errno_location", (uintptr_t)&snk_errno_location, 0, 1 },
+    { "_ZN2nn5swkbd10MakePresetEPNS0_14KeyboardConfigENS0_6PresetE", (uintptr_t)&snk_swkbd_make_preset, 2, 0 },
+    { "_ZN2nn5swkbd24InitializeKeyboardConfigEPNS0_14KeyboardConfigE", (uintptr_t)&snk_swkbd_initialize_keyboard_config, 1, 0 },
+    { "_ZN2nn5swkbd25GetRequiredWorkBufferSizeEb", (uintptr_t)&snk_swkbd_get_required_work_buffer_size, 1, 1 },
+    { "_ZN2nn5swkbd25GetRequiredWorkBufferSizeEi", (uintptr_t)&snk_swkbd_get_required_work_buffer_size, 1, 1 },
+    { "_ZN2nn5swkbd27GetRequiredStringBufferSizeEv", (uintptr_t)&snk_swkbd_get_required_string_buffer_size, 0, 1 },
+    { "_ZN2nn5swkbd18SetInitialTextUtf8EPNS0_15ShowKeyboardArgEPKc", (uintptr_t)&snk_swkbd_set_initial_text_utf8, 2, 0 },
+    { "_ZN2nn5swkbd16SetGuideTextUtf8EPNS0_14KeyboardConfigEPKc", (uintptr_t)&snk_swkbd_set_guide_text_utf8, 2, 0 },
+    { "_ZN2nn5swkbd17SetHeaderTextUtf8EPNS0_14KeyboardConfigEPKc", (uintptr_t)&snk_swkbd_set_header_text_utf8, 2, 0 },
+    { "_ZN2nn5swkbd14SetSubTextUtf8EPNS0_14KeyboardConfigEPKc", (uintptr_t)&snk_swkbd_set_sub_text_utf8, 2, 0 },
+    { "_ZN2nn5swkbd13SetOkTextUtf8EPNS0_14KeyboardConfigEPKc", (uintptr_t)&snk_swkbd_set_ok_text_utf8, 2, 0 },
+    { "_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", (uintptr_t)&snk_swkbd_show_keyboard, 2, 1 },
 };
 
 /* nvnPrivate0 (main NSO import index 290) is a data import. The guest

@@ -2318,6 +2318,16 @@ struct nso_result guest_process_run(guest_process *p,guest_process_callback call
     }
     pthread_mutex_unlock(&p->mutex);return r;
 }
+static int s_guest_target_fps = 0;
+
+void guest_process_set_target_fps(int fps) {
+    __atomic_store_n(&s_guest_target_fps, fps >= 0 ? fps : 0, __ATOMIC_RELAXED);
+}
+
+int guest_process_get_target_fps(void) {
+    return __atomic_load_n(&s_guest_target_fps, __ATOMIC_RELAXED);
+}
+
 struct nso_result guest_process_destroy(guest_process **process) {
     if(!process)return status(NSO_INVALID,EINVAL,0);
     guest_process *p=*process;if(!p)return status(NSO_OK,0,0);

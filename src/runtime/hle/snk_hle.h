@@ -27,6 +27,10 @@ void snk_hle_heap_trace_arena(uintptr_t base, size_t bytes);
  * heap trace marker is on; otherwise it is a single cached branch. */
 void snk_hle_dump_allocators(void);
 
+/* Software keyboard (nn::swkbd) custom text bridge for Android UI. */
+void snk_swkbd_set_custom_text(const char *text);
+const char *snk_swkbd_get_custom_text(void);
+
 #ifdef __cplusplus
 }
 #endif

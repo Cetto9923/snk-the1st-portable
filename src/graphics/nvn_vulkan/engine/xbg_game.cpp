@@ -5,6 +5,7 @@
 #ifdef __ANDROID__
 #include <malloc.h>
 #include <sched.h>
+#include <sys/resource.h>
 #include <sys/system_properties.h>
 #include <cerrno>
 #endif
@@ -149,7 +150,82 @@ bool gfx_async=false;std::atomic<uint64_t> gfx_enqueued{0},gfx_executed{0};std::
 // gfx-lut-canary: after the first upload fill every 3D light LUT with 1.0, to tell whether the black environment is
 // decided by these LUT contents.
 bool lut_canary=false;
-std::mutex gfx_job_mutex;std::condition_variable gfx_job_cv,gfx_idle_cv;std::deque<std::function<void()>> gfx_jobs;bool gfx_busy=false,gfx_stop=false;std::thread gfx_worker;thread_local bool gfx_is_worker=false;
+std::mutex gfx_job_mutex;std::condition_variable gfx_job_cv,gfx_idle_cv;std::deque<std::function<void()>> gfx_jobs;bool gfx_busy=false,gfx_stop=false,gfx_aff_prefer_big=false;std::thread gfx_worker;thread_local bool gfx_is_worker=false;
+enum { GFX_AFF_OFF=0, GFX_AFF_PRIME=1, GFX_AFF_BIG=2 };
+static std::atomic<int> gfx_aff_mode{GFX_AFF_OFF};
+static uint64_t gfx_aff_prime_mask=0,gfx_aff_big_mask=0,gfx_aff_orig_mask=0;
+static int gfx_aff_prime_cpu=-1,gfx_aff_reasserts=0,gfx_aff_logged=0;
+static bool gfx_aff_heterogeneous=false;
+#ifdef __ANDROID__
+static bool gfx_aff_read(uint64_t *out){
+    cpu_set_t set;CPU_ZERO(&set);
+    if(sched_getaffinity(0,sizeof(set),&set)!=0)return false;
+    uint64_t mask=0;for(int cpu=0;cpu<CPU_SETSIZE && cpu<64;++cpu)if(CPU_ISSET(cpu,&set))mask|=1ull<<cpu;
+    *out=mask;return true;
+}
+static uint64_t gfx_aff_mask_now(){uint64_t m=0;gfx_aff_read(&m);return m;}
+static bool gfx_aff_write(uint64_t mask){
+    cpu_set_t set;CPU_ZERO(&set);
+    for(int cpu=0;cpu<CPU_SETSIZE && cpu<64;++cpu)if(mask&(1ull<<cpu))CPU_SET(cpu,&set);
+    return sched_setaffinity(0,sizeof(set),&set)==0;
+}
+static long gfx_aff_cpu_max_freq(int cpu){
+    char path[96];snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",cpu);
+    FILE *f=fopen(path,"rb");if(!f)return 0;long v=0;if(fscanf(f,"%ld",&v)!=1)v=0;fclose(f);return v;
+}
+static void gfx_aff_detect(){
+    if(gfx_aff_prime_mask)return;
+    const long ncpu=sysconf(_SC_NPROCESSORS_CONF);
+    long prime=0,second=0;int prime_cpu=-1;
+    for(long cpu=0;cpu<ncpu && cpu<64;++cpu){
+        long f=gfx_aff_cpu_max_freq(int(cpu));if(f<=0)continue;
+        if(f>prime){second=prime;prime=f;prime_cpu=int(cpu);}
+        else if(f<prime && f>second)second=f;
+    }
+    if(prime_cpu<0)return;
+    uint64_t prime_mask=0,big_mask=0;
+    for(long cpu=0;cpu<ncpu && cpu<64;++cpu){
+        long f=gfx_aff_cpu_max_freq(int(cpu));if(f<=0)continue;
+        if(f==prime)prime_mask|=1ull<<cpu;
+        else if(second>0 && f*10>=second*9)big_mask|=1ull<<cpu;
+    }
+    gfx_aff_prime_mask=prime_mask;gfx_aff_big_mask=big_mask;gfx_aff_prime_cpu=prime_cpu;
+    gfx_aff_heterogeneous=(second>0 && prime>second);
+    xbg_logf("NVN AFFINITY topology prime_cpu=%d prime_mask=0x%llx big_mask=0x%llx prime_khz=%ld second_khz=%ld heterogeneous=%d",
+             prime_cpu,(unsigned long long)prime_mask,(unsigned long long)big_mask,prime,second,int(gfx_aff_heterogeneous));
+}
+static void gfx_aff_apply(int mode){
+    gfx_aff_mode.store(mode);
+    if(mode==GFX_AFF_OFF){
+        if(gfx_aff_orig_mask){
+            const bool ok=gfx_aff_write(gfx_aff_orig_mask);
+            xbg_logf("NVN AFFINITY mode=off restored mask=0x%llx ok=%d current=0x%llx",
+                     (unsigned long long)gfx_aff_orig_mask,int(ok),(unsigned long long)gfx_aff_mask_now());
+        }
+        return;
+    }
+    gfx_aff_detect();
+    const uint64_t want=mode==GFX_AFF_PRIME?gfx_aff_prime_mask:gfx_aff_big_mask;
+    if(!want){xbg_logf("NVN AFFINITY mode=%d skipped: no core detected",mode);return;}
+    if(!gfx_aff_write(want)){gfx_aff_mode.store(GFX_AFF_OFF);xbg_logf("NVN AFFINITY mode=%d mask=0x%llx FAILED",mode,(unsigned long long)want);return;}
+    xbg_logf("NVN AFFINITY mode=%d mask=0x%llx ok=1 current=0x%llx",mode,(unsigned long long)want,(unsigned long long)gfx_aff_mask_now());
+}
+static void gfx_aff_reassert(){
+    if(!gfx_async || !gfx_is_worker)return;
+    const int mode=gfx_aff_mode.load();if(mode==GFX_AFF_OFF)return;
+    const uint64_t want=mode==GFX_AFF_PRIME?gfx_aff_prime_mask:gfx_aff_big_mask;if(!want)return;
+    const uint64_t cur=gfx_aff_mask_now();if(cur==want)return;
+    if(gfx_aff_write(want)){
+        ++gfx_aff_reasserts;
+        if(gfx_aff_logged<10 || !(gfx_aff_logged%300)){
+            ++gfx_aff_logged;
+            xbg_logf("NVN AFFINITY reassert mode=%d want=0x%llx was=0x%llx total=%d",mode,(unsigned long long)want,(unsigned long long)cur,gfx_aff_reasserts);
+        }
+    }
+}
+#else
+static void gfx_aff_reassert(){}
+#endif
 // Optional same-process CPU placement experiment. The original allowed mask
 // is restored when the marker disappears or contains -1. Only the graphics
 // worker changes its own affinity, with no system scheduler configuration.
@@ -189,8 +265,19 @@ void gfx_worker_cpu_update(){
 void gfx_worker_loop(){
     gfx_is_worker=true;
     pthread_setname_np(pthread_self(),"dm-gfx");
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS,0,-10);
+#endif
     // Graphics thread on performance cores (QoS USER_INTERACTIVE, as for the audio thread).
     {void *h=dlopen("libqos.so",RTLD_NOW);auto set=h?reinterpret_cast<int(*)(int)>(dlsym(h,"OH_QoS_SetThreadQoS")):nullptr;int r=set?set(5):-1;xbg_logf("NVN async graphics thread QoS=USER_INTERACTIVE rc=%d",r);}
+#ifdef __ANDROID__
+    {uint64_t m=0;if(gfx_aff_read(&m))gfx_aff_orig_mask=m;
+     xbg_logf("NVN AFFINITY start mask=0x%llx",(unsigned long long)gfx_aff_mask_now());
+     gfx_aff_detect();
+     if(gfx_aff_heterogeneous && gfx_aff_prefer_big && gfx_aff_big_mask)gfx_aff_apply(GFX_AFF_BIG);
+     else if(gfx_aff_heterogeneous && gfx_aff_prime_mask)gfx_aff_apply(GFX_AFF_PRIME);
+     else{gfx_aff_mode.store(GFX_AFF_OFF);xbg_logf("NVN AFFINITY default skipped (no distinct prime core)");}}
+#endif
     for(;;){std::function<void()> job;
         {std::unique_lock<std::mutex> l(gfx_job_mutex);gfx_job_cv.wait(l,[]{return gfx_stop||!gfx_jobs.empty();});if(gfx_jobs.empty())return;job=std::move(gfx_jobs.front());gfx_jobs.pop_front();gfx_busy=true;}
         job();
@@ -1574,6 +1661,7 @@ extern bool tex_dirty;extern uint64_t tex_dirty_tracked,tex_dirty_checks,tex_dir
 // Readings of the 3D picture brightening (defined in namespace bright before dispatch)
 namespace bright{extern bool enabled;extern uint64_t applied;extern float last_k;}
 void perf_frame(){
+    gfx_aff_reassert();
     {texel_distinct+=texel_frame_keys.size();for(auto k:texel_frame_keys)if(texel_prev_keys.count(k))++texel_reused;texel_prev_keys.swap(texel_frame_keys);texel_frame_keys.clear();}
     if(completion_wait_enabled)fold_completion_wait_stats();
     if(perf_frame_timed)++perf_timed_frames;perf_frame_timed=perf_sample && stats.presents.load()%perf_sample==0;   // the next frame
@@ -3010,7 +3098,8 @@ void validate_capabilities(const std::vector<uint32_t> &w,uint32_t stage){
 // (DM_GFX_QUAD_DERIVATIVES, which the Android app sets to 1; marker gfx-quad-derivatives = 1 / 0).
 bool quad_derivatives=false;std::atomic<uint64_t> quad_rewrites{0};
 void quad_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
-    if(!quad_derivatives || stage!=4)return;
+    const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);
+    if(!quad_derivatives || stage!=4 || !is_adreno)return;
     std::vector<uint32_t> out;xbg_spirv_quad_stats counts;
     size_t k=xbg_spirv_quad_derivatives(words.data(),words.size(),out,&counts);
     if(k){words.swap(out);quad_rewrites.fetch_add(k,std::memory_order_relaxed);}
@@ -3028,7 +3117,8 @@ void quad_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,co
 // wider than 32 lanes.
 bool warp32=false;std::atomic<uint64_t> warp_rewrites{0};
 void warp_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
-    if(!warp32 || stage!=5 || subgroup.subgroupSize<=32)return;
+    const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);
+    if(!warp32 || stage!=5 || subgroup.subgroupSize<=32 || !is_adreno)return;
     std::vector<uint32_t> out;size_t k=xbg_spirv_warp32(words.data(),words.size(),subgroup.subgroupSize,out);
     if(k){
         // A vote-only module can acquire Ballot capability during rewriting; check the transformed requirements too.
@@ -8807,6 +8897,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         __system_property_get("ro.product.model",device_model);
         __system_property_get("ro.soc.model",soc_model);
         ordered_buffer_clear_enabled=ordered_clear_device(device_model,properties,soc_model);
+        gfx_aff_prefer_big=(properties.vendorID==0x13b5 && properties.deviceID==0xb8a31030);
         const auto ram_snap=xbg_memory_pressure::read_snapshot();
         memory_pressure_policy.resident_limit=
             uint64_t(xbg_memory_pressure::resident_budget_mib_for_model(device_model))*xbg_memory_pressure::mib;
@@ -9341,21 +9432,34 @@ extern "C" int xbg_legacy_wait(uint64_t fence,uint64_t timeout){
     return fence<=completed;
 }
 extern "C" void xbg_legacy_finish(){gfx_drain();std::lock_guard<std::recursive_mutex> lock(mutex);need(initialized,"Queue finish before Vulkan initialization");++perf.why_finish;complete_all();VK(vkQueueWaitIdle(cfg.queue));}
+static std::atomic<int> s_selected_frame_rate{0};
+static int s_sampled_frame_rate = 0;
 static uint64_t s_target_frame_ns = 33333333; // The application target starts at 30 FPS.
 static uint64_t s_next_present_ns = 0;
 static uint32_t s_pace_check_counter = 0;
 static int s_logged_target_fps = -1;
 
-static void xbg_refresh_target_fps() {
-    int target_fps = 30; // Explicit marker or environment overrides remain available.
-    const char *env_fps = getenv("FFRS_TARGET_FPS");
-    if (env_fps && atoi(env_fps) >= 0) target_fps = atoi(env_fps);
-    const std::string marker = pipeline_cache_path().substr(0, pipeline_cache_path().find_last_of('/')) + "/gfx-target-fps";
-    FILE *f = fopen(marker.c_str(), "rb");
-    if (f) {
-        int val = -1;
-        if (fscanf(f, "%d", &val) == 1 && val >= 0) target_fps = val;
-        fclose(f);
+extern "C" void xbg_game_set_frame_rate(int fps) {
+    s_selected_frame_rate.store(fps == 30 || fps == 40 || fps == 60 ? fps : 0);
+}
+
+extern "C" void xbg_game_set_focus(int focused) {
+    (void)focused;
+}
+
+static void xbg_refresh_target_fps(int selected_fps = 0) {
+    int target_fps = selected_fps;
+    if (target_fps == 0) {
+        target_fps = 30; // Explicit marker or environment overrides remain available.
+        const char *env_fps = getenv("FFRS_TARGET_FPS");
+        if (env_fps && atoi(env_fps) >= 0) target_fps = atoi(env_fps);
+        const std::string marker = pipeline_cache_path().substr(0, pipeline_cache_path().find_last_of('/')) + "/gfx-target-fps";
+        FILE *f = fopen(marker.c_str(), "rb");
+        if (f) {
+            int val = -1;
+            if (fscanf(f, "%d", &val) == 1 && val >= 0) target_fps = val;
+            fclose(f);
+        }
     }
     if (target_fps > 0) {
         s_target_frame_ns = 1000000000ull / (uint64_t)target_fps;
@@ -9364,13 +9468,17 @@ static void xbg_refresh_target_fps() {
     }
     if (target_fps != s_logged_target_fps) {
         s_logged_target_fps = target_fps;
-        xbg_logf("xbg_refresh_target_fps: locked target_fps=%d target_ns=%llu", target_fps, (unsigned long long)s_target_frame_ns);
+        s_next_present_ns = 0;
+        xbg_logf("xbg_refresh_target_fps: locked target_fps=%d target_ns=%llu selected_fps=%d",
+                 target_fps, (unsigned long long)s_target_frame_ns, selected_fps);
     }
 }
 
 static uint64_t xbg_frame_pace() {
-    if ((s_pace_check_counter++ % 60) == 0) {
-        xbg_refresh_target_fps();
+    const int selected_fps = s_selected_frame_rate.load();
+    if (selected_fps != s_sampled_frame_rate || (s_pace_check_counter++ % 60) == 0) {
+        s_sampled_frame_rate = selected_fps;
+        xbg_refresh_target_fps(selected_fps);
     }
     if (s_target_frame_ns == 0) return 0;
     if (ffrs_frame_pacing_active && ffrs_frame_pacing_active()) return 0;
@@ -9388,19 +9496,19 @@ static uint64_t xbg_frame_pace() {
     if (now_ns < s_next_present_ns) {
         uint64_t diff = s_next_present_ns - now_ns;
         if (diff > 500000ull) {
+            uint64_t sleep_ns = diff - 250000ull;
             struct timespec req;
-            req.tv_sec = (time_t)(diff / 1000000000ull);
-            req.tv_nsec = (long)(diff % 1000000000ull);
+            req.tv_sec = (time_t)(sleep_ns / 1000000000ull);
+            req.tv_nsec = (long)(sleep_ns % 1000000000ull);
             while(nanosleep(&req,&req)<0 && errno==EINTR){}
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            now_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
         }
     }
 
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    now_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-    // Preserve the deadline grid across ordinary wake-up jitter. After a whole
-    // interval is missed, start a full interval from this frame instead of
-    // emitting several short catch-up frames after a stall.
-    if (now_ns >= s_next_present_ns + s_target_frame_ns) {
+    if (now_ns >= s_next_present_ns) {
+        // Re-anchor smoothly when a frame ran late instead of compressing
+        // the next interval into a burst-then-stall oscillation.
         s_next_present_ns = now_ns + s_target_frame_ns;
     } else {
         s_next_present_ns += s_target_frame_ns;

@@ -146,6 +146,8 @@ struct guest_tp_template;
 int guest_process_current_tls_template(struct guest_tp_template *out);
 void guest_process_bind_child_thread(void);
 void guest_process_unbind_child_thread(void);
+void guest_process_set_target_fps(int fps);
+int guest_process_get_target_fps(void);
 /* Quiescent only. Failed release retains *process for retry/process shutdown. */
 struct nso_result guest_process_destroy(guest_process **process);
 #ifdef __cplusplus

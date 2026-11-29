@@ -10,6 +10,37 @@
 #include "nso_host.h"
 #include "hid_bridge.h"
 #include "audio_bridge.h"
+#include "snk_hle.h"
+#include "../../graphics/nvn_device/nvn_engine.h"
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_snk_the1st_GameWindowNative_presentedFrames(JNIEnv*, jclass) {
+    return static_cast<jlong>(nvn_engine_presented_frames());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_setReverseLandscape(JNIEnv*, jclass, jboolean reverse) {
+    nso_host_native_window_set_reverse_landscape(reverse == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_setSwkbdText(JNIEnv* env, jclass, jstring text) {
+    if (!text) {
+        snk_swkbd_set_custom_text(nullptr);
+        return;
+    }
+    const char *chars = env->GetStringUTFChars(text, nullptr);
+    if (chars) {
+        snk_swkbd_set_custom_text(chars);
+        env->ReleaseStringUTFChars(text, chars);
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_snk_the1st_GameWindowNative_getSwkbdText(JNIEnv* env, jclass) {
+    const char *chars = snk_swkbd_get_custom_text();
+    return env->NewStringUTF(chars ? chars : "");
+}
 
 namespace {
 
@@ -69,9 +100,12 @@ void ReleasePublishedWindow() {
 
 }  // namespace
 
+extern "C" __attribute__((weak)) void xbg_game_set_focus(int focused);
+
 extern "C" JNIEXPORT void JNICALL
 Java_org_snk_the1st_GameWindowNative_setFocusState(JNIEnv*, jclass, jint state) {
     nso_host_oe_set_host_focus(static_cast<uint32_t>(state));
+    if (xbg_game_set_focus) xbg_game_set_focus(state == 1 ? 1 : 0);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

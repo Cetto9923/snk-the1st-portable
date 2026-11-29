@@ -30,6 +30,7 @@
 #define M_HEAP_TAGGING_LEVEL_NONE 0
 #endif
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,7 @@ extern "C" {
 #include "nso_boot.h"
 #include "nso_loader.h"
 #include "nso_host.h"
+#include "guest_process.h"
 #include "sdk_component.h"
 #include "movie_decoder.h"
 #include "audio_bridge.h"
@@ -61,6 +63,28 @@ struct GuestBootRequest {
 
 pthread_mutex_t g_boot_lock = PTHREAD_MUTEX_INITIALIZER;
 bool g_boot_started = false;
+/* 0: not started, 1: thread active, 2: completed, 3: failed. */
+std::atomic<int> g_guest_thread_state{0};
+std::atomic<int> g_render_height{0};
+
+struct GuestThreadCompletion {
+    int result = -1;
+    ~GuestThreadCompletion() { g_guest_thread_state.store(result == 0 ? 2 : 3, std::memory_order_release); }
+};
+
+class BootReservation {
+public:
+    ~BootReservation() {
+        if (!committed_) {
+            pthread_mutex_lock(&g_boot_lock);
+            g_boot_started = false;
+            pthread_mutex_unlock(&g_boot_lock);
+        }
+    }
+    void commit() { committed_ = true; }
+private:
+    bool committed_ = false;
+};
 
 int CurrentThreadId() { return static_cast<int>(syscall(__NR_gettid)); }
 
@@ -89,6 +113,7 @@ void RedirectOutput(const std::string& path) {
 void* GuestThreadMain(void* opaque) {
     // Bionic retains the tagged-address ABI for pointers allocated before this call.
     mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
+    GuestThreadCompletion completion;
     GuestBootRequest* request = static_cast<GuestBootRequest*>(opaque);
     int app_pid = getpid();
     int guest_tid = CurrentThreadId();
@@ -208,6 +233,7 @@ void* GuestThreadMain(void* opaque) {
     options.guest_argv = argv.empty() ? nullptr : argv.data();
 
     int rc = nso_boot_run(&options);
+    completion.result = rc;
 
     __android_log_print(ANDROID_LOG_INFO, kLogTag,
         "guest_boot finished rc=%d app_pid=%d guest_tid=%d", rc, app_pid, guest_tid);
@@ -242,6 +268,7 @@ static jlong StartGuest(JNIEnv* env,
     }
     g_boot_started = true;
     pthread_mutex_unlock(&g_boot_lock);
+    BootReservation reservation;
 
     GuestBootRequest* request = new (std::nothrow) GuestBootRequest();
     if (request == nullptr) {
@@ -347,13 +374,30 @@ static jlong StartGuest(JNIEnv* env,
     /* The guest blocks for the whole session, so it never runs on the UI
      * thread that owns the SurfaceView. */
     pthread_t thread;
+    g_guest_thread_state.store(1, std::memory_order_release);
     if (pthread_create(&thread, nullptr, GuestThreadMain, request) != 0) {
+        g_guest_thread_state.store(0, std::memory_order_release);
         __android_log_print(ANDROID_LOG_ERROR, kLogTag, "guest_boot thread creation failed");
         delete request;
         return -1;
     }
+    reservation.commit();
     pthread_detach(thread);
     return static_cast<jlong>(thread);
+}
+
+extern "C" __attribute__((weak)) void xbg_request_memory_trim(unsigned level);
+extern "C" __attribute__((weak)) void xbg_game_set_frame_rate(int fps);
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_requestMemoryTrim(JNIEnv*, jclass, jint severity) {
+    if (severity > 0 && xbg_request_memory_trim)
+        xbg_request_memory_trim(severity >= 2 ? 2u : 1u);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_snk_the1st_GameWindowNative_nativeGuestThreadState(JNIEnv*, jclass) {
+    return static_cast<jint>(g_guest_thread_state.load(std::memory_order_acquire));
 }
 
 // Preserve the existing ABI for all frozen APKs. Managed installs supply a
@@ -369,12 +413,36 @@ Java_org_snk_the1st_GameWindowNative_setProfileTargetFps(JNIEnv*, jclass, jint f
         observed_target = true;
     }
     if (!external_target) {
-        if (fps == 30) setenv("FFRS_TARGET_FPS", "30", 1);
-        else if (fps == 60) setenv("FFRS_TARGET_FPS", "60", 1);
-        else unsetenv("FFRS_TARGET_FPS");
+        if (fps > 0) {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%d", static_cast<int>(fps));
+            setenv("FFRS_TARGET_FPS", buf, 1);
+        } else if (fps == 0) {
+            setenv("FFRS_TARGET_FPS", "0", 1);
+        } else {
+            unsetenv("FFRS_TARGET_FPS");
+        }
     }
+    guest_process_set_target_fps(fps);
     setenv("FFRS_PROFILE_OPERATION_MODE", "1", 1);
     setenv("FFRS_PROFILE_TABLET", tablet ? "1" : "0", 1);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_setDisplaySettings(JNIEnv*, jclass, jint fps, jint render_height) {
+    const int normalized = (render_height == 450 || render_height == 540 || render_height == 720) ? render_height : 0;
+    g_render_height.store(normalized, std::memory_order_release);
+    if (xbg_game_set_frame_rate) xbg_game_set_frame_rate(fps);
+    guest_process_set_target_fps(fps);
+    if (fps > 0) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d", static_cast<int>(fps));
+        setenv("FFRS_TARGET_FPS", buf, 1);
+    } else if (fps == 0) {
+        setenv("FFRS_TARGET_FPS", "0", 1);
+    }
+    const char *hstr = normalized == 450 ? "450" : normalized == 540 ? "540" : normalized == 720 ? "720" : "0";
+    setenv("FFRS_PROFILE_RENDER_HEIGHT", hstr, 1);
 }
 
 extern "C" JNIEXPORT void JNICALL
