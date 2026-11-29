@@ -3,7 +3,9 @@
 #include "../xbg_dirty.h"
 #include <pthread.h>
 #ifdef __ANDROID__
+#include <malloc.h>
 #include <sched.h>
+#include <sys/system_properties.h>
 #include <cerrno>
 #endif
 #include <fcntl.h>
@@ -16,6 +18,10 @@
 #endif
 #include "xbg_cpu_timing.h"
 #include "xbg_completion_wait.h"
+#include "xbg_api_breadcrumb.h"
+#ifndef FFRS_API_BREADCRUMB_DIAGNOSTIC
+#define FFRS_API_BREADCRUMB_DIAGNOSTIC 0
+#endif
 #ifdef DM_COMPLETION_WAIT_SELFTEST
 extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #endif
@@ -31,6 +37,11 @@ extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #include "xbg_blit.h"
 #include "xbg_bc_policy.h"
 #include "xbg_writeback_policy.h"
+#include "xbg_interval_index.h"
+#include "xbg_warm_flush.h"
+#include "xbg_memory_pressure.h"
+#include "xbg_event_retire.h"
+#include "xbg_readback_retire.h"
 #include "xbg_clear_spv.h"
 #include "xbg_bright_spv.h"
 #include "xbg_rg16_proxy_spv.h"
@@ -40,6 +51,16 @@ extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #include "xbg_spirv_temps.h"
 #include "xbg_spirv_raster.h"
 #include "xbg_spirv_stencil.h"
+#include "xbg_spirv_integer_buffer.h"
+#include "xbg_spirv_linear_sample.h"
+#include "xbg_spirv_typed_storage.h"
+#include "xbg_spirv_vertex_input.h"
+#include "xbg_spirv_indirect_instances.h"
+#include "xbg_spirv_sample_usage.h"
+#include "xbg_spirv_narrow.h"
+#include "xbg_spirv_precise.h"
+#include "xbg_shader_identity.h"
+#include "xbg_packed_shader_words.h"
 #include "xbg_boss_interface.h"
 #include "xbg_indirect_template.h"
 #include "../nvn/nvn_cover.h"
@@ -585,6 +606,44 @@ const VkFormatProperties &format_properties(VkFormat f){
     auto it=format_property_cache.find(f);if(it!=format_property_cache.end())return it->second;
     VkFormatProperties p{};vkGetPhysicalDeviceFormatProperties(cfg.physical,f,&p);return format_property_cache.emplace(f,p).first->second;
 }
+VkFormatFeatureFlags2 format_flat3_opt[256];bool format_flat3_known[256];
+std::unordered_map<VkFormat,VkFormatFeatureFlags2> format_property3_cache;
+VkFormatFeatureFlags2 format_properties3_optimal(VkFormat f){
+    if(uint32_t(f)<256){if(!format_flat3_known[f]){VkFormatProperties3 e{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};VkFormatProperties2 a{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};a.pNext=&e;vkGetPhysicalDeviceFormatProperties2(cfg.physical,f,&a);format_flat3_opt[f]=e.optimalTilingFeatures;format_flat3_known[f]=true;}return format_flat3_opt[f];}
+    auto it=format_property3_cache.find(f);if(it!=format_property3_cache.end())return it->second;
+    VkFormatProperties3 e{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};VkFormatProperties2 a{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};a.pNext=&e;vkGetPhysicalDeviceFormatProperties2(cfg.physical,f,&a);return format_property3_cache.emplace(f,e.optimalTilingFeatures).first->second;
+}
+// Mali's pipeline compiler has shared compiler/cache races across concurrent
+// vkCreate*Pipelines calls (warm-up vs async vs render thread); serialize on ARM Mali.
+static std::mutex mali_pipeline_mutex;
+static VkResult create_graphics_pipeline_resilient(VkDevice device, VkPipelineCache cache, uint32_t count, const VkGraphicsPipelineCreateInfo *infos, const VkAllocationCallbacks *allocator, VkPipeline *pipelines) {
+    std::unique_lock<std::mutex> mali_lock;
+    if (properties.vendorID == 0x13b5) mali_lock = std::unique_lock<std::mutex>(mali_pipeline_mutex);
+    VkResult r = vkCreateGraphicsPipelines(device, cache, count, infos, allocator, pipelines);
+    if (r != VK_SUCCESS && cache != VK_NULL_HANDLE) {
+        xbg_logf("vkCreateGraphicsPipelines with cache failed (%d); retrying with VK_NULL_HANDLE", int(r));
+        if (pipelines && *pipelines != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, *pipelines, allocator);
+            *pipelines = VK_NULL_HANDLE;
+        }
+        r = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, count, infos, allocator, pipelines);
+    }
+    return r;
+}
+static VkResult create_compute_pipeline_resilient(VkDevice device, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo *infos, const VkAllocationCallbacks *allocator, VkPipeline *pipelines) {
+    std::unique_lock<std::mutex> mali_lock;
+    if (properties.vendorID == 0x13b5) mali_lock = std::unique_lock<std::mutex>(mali_pipeline_mutex);
+    VkResult r = vkCreateComputePipelines(device, cache, count, infos, allocator, pipelines);
+    if (r != VK_SUCCESS && cache != VK_NULL_HANDLE) {
+        xbg_logf("vkCreateComputePipelines with cache failed (%d); retrying with VK_NULL_HANDLE", int(r));
+        if (pipelines && *pipelines != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, *pipelines, allocator);
+            *pipelines = VK_NULL_HANDLE;
+        }
+        r = vkCreateComputePipelines(device, VK_NULL_HANDLE, count, infos, allocator, pipelines);
+    }
+    return r;
+}
 uint64_t next_buffer_generation=0;
 struct ArenaChunk{VkBuffer buffer{};VkDeviceMemory memory{};uint8_t *mapped{};VkDeviceSize size=0,used=0,allocation_size=0;bool coherent=true;uint64_t generation=0;};
 constexpr VkBufferUsageFlags arena_usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
@@ -750,7 +809,9 @@ struct EpochQuery {const void *slot;VkQueryPool pool;uint32_t index;uint64_t val
 // incrementally: known prefix and folded prefix sum advance once, consumed entries are dropped (C103).
 struct EpochState{std::deque<EpochQuery> q;uint64_t base=0,known_upto=0,summed_upto=0,sum=0;uint64_t size()const{return base+q.size();}
     void advance_known(){while(known_upto<size() && q[known_upto-base].known)++known_upto;}
-    uint64_t prefix(uint64_t count){while(summed_upto<count && summed_upto<size()){sum+=q[summed_upto-base].value;++summed_upto;}return sum;}
+    // Fold only results that have arrived so an unknown entry never permanently
+    // adds zero while its query readback is still in flight.
+    uint64_t prefix(uint64_t count){while(summed_upto<count && summed_upto<size() && q[summed_upto-base].known){sum+=q[summed_upto-base].value;++summed_upto;}return sum;}
     void trim(){while(base<summed_upto && !q.empty()){q.pop_front();++base;}}};
 uint64_t counter_epoch=0;std::map<uint64_t,EpochState> epochs;
 struct PendingReport {uint64_t addr,type,epoch;size_t count;const void *slot;VkQueryPool ts;uint32_t ts_index;uint64_t ts_value;bool ts_known;};
@@ -785,7 +846,48 @@ std::vector<PendingEvent> pending_events,recording_events;   // recording_events
 int defer_events=0;uint64_t events_deferred=0,event_reads=0;
 struct IndirectTemplateBatch {bool snk_instance=false;uint64_t address=0,bytes=0;std::vector<XbgIndirectTemplateRow> rows;std::shared_ptr<OwnedIndirectBuffer> owned;};
 struct IndirectTemplateInput {bool snk_instance=false,snk_particle=false,snk_grass=false,snk_particle_update=false,metadata_exclusive=false;uint64_t metadata_address=0,metadata_bytes=0,metadata_modified_bytes=0;uint32_t params[4]{};bool params_valid=false;std::vector<uint32_t> words;uint64_t address=0,bytes=0,modified_bytes=0;uint64_t compact_address=0,compact_bytes=0,compact_modified_bytes=0;};
-bool indirect_proof_enabled=false,indirect_diag_enabled=false,gpu_indexed_enabled=true,texture_lifecycle_enabled=true,clear_overwrite_probe=false,owned_input_copy_enabled=true;uint64_t indirect_proof_checks=0,indirect_proof_mismatches=0,gpu_indexed_draws=0;
+bool indirect_proof_enabled=false,indirect_diag_enabled=false,gpu_indexed_enabled=true,texture_lifecycle_enabled=true,clear_overwrite_probe=false,owned_input_copy_enabled=true,tmpl_freshness_enabled=true,vivo_indexed_fallback=false,ordered_buffer_clear_enabled=false,thor_compact_memory=false,low_ram_compact=false;uint64_t indirect_proof_checks=0,indirect_proof_mismatches=0,gpu_indexed_draws=0;
+static bool xbg_writeback_slot_resolved(const void *slot);
+bool ordered_clear_device(const char *model, const VkPhysicalDeviceProperties &gpu, const char *soc) {
+    if (!model) model = "";
+    if (!soc) soc = "";
+    if (std::strcmp(model, "RG477M") == 0 && gpu.vendorID == 0x13b5 &&
+        gpu.deviceID == 0xb8a31030 && gpu.driverVersion == 0x0b001000) return true;
+    if (gpu.vendorID != 0x5143) return false;
+    auto soc_family = [](const char *value, const char *prefix) {
+        if (!value || !prefix) return false;
+        for (; *prefix; ++value, ++prefix) {
+            unsigned char a = (unsigned char)*value, b = (unsigned char)*prefix;
+            if (a >= 'a' && a <= 'z') a = (unsigned char)(a - 'a' + 'A');
+            if (b >= 'a' && b <= 'z') b = (unsigned char)(b - 'a' + 'A');
+            if (a != b) return false;
+        }
+        unsigned char tail = (unsigned char)*value;
+        return tail == '\0' || tail < '0' || tail > '9';
+    };
+    if (soc_family(soc, "SM8750") || soc_family(soc, "SM8850")) return true;
+    return (std::strcmp(model, "ROD2-W69") == 0 &&
+            gpu.deviceID == 0x43030b00 && gpu.driverVersion == 0x802fa02e) ||
+           (std::strcmp(model, "PKJ110") == 0 &&
+            gpu.deviceID == 0x44050001 && gpu.driverVersion == 0x80320050) ||
+           (std::strcmp(model, "25098PN5AC") == 0 &&
+            gpu.deviceID == 0x44050a31 && gpu.driverVersion == 0x8034a02c);
+}
+bool vivo_requires_direct_indexed(const VkPhysicalDeviceProperties &gpu) {
+#ifdef __ANDROID__
+    if (gpu.vendorID != 0x5143 || gpu.deviceID != 0x07030002 ||
+        gpu.driverVersion != 0x80267061 || strcmp(gpu.deviceName, "Adreno (TM) 730") != 0)
+        return false;
+    char manufacturer[PROP_VALUE_MAX]{}, model[PROP_VALUE_MAX]{}, soc[PROP_VALUE_MAX]{};
+    __system_property_get("ro.product.manufacturer", manufacturer);
+    __system_property_get("ro.product.model", model);
+    __system_property_get("ro.soc.model", soc);
+    return !strcmp(manufacturer, "vivo") && !strcmp(model, "V2301A") && !strcmp(soc, "SM8475");
+#else
+    (void)gpu;
+    return false;
+#endif
+}
 struct GpuIndexedArgs {std::shared_ptr<OwnedIndirectBuffer> owned;VkDeviceSize offset=0;size_t index_bytes=0;};
 // owner denotes an independent allocation, never a view into the slot arena.
 struct PendingWriteback {uint64_t addr,bytes;Buffer buffer;const void *slot;std::shared_ptr<IndirectTemplateBatch> indirect;std::shared_ptr<void> owner;uint64_t trace_id=0,modified_bytes=0;bool snk_cull_metadata=false;const char *writer_key=nullptr;std::shared_ptr<const XbgCullMetadataPatch> snk_cull_patch;};
@@ -825,6 +927,8 @@ bool find_indirect_template(uint64_t address,XbgIndirectTemplateRow &row,std::sh
         if(!xbg_wb_overlaps(address,20,w->addr,w->bytes))continue;
         had_overlap=true;
         if(address<w->addr || address+20>w->addr+w->bytes || !w->indirect)return false;
+        const bool copied_with_dispatch = w->indirect && w->indirect->owned;
+        if(tmpl_freshness_enabled && !copied_with_dispatch && !xbg_writeback_slot_resolved(w->slot))return false;
         had_indirect=true;
         const auto &rows=w->indirect->rows;auto it=std::lower_bound(rows.begin(),rows.end(),address,[](const XbgIndirectTemplateRow &a,uint64_t b){return a.address<b;});
         if(it==rows.end() || it->address!=address)return false;row=*it;if(batch)*batch=w->indirect;return true;
@@ -877,8 +981,14 @@ size_t live();
 constexpr unsigned kMaxSlots=16;
 extern std::atomic<uint64_t> memo_epoch;extern uint64_t key_diff[14];extern uint64_t memo_bump[5];extern uint64_t xmemo_hits,xmemo_drops;struct PinRef{VkDescriptorSetLayout layout;uint32_t refs;};extern std::unordered_map<VkDescriptorSet,PinRef> memo_pinned[kMaxSlots];
 extern uint64_t memo_front_hits;extern uint64_t desc_memo_hits,desc_memo_misses,desc_memo_why[6],desc_ns[6],noload_passes,img_cache_hits,img_cache_misses,noload_why[8],binds_skipped,set_binds,set_bind_offsets,set_binds_offsets_only,offset_changes[10],offset_changed_at[32];
-namespace warm{extern uint64_t hits,creates,create_ns,create_max_ns;extern std::atomic<uint64_t> built,failed,build_ns,async_built,async_skips,compiled;extern bool async_on;void flush();void register_module(VkShaderModule m,const std::string &key);
-    extern bool keep_rewritten;bool take_rewritten(const std::string &key,std::vector<uint32_t> &out);}
+namespace warm{extern uint64_t hits,creates,create_ns,create_max_ns,compute_hits,compute_creates,compute_create_ns,compute_create_max_ns;extern std::atomic<uint64_t> built,failed,build_ns,async_built,async_skips,compiled;extern bool async_on;void flush();void register_module(VkShaderModule m,const std::string &key);
+    extern bool keep_rewritten;void reject_reuse();bool take_rewritten(const std::string &key,const std::vector<uint32_t> &input,std::vector<uint32_t> &out);}
+bool push_descriptor_supported=false,push_descriptor_enabled=true;uint32_t max_push_descriptors=0;
+PFN_vkCmdPushDescriptorSetWithTemplateKHR pfn_vkCmdPushDescriptorSetWithTemplateKHR=nullptr;
+uint64_t push_desc_draws=0,push_desc_dispatches=0;
+static std::atomic<unsigned> memory_trim_requested{0};
+xbg_memory_pressure::Policy memory_pressure_policy{};
+uint64_t image_retire_poll_ns=0;
 // 长帧日志的读数（nvn_vk.c 把它们接到 hle_nvn.c 的 mtl_create_* / mtl_pkg_stats / mtl_upload_* / mtl_gpu_ms）：自启动起的累计，图形线程写、
 // 游戏线程读。只算帧里同步做的：管线现建（预热和后台建的不算）、着色器载入（读文件、SPIR-V 改写、建模块）、贴图整份上传（含解交错与 BC 解码）。
 // Readings for the long-frame log (nvn_vk.c wires them to hle_nvn.c's mtl_create_* / mtl_pkg_stats / mtl_upload_* / mtl_gpu_ms): totals since
@@ -965,6 +1075,26 @@ VkSemaphore last_signal_sem=VK_NULL_HANDLE;
 int last_signal_slot=-1;
 bool sync_submit_enabled=false;
 bool sem_chain_enabled=false;
+static uint64_t fence_resolved_stamp[kMaxSlots];
+static bool fence_resolved[kMaxSlots]={};
+static const bool fence_resolved_init=[]{
+    for(auto &v:fence_resolved_stamp)v=~uint64_t(0);
+    return true;
+}();
+static bool xbg_writeback_slot_resolved(const void *slot){
+    if(!slot)return false;
+    if(slot==&slots[slot_index])return true;
+    const Slot *s=static_cast<const Slot*>(slot);
+    if(!s->pending)return true;
+    if(!s->fence)return false;
+    const unsigned i=unsigned(s-slots);
+    if(i>=kMaxSlots)return false;
+    if(fence_resolved_stamp[i]==stats.submissions)return fence_resolved[i];
+    fence_resolved_stamp[i]=stats.submissions;
+    const bool done=vkGetFenceStatus(cfg.device,s->fence)==VK_SUCCESS;
+    fence_resolved[i]=done;
+    return done;
+}
 // Frame slots retire in submission order; slot_index is the next one to record (and the oldest in flight).
 struct SlotRange{Slot *b,*e;Slot *begin()const{return b;}Slot *end()const{return e;}};
 inline SlotRange active_slots(){return {slots,slots+slot_count};}
@@ -1110,7 +1240,7 @@ bool memory_profile_counts=false;
 void log_memory_profile_counts();
 struct Perf {
     uint64_t vertex_prefix_bindings=0,vertex_prefix_saved_bytes=0;
-    uint64_t frames=0,submits=0,waits=0,sync_writeback=0,sync_readback=0,sync_query=0,sync_other=0,gpu_ns=0,gpu_samples=0,
+    uint64_t frames=0,submits=0,waits=0,sync_writeback=0,sync_readback=0,sync_query=0,sync_other=0,readback_targeted=0,readback_no_wait=0,readback_fallback=0,readback_inflight=0,gpu_ns=0,gpu_samples=0,
         submit_cpu_ns=0,present_cpu_ns=0,passes=0,draws=0,dispatches=0,snapshot_hits=0,snapshot_misses=0,pending_views=0,access_by[12]={},folded_clears=0,why_wait=0,why_poll=0,why_access=0,why_cmdwait=0,why_finish=0,why_slot=0,snapshot_bytes=0,arena_peak=0,window_start=0,ops=0,
         render_cond_ops=0,render_cond_skips=0,render_cond_force_off=0,draws_skipped_cond=0;
 } perf;
@@ -1409,14 +1539,14 @@ void submit_slots(bool wait){
 }
 // Pipelines persist across launches (the driver validates the header and
 // ignores incompatible data), so later launches skip shader compilation.
-size_t pipelines_unsaved=0;uint64_t pipeline_save_frame=0;constexpr uint64_t compile_ns=2000000;
+size_t pipelines_unsaved=0;uint64_t pipeline_save_frame=0,pipeline_flush_frame=0;constexpr uint64_t compile_ns=2000000;
 std::string pipeline_cache_path(){std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');return (cut==std::string::npos?dir:dir.substr(0,cut))+"/vk-pipeline-cache.bin";}
 std::vector<uint8_t> load_pipeline_cache(){
     std::vector<uint8_t> data;FILE *f=fopen(pipeline_cache_path().c_str(),"rb");if(!f)return data;
     fseek(f,0,SEEK_END);long n=ftell(f);fseek(f,0,SEEK_SET);
     if(n>32 && n<(256l<<20)){data.resize(size_t(n));if(fread(data.data(),1,data.size(),f)!=data.size())data.clear();}
     fclose(f);
-    if(data.size()>=32){uint32_t header[4];memcpy(header,data.data(),16);if(header[1]!=1 || header[2]!=properties.vendorID || header[3]!=properties.deviceID || memcmp(data.data()+16,properties.pipelineCacheUUID,16))data.clear();}
+    if(data.size()>=32){uint32_t header[4];memcpy(header,data.data(),16);if(header[0]!=32 || header[1]!=1 || header[2]!=properties.vendorID || header[3]!=properties.deviceID || memcmp(data.data()+16,properties.pipelineCacheUUID,16))data.clear();}
     xbg_logf("NVN pipeline cache load bytes=%zu",data.size());return data;
 }
 // The cache is written by its own thread: a save serializes the whole cache (17.7 MB on the Redmi K50 Ultra) and writes
@@ -1450,6 +1580,7 @@ void perf_frame(){
     {bool was=ab_frame_on;ab_frame_on=ab_enabled();tls_gate=!ab_off("tlsgate");img_fast=!ab_off("imgfast");if(was!=ab_frame_on && ab_period>0){perf=Perf{};perf.window_start=timing_clock();set_cache_hits=set_cache_misses=0;return;}}
     pipelines_unsaved+=size_t(warm::compiled.exchange(0));
     if(pipelines_unsaved && stats.presents.load()>=pipeline_save_frame+300){pipeline_save_frame=stats.presents.load();save_pipeline_cache();}
+    else if(xbg_warm_flush::due(stats.presents.load(),pipeline_flush_frame)){pipeline_flush_frame=stats.presents.load();warm::flush();}
     uint64_t now=timing_clock();if(!perf.window_start){perf.window_start=now;perf.frames=0;return;}
     if(++perf.frames<60)return;
     if(memory_profile_counts)log_memory_profile_counts();
@@ -1533,6 +1664,36 @@ void timestamp_query(VkQueryPool &pool,uint32_t &index,const void *&owner){
 }
 // Synchronous point: everything recorded so far has completed on the GPU.
 void gpu_sync(uint64_t &reason){++reason;SiteScope site(SITE_GPU_SYNC);submit_slots(true);}
+bool readback_retire_targeted=true;
+void retire_completed_slots(){
+    for(unsigned k=0;k<slot_count;++k){
+        Slot *op=oldest_pending();
+        if(!op)break;
+        if(vkGetFenceStatus(cfg.device,op->fence)!=VK_SUCCESS)break;
+        retire_slot(*op);
+    }
+}
+void readback_sync(uint64_t &reason){
+    ++reason;SiteScope site(SITE_GPU_SYNC);
+    if(!readback_retire_targeted){submit_slots(true);return;}
+    Slot *owner=&slots[slot_index];
+    if(owner->recording)submit_slots(false);
+    else owner=&slots[prev_slot_index()];
+    bool pending[kMaxSlots]={};
+    for(unsigned k=0;k<slot_count;++k)pending[k]=slots[k].pending;
+    const XbgReadbackDecision decision=xbg_readback_decide(pending,slot_count,int(owner-slots));
+    if(decision.fallback){submit_slots(true);++perf.readback_fallback;return;}
+    if(!decision.wait){++perf.readback_no_wait;return;}
+    retire_completed_slots();
+    if(!owner->pending){++perf.readback_no_wait;return;}
+    const bool busy=vkGetFenceStatus(cfg.device,owner->fence)==VK_NOT_READY;
+    const uint64_t b0=busy?timing_clock():0;
+    VK(hybrid_wait_fence(owner->fence,std::max<uint64_t>(cfg.fence_timeout_ns,10000000000ull)));
+    if(busy){block_ns[sync_site]+=timing_clock()-b0;++block_calls[sync_site];}
+    ++perf.readback_targeted;
+    for(unsigned k=0;k<slot_count;++k)if(pending[k]&&int(k)!=decision.owner)++perf.readback_inflight;
+    retire_completed_slots();
+}
 void retire_handle(std::function<void()> f){recording_slot().retire.handles.push_back(std::move(f));}
 template<class T>void retire_object(std::shared_ptr<T> p){recording_slot().retire.objects.push_back(std::move(p));}
 Buffer stream_buffer(size_t n,const void *data=nullptr,size_t copy=0,bool zero=true){
@@ -2181,14 +2342,14 @@ void capture_image(Image &im,const view_t *view,const char *role){
         region.bufferOffset=buffer.offset;vkCmdCopyImageToBuffer(command.command,im.image,im.layout,buffer.buffer,1,&region);
         VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;host.buffer=buffer.buffer;host.offset=buffer.offset;host.size=buffer.size;
         vkCmdPipelineBarrier(command.command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
-        im.transition(command.command,saved);command.finish();gpu_sync(perf.sync_readback);buffer.invalidate();
+        im.transition(command.command,saved);command.finish();readback_sync(perf.sync_readback);buffer.invalidate();
         char label[160];snprintf(label,sizeof(label),"%s-s%llu-m%u-l%u",role,(unsigned long long)im.source.serial,m,l);
         capture_log("PIXELS label=%s vk=%u aspect=%u width=%u height=%u depth=%u rowBytes=%u restoredLayout=%u",label,unsigned(im.fmt),plane,w,h,z,w*bpp,unsigned(im.layout));
         capture_data(label,buffer.mapped,size_t(bytes));
     }
 }
 std::map<uintptr_t,size_t> pools;
-struct RegisteredTexture{tex_t texture{};view_t view{};bool has_view=false;uint64_t revision=0;};
+struct RegisteredTexture{tex_t texture{};view_t view{};bool has_view=false;uint64_t revision=0;mutable uint32_t fast_texel_vk[4]{};};
 // Bumped by every event that can fail a descriptor memo entry's per-image checks: a texture registration that changes, an
 // image created or released for a serial. A memo hit repeats those checks only when it moved since the entry's last ones.
 uint64_t memo_check_gen=1;
@@ -2666,15 +2827,69 @@ const RegisteredTexture &null_texture(const xbg_shader_binding &b){
 
 /* SHA-256 over the original NVN 0x880-byte control segment. */
 std::string control_key(const void *data){char key[17];need(xbg_shader_control_key(data,key)==0,"Missing shader control segment");return key;}
-struct Shader {std::string key;uint32_t stage;VkShaderModule module{};uint32_t local[3]{}; /* declared workgroup size (LocalSize) */std::vector<xbg_shader_binding> bindings;std::vector<uint32_t> inputs,input_classes;std::vector<uint8_t> c1;
+using IntegerBufferFormats=std::vector<std::pair<uint32_t,uint32_t>>;
+using TypedStorageFormats=std::vector<std::pair<uint32_t,uint32_t>>;
+using VertexInputFormats=std::vector<std::pair<uint32_t,uint32_t>>;
+struct Shader {std::string key;std::string identity;uint32_t stage;VkShaderModule module{};uint32_t local[3]{}; /* declared workgroup size (LocalSize) */std::vector<xbg_shader_binding> bindings;std::vector<uint32_t> inputs,input_classes;std::vector<uint8_t> c1;
+    uint16_t total_elements=0,ubo_static=0,ubo_varying=0;
+    bool has_uniform_texel=false,has_storage_texel=false,has_storage_image=false,has_storage_buffer=false,has_storage_write=false;
+    inline void count_uniform_bindings(){
+        total_elements=ubo_static=ubo_varying=0;
+        has_uniform_texel=has_storage_texel=has_storage_image=has_storage_buffer=has_storage_write=false;
+        for(const auto &b:bindings){
+            total_elements+=b.count;
+            if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER){
+                if(b.source==XBG_SOURCE_SUPPORT || b.source==XBG_SOURCE_C1)ubo_static+=b.count;
+                if(b.source==XBG_SOURCE_UNIFORM || b.source==XBG_SOURCE_DRIVER0 || b.source==XBG_SOURCE_DRIVER2)ubo_varying+=b.count;
+            }else if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)has_uniform_texel=true;
+            else if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)has_storage_texel=true;
+            else if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)has_storage_image=true;
+            else if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER){
+                has_storage_buffer=true;
+                if(b.binding<64 ? ((storage_writes_mask&(1ull<<b.binding))!=0) : (storage_writes.count(b.binding)!=0))has_storage_write=true;
+            }
+        }
+    }
+    struct IntegerTexSlot{const std::map<int,RegisteredTexture> *table=nullptr;int id=0;const RegisteredTexture *record=nullptr;};
+    mutable IntegerTexSlot integer_texture_cache[32]{};
+    mutable IntegerTexSlot integer_texture_cache2[32]{};
+    struct FloatBufferTarget{uint16_t binding_idx=0;bool integer_candidate=false;};
+    std::vector<FloatBufferTarget> float_buffer_targets;
+    std::vector<uint32_t> integer_buffer_bindings,float_buffer_bindings,variant_source;
+    std::set<uint32_t> unsupported_integer_buffers;
+    std::map<IntegerBufferFormats,std::unique_ptr<Shader>> variants;
+    std::map<uint32_t,uint32_t> storage_image_formats;
+    std::map<uint32_t,XbgStorageBindingInfo> storage_binding_info;
+    std::set<uint32_t> typed_storage_rewritten;
+    std::vector<uint32_t> module_words;
+    int8_t typed_storage_dynamic=-1;
+    std::map<TypedStorageFormats,std::unique_ptr<Shader>> typed_variants;
+    std::map<VertexInputFormats,std::unique_ptr<Shader>> vertex_variants;
+    std::set<VertexInputFormats> unsupported_vertex_inputs;
     std::set<uint32_t> storage_writes; // Vulkan bindings of storage buffers the SPIR-V may write
+    uint64_t storage_writes_mask=0;
+    bool has_storage_bindings=false;
+    std::set<uint32_t> filter_independent_bindings;
+    uint64_t filter_independent_mask=0;
+    std::vector<uint32_t> linear_sample_candidates;
+    XbgPackedShaderWords linear_sample_source;
+    std::map<TypedStorageFormats,std::unique_ptr<Shader>> linear_sample_variants;
     bool snk_instance_counter=false,snk_particle_arguments=false,snk_grass_arguments=false,snk_particle_update=false,snk_metadata_copy=false; // exact audited SPIR-V before optional optimizer passes
     bool discards=true; // fragment shader may kill/demote (conservative default)
     XbgRasterFacts raster; // position input (vertex), declared outputs and SampleMask (fragment): first_draw_covers
     std::vector<uint32_t> spv; // fragment shaders with several outputs: source of the integer-target variants
     std::map<uint32_t,VkShaderModule> vertex_input_modules;
     Buffer c1_buffer{};bool c1_ready=false;
+    mutable uint64_t vin_cached_gen=0;
+    mutable Shader *vin_cached_result=nullptr;
+    uint8_t variant_mask=0;
+    bool has_storage_texel_binding=false;
     ~Shader(){for(auto &entry:vertex_input_modules)vkDestroyShaderModule(cfg.device,entry.second,nullptr);if(module)vkDestroyShaderModule(cfg.device,module,nullptr);}};
+static uint8_t state_gfx_variant_mask=0,state_comp_variant_mask=0;
+inline bool shader_filter_independent(const Shader &sh,uint32_t binding){
+    return binding<64?((sh.filter_independent_mask>>binding)&1ull)!=0:(!sh.filter_independent_bindings.empty() && sh.filter_independent_bindings.count(binding)!=0);
+}
+inline void prepare_shader_dispatch_flags(Shader &sh);
 // Storage buffers written by a shader. Pointers rooted at a storage-buffer
 // variable that reach OpStore/OpCopyMemory/atomics, function calls, phis or
 // selects mark that binding written; anything unprovable marks all written.
@@ -2735,6 +2950,12 @@ std::set<uint32_t> spirv_storage_writes(const std::vector<uint32_t> &w,bool &unk
     return out;
 }
 std::map<std::string,std::unique_ptr<Shader>> shaders;
+void prepare_linear_sample_source(Shader &shader,const std::vector<uint32_t> &words){
+    if(format_properties(VK_FORMAT_R32_SFLOAT).optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)return;
+    shader.linear_sample_candidates=xbg_spirv_linear_sample_candidates(words);
+    if(!shader.linear_sample_candidates.empty() && shader.module_words.empty())
+        need(shader.linear_sample_source.assign(words),"Cannot retain float32 sampling source");
+}
 const uint32_t nvn_stage[6]={0,3,4,2,1,5};
 struct State {
     p_set_rt rt{};Shader *shader[6]{};NVNbufferRange ub[6][16]{},sb[6][16]{},vb[16]{};
@@ -2825,14 +3046,16 @@ void warp_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,co
 //   constants reach the access chains directly.
 // Redmi K50 Ultra camp at scale 0.75 with both: GPU 15.70 -> 14.34 ms a frame; the shadow map 1,498 -> 711 us, the main pass
 // 6,019 -> 5,435 us, the depth pre-pass 1,356 -> 1,059 us. Either one alone changed nothing measurable.
-bool ldc_fold=false,forward_temps=false;std::atomic<uint64_t> ldc_folds{0},temps_forwarded{0};
-// Maxwell 的浮点 min / max 与饱和（FMNMX、.SAT）遇 NaN 取另一个操作数（饱和得 0）；翻译器出的是 GLSL.std.450 的 FMin / FMax /
-// FClamp，有 NaN 操作数时结果 Vulkan 不作规定，驱动可以把 NaN 传下去，写进 UNORM 目标就成了黑块。DM_GFX_NAN_MINMAX（标记
-// gfx-nan-minmax）把它们原位换成 NMin / NMax / NClamp：操作数不变，非 NaN 时结果相同，遇 NaN 时与 Maxwell 一致。
-// Maxwell's float min / max and saturation (FMNMX, .SAT) take the other operand when one is NaN (saturation gives 0); the
-// translator emits GLSL.std.450 FMin / FMax / FClamp, whose result with a NaN operand Vulkan leaves undefined, so a driver may
-// pass the NaN on, and written to a UNORM target it comes out black. DM_GFX_NAN_MINMAX (marker gfx-nan-minmax) swaps them in
-// place for NMin / NMax / NClamp: the same operands, the same result for values that are not NaN, and Maxwell's result for NaN.
+bool ldc_fold=false,forward_temps=false,narrow_subgroups=false,position_precise=true;std::atomic<uint64_t> ldc_folds{0},temps_forwarded{0},narrow_rewrites{0};
+void narrow_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
+    if(!narrow_subgroups || stage!=5 || subgroup.subgroupSize>=32)return;
+    const int flags=xbg_spirv_narrow(words,subgroup.subgroupSize,subgroup.supportedStages);
+    if(flags){
+        validate_capabilities(words,stage);
+        narrow_rewrites.fetch_add(1,std::memory_order_relaxed);
+        xbg_logf("NVN narrow shader=%s loader=%s subgroupSize=%u flags=%#x",key,loader,subgroup.subgroupSize,unsigned(flags));
+    }
+}
 bool nan_minmax=false;std::atomic<uint64_t> nan_minmax_swaps{0};
 size_t nan_minmax_swap(std::vector<uint32_t> &w){
     uint32_t glsl=0;size_t k=0;
@@ -3081,16 +3304,78 @@ VkShaderModule integer_output_module(const Shader *sh,uint32_t kinds){
             }else m=nullptr;}}
     integer_output_modules[key]=m;return m;
 }
+std::vector<uint32_t> shader_float_buffer_bindings(const std::vector<uint32_t> &words){
+    using namespace xbg_integer_buffer_detail;
+    Analysis parsed;if(!parse(words,parsed))return {};
+    std::vector<uint32_t> result;
+    for(const auto &instruction:parsed.instructions){
+        const size_t at=instruction.at;
+        if(instruction.op!=71 || instruction.count!=4 || words[at+2]!=33)continue;
+        size_t variable,pointer,sampled,image,scalar;
+        if(!type(words,parsed,words[at+1],59,variable) || !type(words,parsed,words[variable+1],32,pointer))continue;
+        if(!type(words,parsed,words[pointer+3],27,sampled) || !type(words,parsed,words[sampled+2],25,image))continue;
+        if(words[image+3]!=5 || !type(words,parsed,words[image+2],22,scalar) || words[scalar+2]!=32)continue;
+        result.push_back(words[at+3]);
+    }
+    std::sort(result.begin(),result.end());result.erase(std::unique(result.begin(),result.end()),result.end());return result;
+}
+bool integer_buffer_format(uint32_t value){
+    return value==VK_FORMAT_R16_UINT || value==VK_FORMAT_R32_UINT;
+}
+void optimize_shader_words(std::vector<uint32_t> &words,uint32_t stage,const std::string &key,const char *loader){
+#ifdef XBG_HAVE_SPIRV_OPT
+    honor_inline_rewrite(words,stage,key,loader);
+#endif
+    quad_rewrite(words,stage,key.c_str(),loader);
+    warp_rewrite(words,stage,key.c_str(),loader);
+    narrow_rewrite(words,stage,key.c_str(),loader);
+    tidy_rewrite(words);
+    if(position_precise && stage<4){
+        const size_t marked=xbg_spirv_precise(words);
+        if(marked)xbg_logf("NVN position precision shader=%s stage=%u loader=%s marked=%zu",key.c_str(),stage,loader,marked);
+    }
+}
+bool specialize_integer_buffers(std::vector<uint32_t> &words,const IntegerBufferFormats &formats){
+    auto changed=words;
+    for(const auto &entry:formats){
+        if(!integer_buffer_format(entry.second) || xbg_spirv_integer_buffer_rewrite(changed,entry.first)<=0)return false;
+    }
+    words.swap(changed);return true;
+}
+bool optimize_runtime_shader(std::vector<uint32_t> &words,uint32_t stage,const std::string &base,const std::string &identity,const char *loader){
+    std::vector<uint32_t> reused;
+    const bool found=shader_reuse && !ab_off("shreuse") && warm::take_rewritten(identity,words,reused);
+    if(found && shader_reuse!=2)words.swap(reused);
+    else{
+        optimize_shader_words(words,stage,base,loader);
+        if(found && reused!=words){
+            ++shader_reuse_mismatches;
+            warm::reject_reuse();
+            xbg_logf("NVN shader reuse MISMATCH identity=%s stage=%u words=%zu/%zu",identity.c_str(),stage,reused.size(),words.size());
+        }
+    }
+    if(found)++shaders_reused;
+    return found;
+}
+uint64_t shader_monotonic_ns(){
+    timespec now{};clock_gettime(CLOCK_MONOTONIC,&now);
+    return uint64_t(now.tv_sec)*1000000000ull+uint64_t(now.tv_nsec);
+}
+void shader_load_anchor(const std::string &identity,uint32_t stage,uint64_t frame,uint64_t begin){
+    const uint64_t end=shader_monotonic_ns();
+    if(end-begin>=5000000ull)
+        xbg_logf("NVN shader slow-load identity=%s stage=%u frame=%llu monotonic_begin_ns=%llu monotonic_end_ns=%llu total_ms=%.2f",identity.c_str(),stage,(unsigned long long)frame,(unsigned long long)begin,(unsigned long long)end,(end-begin)/1e6);
+}
 Shader *load_shader(const void *control){
     std::string key=control_key(control);auto found=shaders.find(key);if(found!=shaders.end())return found->second.get();
-    const uint64_t load_t0=timing_clock();
+    const uint64_t load_t0=timing_clock(),load_monotonic=shader_monotonic_ns(),load_frame=stats.presents.load();
     std::string path;std::vector<uint8_t> bytes;if(!read_shader_bundle(key,bytes,&path))xbg_fatalf("Missing or invalid shader bundle %s",path.c_str());
     xbg_shader_header h;memcpy(&h,bytes.data(),sizeof(h));need(h.magic==0x31534758 && h.version==1 && h.stage<6 && h.binding_count<=256 && h.input_count<=16 && h.c1_bytes<=65536 && h.spirv_bytes%4==0,"Invalid shader bundle header");
     size_t offset=sizeof(h),expected=offset+size_t(h.binding_count)*sizeof(xbg_shader_binding)+size_t(h.input_count)*4+h.c1_bytes+h.spirv_bytes;need(expected==bytes.size(),"Shader bundle extent mismatch");
     // 载入各段耗时（读文件、SPIR-V 改写、分析、建模块），写进下面的 loaded 行。
     // Time of each part of the load (file read, SPIR-V rewrites, analysis, module creation), for the loaded line below.
     const uint64_t load_t1=timing_clock();uint64_t load_t2=0,load_t3=0;
-    auto p=std::make_unique<Shader>();p->key=key;p->stage=h.stage;p->bindings.resize(h.binding_count);memcpy(p->bindings.data(),bytes.data()+offset,h.binding_count*sizeof(xbg_shader_binding));offset+=h.binding_count*sizeof(xbg_shader_binding);p->inputs.resize(h.input_count);memcpy(p->inputs.data(),bytes.data()+offset,h.input_count*4);offset+=h.input_count*4;p->c1.assign(bytes.begin()+offset,bytes.begin()+offset+h.c1_bytes);offset+=h.c1_bytes;
+    auto p=std::make_unique<Shader>();p->key=key;p->identity=key;p->stage=h.stage;p->bindings.resize(h.binding_count);memcpy(p->bindings.data(),bytes.data()+offset,h.binding_count*sizeof(xbg_shader_binding));offset+=h.binding_count*sizeof(xbg_shader_binding);p->inputs.resize(h.input_count);memcpy(p->inputs.data(),bytes.data()+offset,h.input_count*4);offset+=h.input_count*4;p->c1.assign(bytes.begin()+offset,bytes.begin()+offset+h.c1_bytes);offset+=h.c1_bytes;
     std::vector<uint32_t> words(h.spirv_bytes/4);memcpy(words.data(),bytes.data()+offset,h.spirv_bytes);spv_override(key,words);
     // Classify the audited original before optional counter/optimizer rewrites.
     if(h.stage==5 && key=="3c2b8a10818baf41"){
@@ -3134,33 +3419,576 @@ Shader *load_shader(const void *control){
         p->snk_particle_arguments=std::memcmp(digest,audited,sizeof(audited))==0;
         xbg_logf("NVN Falcom particle arguments audited module=%u",unsigned(p->snk_particle_arguments));
     }
+    p->float_buffer_bindings=shader_float_buffer_bindings(words);
+    p->integer_buffer_bindings=xbg_spirv_integer_buffer_candidates(words);
+    if(!p->integer_buffer_bindings.empty())p->variant_source=words;
 
-    // The declared workgroup size, read from OpExecutionMode LocalSize (17). It
-    // is the shader's own statement of gl_WorkGroupSize, so a dispatch's group
-    // counts can be checked against the element count it is expected to cover.
     if(h.stage==5)for(size_t i=5;i+5<words.size();){uint32_t wc=words[i]>>16,op=words[i]&0xffffu;if(!wc)break;if(op==16 && wc>=6 && words[i+2]==17u){p->local[0]=words[i+3];p->local[1]=words[i+4];p->local[2]=words[i+5];}i+=wc;}
-    // gfx-shader-reuse：预热线程已改写过这个着色器时直接取用；2 时照样改写，与取来的逐字比对。
-    // gfx-shader-reuse: take the warm-up threads' rewrite of this shader when there is one; with 2, rewrite as well and compare word by word.
-    std::vector<uint32_t> reused;const bool have_reused=shader_reuse && !ab_off("shreuse") && warm::take_rewritten(key,reused);
-    if(!have_reused || shader_reuse==2){
-#ifdef XBG_HAVE_SPIRV_OPT
-        honor_inline_rewrite(words,h.stage,key,"runtime");
-#endif
-        quad_rewrite(words,h.stage,key.c_str(),"runtime");warp_rewrite(words,h.stage,key.c_str(),"runtime");tidy_rewrite(words);
-        if(have_reused && reused!=words){++shader_reuse_mismatches;xbg_logf("NVN shader reuse MISMATCH %s stage=%u words=%zu/%zu",key.c_str(),h.stage,reused.size(),words.size());}}
-    else words.swap(reused);
-    if(have_reused)++shaders_reused;
+    const bool have_reused=optimize_runtime_shader(words,h.stage,key,key,"runtime");
+    p->filter_independent_bindings=xbg_spirv_filter_independent(words);
     load_t2=timing_clock();
+    {bool typed_candidate=false;
+     for(const auto &binding:p->bindings)if(binding.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || binding.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE){
+        p->storage_image_formats[binding.binding]=xbg_spirv_declared_image_format(words,binding.binding);
+        p->storage_binding_info[binding.binding]=xbg_spirv_storage_binding_info(words,binding.binding);
+        if(binding.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || binding.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)typed_candidate=true;}
+     if(typed_candidate || (h.stage==0 && !p->inputs.empty()))p->module_words=words;}
+    prepare_linear_sample_source(*p,words);
     {auto extent=spirv_uniform_extent(words);uint32_t trimmed=0;for(auto &b:p->bindings)if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b.source==XBG_SOURCE_UNIFORM){auto e=extent.find(b.binding);uint32_t declared=b.bytes?b.bytes:65536;if(e!=extent.end() && e->second<declared){b.bytes=e->second;++trimmed;}}uniform_trimmed+=trimmed;}
     {bool kill=false;for(size_t i=5;i<words.size();){uint32_t n=words[i]>>16,op=words[i]&0xffff;if(op==252||op==4416||op==5380){kill=true;break;}if(!n)break;i+=n;}p->discards=kill;}
     p->raster=xbg_spirv_raster_facts(words.data(),words.size(),h.stage);
     if(h.stage==4 && p->raster.outputs && (p->raster.outputs&(p->raster.outputs-1)))p->spv=words;
     {bool unknown=false;p->storage_writes=spirv_storage_writes(words,unknown);if(unknown){for(auto &b:p->bindings)if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)p->storage_writes.insert(b.binding);}}
+    for(uint32_t b:p->storage_writes)if(b<64)p->storage_writes_mask|=(1ull<<b);
+    for(auto &b:p->bindings)if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || b.type==VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT)p->has_storage_bindings=true;
+    p->count_uniform_bindings();
     if(h.stage==0){p->input_classes.resize(p->inputs.size());need(xbg_vertex_input_classes(words.data(),words.size(),p->inputs.data(),p->inputs.size(),p->input_classes.data())==0,"Unsupported vertex input scalar interface");}
     if(h.stage==0 && (properties.vendorID==0x13b5 || properties.vendorID==0x5143))p->spv=words;
     load_t3=timing_clock();
-    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};ci.codeSize=words.size()*4;ci.pCode=words.data();VK(vkCreateShaderModule(cfg.device,&ci,nullptr,&p->module));warm::register_module(p->module,key);Shader *out=p.get();shaders.emplace(key,std::move(p));++stats.shader_loads;++hud::shaders;const uint64_t load_t4=timing_clock();hud::shader_ns+=load_t4-load_t0;
-    xbg_logf("NVN shader %s stage=%u loaded words=%zu ms read=%.2f rewrite=%.2f analyse=%.2f module=%.2f reused=%d",key.c_str(),h.stage,words.size(),(load_t1-load_t0)/1e6,(load_t2-load_t1)/1e6,(load_t3-load_t2)/1e6,(load_t4-load_t3)/1e6,int(have_reused));return out;
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};ci.codeSize=words.size()*4;ci.pCode=words.data();VK(vkCreateShaderModule(cfg.device,&ci,nullptr,&p->module));warm::register_module(p->module,key);prepare_shader_dispatch_flags(*p);Shader *out=p.get();shaders.emplace(key,std::move(p));++stats.shader_loads;++hud::shaders;const uint64_t load_t4=timing_clock();hud::shader_ns+=load_t4-load_t0;
+    xbg_logf("NVN shader %s stage=%u loaded words=%zu ms read=%.2f rewrite=%.2f analyse=%.2f module=%.2f reused=%d",key.c_str(),h.stage,words.size(),(load_t1-load_t0)/1e6,(load_t2-load_t1)/1e6,(load_t3-load_t2)/1e6,(load_t4-load_t3)/1e6,int(have_reused));shader_load_anchor(key,h.stage,load_frame,load_monotonic);return out;
+}
+VkFormatFeatureFlags2 texel_buffer_features(VkFormat viewed){
+    static std::map<VkFormat,VkFormatFeatureFlags2> cache;
+    static std::set<VkFormat> legacy;
+    auto found=cache.find(viewed);
+    if(found!=cache.end() && (!format_feature_flags2 || !legacy.count(viewed)))return found->second;
+    VkFormatFeatureFlags2 features=format_properties(viewed).bufferFeatures;
+    if(format_feature_flags2){
+        VkFormatProperties3 extra{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
+        VkFormatProperties2 all{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};all.pNext=&extra;
+        vkGetPhysicalDeviceFormatProperties2(cfg.physical,viewed,&all);
+        features=extra.bufferFeatures;
+        legacy.erase(viewed);
+    }else legacy.insert(viewed);
+    xbg_logf("NVN texel format=%u bufferFeatures=%#llx formatFlags2=%u",unsigned(viewed),(unsigned long long)features,unsigned(format_feature_flags2));
+    cache[viewed]=features;return features;
+}
+bool storage_texel_formatless_write_ok(VkFormat fmt){
+    const VkFormatFeatureFlags2 features=texel_buffer_features(fmt);
+    const bool listed=format_feature_flags2?((features&VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT)!=0):storage_without_format_listed(fmt);
+    return cfg.enabled_core.shaderStorageImageWriteWithoutFormat && listed;
+}
+bool storage_image_formatless_write_ok(VkFormat fmt){
+    if(format_feature_flags2){
+        const VkFormatFeatureFlags2 opt=format_properties3_optimal(fmt);
+        return cfg.enabled_core.shaderStorageImageWriteWithoutFormat && (opt&VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT);
+    }
+    VkFormatProperties fp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,fmt,&fp);
+    return cfg.enabled_core.shaderStorageImageWriteWithoutFormat && storage_without_format_listed(fmt) && (fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+}
+VkFormat texel_view_format(const RegisteredTexture &registered){
+    return format(registered.has_view && registered.view.set_format?registered.view.format:registered.texture.d.format);
+}
+bool typed_storage_class_align_enabled=true;
+VkFormat texel_binding_format(const RegisteredTexture &registered,const xbg_shader_binding &binding,const std::map<uint32_t,XbgStorageBindingInfo> *info){
+    VkFormat result=texel_view_format(registered);
+    const uint32_t scalar=(binding.flags>>16)&3;
+    const bool formatless=binding.type!=VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || (binding.flags&3);
+    const int native_class=xbg_clear_vk_class(result);
+    const bool keep_native=formatless && ((scalar==1 && native_class==2) || (scalar==2 && native_class==1));
+    if(!keep_native){
+        if(scalar==1 && result!=VK_FORMAT_R32_UINT && result!=VK_FORMAT_R32G32B32A32_UINT && result!=VK_FORMAT_R32G32_UINT)result=VK_FORMAT_R32_UINT;
+        else if(scalar==2 && result!=VK_FORMAT_R16_UINT && result!=VK_FORMAT_R16G16_UINT && result!=VK_FORMAT_R16G16B16A16_UINT)result=VK_FORMAT_R16_UINT;
+        if(honor_inline_enabled && scalar==2 && texel_view_format(registered)==VK_FORMAT_R32_SINT)result=VK_FORMAT_R32_SINT;
+    }
+    if(info && !info->empty() && binding.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && (binding.flags&1)){
+        auto found=info->find(binding.binding);
+        if(found!=info->end()){
+            const bool device_formatless_write_ok=storage_texel_formatless_write_ok(result);
+            const XbgTypedStorageViewDecision decision=typed_storage_class_align_enabled?xbg_typed_storage_view_decision(uint32_t(result),&found->second,device_formatless_write_ok):xbg_typed_storage_view_decision(uint32_t(result),nullptr,true);
+            if(decision.substituted)result=VkFormat(decision.format);
+        }
+    }
+    return result;
+}
+VkFormat integer_buffer_binding_format(const Shader &shader,const xbg_shader_binding &binding,const std::map<int,RegisteredTexture> *table_override=nullptr){
+    if(binding.type!=VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || !binding.count || binding.count>256 ||
+       (binding.source!=XBG_SOURCE_TEXTURE && binding.source!=XBG_SOURCE_IMAGE) || !state.texture_pool.pool)return VK_FORMAT_UNDEFINED;
+    const unsigned limit=binding.source==XBG_SOURCE_IMAGE?16u:256u;
+    if(binding.slot>=limit || binding.count>limit-binding.slot)return VK_FORMAT_UNDEFINED;
+    const std::map<int,RegisteredTexture> *table_ptr=table_override;
+    if(!table_ptr){
+        auto pool=textures.find(pool_key(&state.texture_pool));
+        table_ptr=&(pool==textures.end()?legacy_textures:pool->second);
+    }
+    const auto &table=*table_ptr;
+    VkFormat selected=VK_FORMAT_UNDEFINED;
+    const bool legacy_lookup=ab_off("iblookup");
+    const bool single_slot=ab_off("ibcache4");
+    for(unsigned element=0;element<binding.count;++element){
+        const unsigned slot=binding.slot+element,ns=nvn_stage[shader.stage];
+        const uint64_t handle=binding.source==XBG_SOURCE_IMAGE?state.img[ns][slot]:state.tex[ns][slot];
+        const int id=int(handle&0xfffff);
+        if(!id || (state.texture_pool.n>0 && id>=state.texture_pool.n))return VK_FORMAT_UNDEFINED;
+        const RegisteredTexture *record=nullptr;
+        const unsigned s_idx=single_slot?0u:((unsigned(id)^(unsigned(id)>>5))&31u);
+        if(!legacy_lookup){
+            auto &slot_c=shader.integer_texture_cache[s_idx];
+            if(slot_c.table==&table && slot_c.id==id && slot_c.record)record=slot_c.record;
+            else if(!single_slot){
+                auto &slot_c2=shader.integer_texture_cache2[s_idx];
+                if(slot_c2.table==&table && slot_c2.id==id && slot_c2.record){
+                    record=slot_c2.record;
+                    std::swap(slot_c,slot_c2);
+                }
+            }
+        }
+        if(!record){
+            auto found=table.find(id);
+            record=found==table.end()?nullptr:&found->second;
+            if(!record)return VK_FORMAT_UNDEFINED;
+            if(!legacy_lookup){
+                if(!single_slot)shader.integer_texture_cache2[s_idx]=shader.integer_texture_cache[s_idx];
+                shader.integer_texture_cache[s_idx]={&table,id,record};
+            }
+        }
+        const auto &texture=record->texture;
+        if(texture.d.target!=10 || !texture.mem || !texture.L.size)return VK_FORMAT_UNDEFINED;
+        if(!integer_buffer_format(texel_view_format(*record)))return VK_FORMAT_UNDEFINED;
+        const VkFormat actual=texel_binding_format(*record,binding,nullptr);
+        if(!integer_buffer_format(actual) || (element && actual!=selected))return VK_FORMAT_UNDEFINED;
+        selected=actual;
+    }
+    return selected;
+}
+Shader *integer_buffer_variant(Shader &base){
+    if(base.float_buffer_bindings.empty() || !state.texture_pool.pool)return &base;
+    auto pool=textures.find(pool_key(&state.texture_pool));
+    const auto &table=pool==textures.end()?legacy_textures:pool->second;
+    IntegerBufferFormats formats;
+    if(!base.float_buffer_targets.empty()){
+        for(const auto &t:base.float_buffer_targets){
+            if(t.binding_idx>=base.bindings.size())continue;
+            const auto &b=base.bindings[t.binding_idx];
+            VkFormat actual=integer_buffer_binding_format(base,b,&table);
+            if(actual==VK_FORMAT_UNDEFINED)continue;
+            if(!t.integer_candidate){
+                if(base.unsupported_integer_buffers.insert(b.binding).second)
+                    xbg_logf("NVN integer buffer UNSUPPORTED shader=%s binding=%u format=%u reason=consumer-shape unchanged=1",base.key.c_str(),b.binding,unsigned(actual));
+                continue;
+            }
+            formats.push_back({b.binding,uint32_t(actual)});
+        }
+    }else{
+        for(uint32_t binding:base.float_buffer_bindings){
+            auto found=std::find_if(base.bindings.begin(),base.bindings.end(),[&](const xbg_shader_binding &entry){return entry.binding==binding;});
+            if(found==base.bindings.end())continue;
+            VkFormat actual=integer_buffer_binding_format(base,*found,&table);
+            if(actual==VK_FORMAT_UNDEFINED)continue;
+            if(std::find(base.integer_buffer_bindings.begin(),base.integer_buffer_bindings.end(),binding)==base.integer_buffer_bindings.end()){
+                if(base.unsupported_integer_buffers.insert(binding).second)
+                    xbg_logf("NVN integer buffer UNSUPPORTED shader=%s binding=%u format=%u reason=consumer-shape unchanged=1",base.key.c_str(),binding,unsigned(actual));
+                continue;
+            }
+            formats.push_back({binding,uint32_t(actual)});
+        }
+    }
+    if(formats.empty())return &base;
+    std::sort(formats.begin(),formats.end());
+    auto existing=base.variants.find(formats);if(existing!=base.variants.end())return existing->second.get();
+    std::string identity=base.key+":ib1:";
+    for(const auto &entry:formats){
+        if(identity.back()!=':')identity+=',';
+        identity+=std::to_string(entry.first)+"_"+std::to_string(entry.second);
+    }
+    if(identity.size()>256){
+        xbg_logf("NVN integer buffer UNSUPPORTED shader=%s reason=identity-size unchanged=1",base.key.c_str());
+        return &base;
+    }
+    const uint64_t load_monotonic=shader_monotonic_ns(),load_frame=stats.presents.load();
+    std::vector<uint32_t> words=base.variant_source;
+    need(specialize_integer_buffers(words,formats),"Integer buffer specialization shape changed");
+    const bool reused=optimize_runtime_shader(words,base.stage,base.key,identity,"runtime-variant");
+    auto variant=std::make_unique<Shader>();
+    variant->key=base.key;variant->identity=identity;variant->stage=base.stage;
+    variant->bindings=base.bindings;variant->inputs=base.inputs;variant->input_classes=base.input_classes;
+    variant->c1=base.c1;variant->storage_writes=base.storage_writes;variant->storage_writes_mask=base.storage_writes_mask;variant->has_storage_bindings=base.has_storage_bindings;variant->discards=base.discards;variant->raster=base.raster;
+    variant->count_uniform_bindings();
+    variant->storage_image_formats=base.storage_image_formats;
+    variant->storage_binding_info=base.storage_binding_info;
+    variant->typed_storage_rewritten=base.typed_storage_rewritten;
+    if(!base.module_words.empty())variant->module_words=words;
+    variant->filter_independent_bindings=xbg_spirv_filter_independent(words);
+    prepare_linear_sample_source(*variant,words);
+    variant->spv=base.spv;
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};info.codeSize=words.size()*4;info.pCode=words.data();
+    VK(vkCreateShaderModule(cfg.device,&info,nullptr,&variant->module));
+    warm::register_module(variant->module,identity);
+    prepare_shader_dispatch_flags(*variant);
+    Shader *selected=variant.get();base.variants.emplace(formats,std::move(variant));
+    xbg_logf("NVN integer buffer variant shader=%s identity=%s reused=%u",base.key.c_str(),identity.c_str(),unsigned(reused));
+    shader_load_anchor(identity,base.stage,load_frame,load_monotonic);
+    return selected;
+}
+struct IntegerBufferSelection {
+    std::array<Shader*,6> original{};
+    bool active=false;
+    explicit IntegerBufferSelection(bool compute,bool enabled=true):active(enabled){
+        if(!active)return;
+        for(unsigned stage=0;stage<6;++stage)original[stage]=state.shader[stage];
+        for(unsigned stage=compute?5u:0u;stage<(compute?6u:5u);++stage)
+            if(original[stage])state.shader[stage]=integer_buffer_variant(*original[stage]);
+    }
+    ~IntegerBufferSelection(){if(active)for(unsigned stage=0;stage<6;++stage)state.shader[stage]=original[stage];}
+};
+VkFormat typed_storage_binding_format(const Shader &shader,const xbg_shader_binding &binding){
+    if(binding.type!=VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || !binding.count || binding.count>256 ||
+       (binding.source!=XBG_SOURCE_TEXTURE && binding.source!=XBG_SOURCE_IMAGE) || !state.texture_pool.pool)return VK_FORMAT_UNDEFINED;
+    const unsigned limit=binding.source==XBG_SOURCE_IMAGE?16u:256u;
+    if(binding.slot>=limit || binding.count>limit-binding.slot)return VK_FORMAT_UNDEFINED;
+    auto pool=textures.find(pool_key(&state.texture_pool));
+    const auto &table=pool==textures.end()?legacy_textures:pool->second;
+    VkFormat selected=VK_FORMAT_UNDEFINED;
+    for(unsigned element=0;element<binding.count;++element){
+        const unsigned slot=binding.slot+element,ns=nvn_stage[shader.stage];
+        const uint64_t handle=binding.source==XBG_SOURCE_IMAGE?state.img[ns][slot]:state.tex[ns][slot];
+        const int id=int(handle&0xfffff);
+        if(!id || (state.texture_pool.n>0 && id>=state.texture_pool.n))return VK_FORMAT_UNDEFINED;
+        auto found=table.find(id);
+        if(found==table.end())return VK_FORMAT_UNDEFINED;
+        const RegisteredTexture &record=found->second;
+        const auto &texture=record.texture;
+        if(texture.d.target!=10 || !texture.mem || !texture.L.size)return VK_FORMAT_UNDEFINED;
+        const VkFormat actual=texel_binding_format(record,binding,&shader.storage_binding_info);
+        if(element && actual!=selected)return VK_FORMAT_UNDEFINED;
+        selected=actual;
+    }
+    return selected;
+}
+VkFormat typed_storage_image_format(const Shader &shader,const xbg_shader_binding &binding){
+    if(binding.type!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || !binding.count || binding.count>256 ||
+       (binding.source!=XBG_SOURCE_TEXTURE && binding.source!=XBG_SOURCE_IMAGE) || !state.texture_pool.pool)return VK_FORMAT_UNDEFINED;
+    const unsigned limit=binding.source==XBG_SOURCE_IMAGE?16u:256u;
+    if(binding.slot>=limit || binding.count>limit-binding.slot)return VK_FORMAT_UNDEFINED;
+    auto pool=textures.find(pool_key(&state.texture_pool));
+    const auto &table=pool==textures.end()?legacy_textures:pool->second;
+    const unsigned slot=binding.slot,ns=nvn_stage[shader.stage];
+    const uint64_t handle=binding.source==XBG_SOURCE_IMAGE?state.img[ns][slot]:state.tex[ns][slot];
+    const int id=int(handle&0xfffff);
+    if(!id || (state.texture_pool.n>0 && id>=state.texture_pool.n))return VK_FORMAT_UNDEFINED;
+    auto found=table.find(id);
+    if(found==table.end())return VK_FORMAT_UNDEFINED;
+    const RegisteredTexture &record=found->second;
+    Image &im=get_image(&record.texture,true);
+    return im.view_format(record.has_view?&record.view:nullptr);
+}
+bool typed_storage_static_skip(Shader &base){
+    if(base.typed_storage_dynamic>=0)return base.typed_storage_dynamic==0;
+    base.typed_storage_dynamic=std::any_of(base.bindings.begin(),base.bindings.end(),[&](const xbg_shader_binding &binding){
+        if((binding.type!=VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && binding.type!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) ||
+           binding.count!=1 || !(binding.flags&1))return false;
+        auto declared=base.storage_image_formats.find(binding.binding);
+        return declared==base.storage_image_formats.end() || declared->second==XBG_IMAGE_FORMAT_UNKNOWN;
+    });
+    return false;
+}
+Shader *typed_storage_variant(Shader &base){
+    if(base.module_words.empty())return &base;
+    if(honor_inline_enabled && !ab_off("typedstatic") && typed_storage_static_skip(base))return &base;
+    TypedStorageFormats formats;
+    static std::mutex typed_storage_diag_lock;static std::set<std::string> typed_storage_diag_seen;
+    bool typed_storage_diag_first=false;
+    {std::lock_guard<std::mutex> guard(typed_storage_diag_lock);typed_storage_diag_first=typed_storage_diag_seen.insert(base.key).second;}
+    std::vector<std::string> typed_storage_decisions;
+    for(const auto &binding:base.bindings){
+        const bool texel=binding.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+        const bool image=binding.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        if(!texel && !image)continue;
+        auto declared=base.storage_image_formats.find(binding.binding);
+        const uint32_t declared_format=declared==base.storage_image_formats.end()?0u:declared->second;
+        const char *skip=nullptr;uint32_t native=0,resolved=0;int caps=-1;
+        if(binding.count!=1)skip="count";
+        else if(declared_format!=XBG_IMAGE_FORMAT_UNKNOWN)skip="module-declared";
+        else if(!(binding.flags&1))skip="not-formatless-write";
+        else{
+            const VkFormat actual=texel?typed_storage_binding_format(base,binding):typed_storage_image_format(base,binding);
+            native=uint32_t(actual);
+            const bool formatless_ok=texel?storage_texel_formatless_write_ok(actual):storage_image_formatless_write_ok(actual);
+            caps=formatless_ok?1:0;
+            if(actual==VK_FORMAT_UNDEFINED)skip="no-bound-view";
+            else if(formatless_ok)skip="device-formatless-ok";
+            else if(!xbg_spirv_image_format(uint32_t(actual)))skip="no-spirv-image-format";
+            else{resolved=uint32_t(actual);formats.push_back({binding.binding,uint32_t(actual)});}
+        }
+        if(!typed_storage_diag_first)continue;
+        typed_storage_decisions.push_back(std::string("b")+std::to_string(binding.binding)+"="+
+            (skip?std::string(skip):("type"+std::to_string(native)+"->"+std::to_string(resolved)))+
+            " flags="+std::to_string(binding.flags)+" count="+std::to_string(binding.count)+" caps="+std::to_string(caps));
+    }
+    if(!typed_storage_decisions.empty()){
+        for(const auto &decision:typed_storage_decisions)
+            xbg_logf("NVN typed storage cand shader=%s %s",base.key.c_str(),decision.c_str());
+    }
+    if(formats.empty())return &base;
+    std::sort(formats.begin(),formats.end());
+    auto existing=base.typed_variants.find(formats);if(existing!=base.typed_variants.end())return existing->second.get();
+    std::string identity=base.identity+":stb1:";
+    for(const auto &entry:formats){
+        if(identity.back()!=':')identity+=',';
+        identity+=std::to_string(entry.first)+"_"+std::to_string(entry.second);
+    }
+    if(identity.size()>256){
+        xbg_logf("NVN typed storage UNSUPPORTED shader=%s reason=identity-size unchanged=1",base.key.c_str());
+        return &base;
+    }
+    std::vector<uint32_t> words=base.module_words;
+    std::vector<XbgTypedStorageRequest> requests;
+    for(const auto &entry:formats)requests.push_back({entry.first,xbg_spirv_image_format(entry.second)});
+    size_t failed=0;int shared=1;std::vector<uint32_t> split;
+    if(xbg_typed_storage_declare(words,requests,failed,shared,split,cfg.enabled_core.shaderStorageImageExtendedFormats!=0)!=1){
+        const uint32_t refused_binding=failed<requests.size()?requests[failed].binding:0;
+        const uint32_t refused_format=failed<formats.size()?formats[failed].second:0;
+        xbg_logf("NVN typed storage UNSUPPORTED shader=%s binding=%u format=%u reason=rewrite-refused shared=%d unchanged=1",base.key.c_str(),refused_binding,refused_format,shared);
+        return &base;
+    }
+    for(uint32_t binding:split){
+        uint32_t format=0;
+        for(const auto &entry:formats)if(entry.first==binding)format=entry.second;
+        xbg_logf("NVN typed storage split shader=%s binding=%u format=%u",base.key.c_str(),binding,format);
+    }
+    const uint64_t load_monotonic=shader_monotonic_ns(),load_frame=stats.presents.load();
+    auto variant=std::make_unique<Shader>();
+    variant->key=base.key;variant->identity=identity;variant->stage=base.stage;
+    variant->bindings=base.bindings;variant->inputs=base.inputs;variant->input_classes=base.input_classes;
+    variant->c1=base.c1;variant->storage_writes=base.storage_writes;variant->storage_writes_mask=base.storage_writes_mask;variant->has_storage_bindings=base.has_storage_bindings;variant->discards=base.discards;variant->raster=base.raster;
+    variant->count_uniform_bindings();
+    variant->storage_image_formats=base.storage_image_formats;
+    variant->storage_binding_info=base.storage_binding_info;
+    variant->typed_storage_rewritten=base.typed_storage_rewritten;
+    for(const auto &entry:formats){
+        variant->storage_image_formats[entry.first]=xbg_spirv_image_format(entry.second);
+        auto cached=variant->storage_binding_info.find(entry.first);
+        if(cached!=variant->storage_binding_info.end())cached->second.declared_format=xbg_spirv_image_format(entry.second);
+        variant->typed_storage_rewritten.insert(entry.first);
+    }
+    variant->module_words=words;variant->spv=base.spv;
+    variant->filter_independent_bindings=xbg_spirv_filter_independent(words);
+    prepare_linear_sample_source(*variant,words);
+    validate_capabilities(words,base.stage);
+    VkShaderModuleCreateInfo info{};info.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;info.codeSize=words.size()*4;info.pCode=words.data();
+    VK(vkCreateShaderModule(cfg.device,&info,nullptr,&variant->module));
+    warm::register_module(variant->module,identity);
+    prepare_shader_dispatch_flags(*variant);
+    Shader *selected=variant.get();base.typed_variants.emplace(formats,std::move(variant));
+    xbg_logf("NVN typed storage variant shader=%s identity=%s",base.key.c_str(),identity.c_str());
+    shader_load_anchor(identity,base.stage,load_frame,load_monotonic);
+    return selected;
+}
+struct TypedStorageSelection {
+    std::array<Shader*,6> original{};
+    bool active=false;
+    explicit TypedStorageSelection(bool compute,bool enabled=true):active(enabled){
+        if(!active)return;
+        for(unsigned stage=0;stage<6;++stage)original[stage]=state.shader[stage];
+        for(unsigned stage=compute?5u:0u;stage<(compute?6u:5u);++stage)
+            if(original[stage])state.shader[stage]=typed_storage_variant(*original[stage]);
+    }
+    ~TypedStorageSelection(){if(active)for(unsigned stage=0;stage<6;++stage)state.shader[stage]=original[stage];}
+};
+uint32_t vertex_format_class(VkFormat viewed){
+    switch(viewed){
+        case VK_FORMAT_R8_SINT:case VK_FORMAT_R8G8_SINT:case VK_FORMAT_R8G8B8_SINT:case VK_FORMAT_R8G8B8A8_SINT:
+        case VK_FORMAT_R16_SINT:case VK_FORMAT_R16G16_SINT:case VK_FORMAT_R16G16B16_SINT:case VK_FORMAT_R16G16B16A16_SINT:
+        case VK_FORMAT_R32_SINT:case VK_FORMAT_R32G32_SINT:case VK_FORMAT_R32G32B32_SINT:case VK_FORMAT_R32G32B32A32_SINT:
+            return 1;
+        case VK_FORMAT_R8_UINT:case VK_FORMAT_R8G8_UINT:case VK_FORMAT_R8G8B8_UINT:case VK_FORMAT_R8G8B8A8_UINT:
+        case VK_FORMAT_R16_UINT:case VK_FORMAT_R16G16_UINT:case VK_FORMAT_R16G16B16_UINT:case VK_FORMAT_R16G16B16A16_UINT:
+        case VK_FORMAT_R32_UINT:case VK_FORMAT_R32G32_UINT:case VK_FORMAT_R32G32B32_UINT:case VK_FORMAT_R32G32B32A32_UINT:
+        case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+            return 2;
+        default:return 0;
+    }
+}
+uint64_t state_vattr_gen=1;
+Shader *vertex_input_variant(Shader &base){
+    if(base.stage!=0 || base.inputs.empty() || ab_off("vinput"))return &base;
+    if(base.vin_cached_gen==state_vattr_gen && base.vin_cached_result && !ab_off("vinfast"))return base.vin_cached_result;
+    auto cache_res=[&](Shader *res)->Shader*{base.vin_cached_gen=state_vattr_gen;base.vin_cached_result=res;return res;};
+    VertexInputFormats formats;
+    for(size_t input=0;input<base.inputs.size();++input){
+        const uint32_t location=base.inputs[input];
+        need(location<16,"Vertex input location out of range");
+        va_st attribute;memcpy(&attribute,&state.attrib[location],4);
+        if(!attribute.fmt)continue;
+        const uint32_t actual=vertex_format_class(format(attribute.fmt));
+        if(actual!=base.input_classes[input])formats.push_back({location,actual});
+    }
+    if(formats.empty())return cache_res(&base);
+    std::sort(formats.begin(),formats.end());
+    auto existing=base.vertex_variants.find(formats);
+    if(existing!=base.vertex_variants.end())return cache_res(existing->second.get());
+    if(base.unsupported_vertex_inputs.count(formats))return cache_res(&base);
+    std::string identity=base.identity+":vin1:";
+    for(const auto &entry:formats){
+        if(identity.back()!=':')identity+=',';
+        identity+=std::to_string(entry.first)+"_"+std::to_string(entry.second);
+    }
+    std::vector<uint32_t> words=base.module_words;
+    if(identity.size()>256 || xbg_spirv_vertex_input(words,formats)!=1){
+        base.unsupported_vertex_inputs.insert(formats);
+        xbg_logf("NVN vertex input UNSUPPORTED identity=%s reason=recipe-or-shape unchanged=1",identity.c_str());
+        return cache_res(&base);
+    }
+    const uint64_t load_monotonic=shader_monotonic_ns(),load_frame=stats.presents.load();
+    auto variant=std::make_unique<Shader>();
+    variant->key=base.key;variant->identity=identity;variant->stage=base.stage;
+    variant->bindings=base.bindings;variant->inputs=base.inputs;
+    variant->input_classes.resize(base.inputs.size());
+    need(xbg_vertex_input_classes(words.data(),words.size(),variant->inputs.data(),variant->inputs.size(),variant->input_classes.data())==0,"Unsupported rewritten vertex input interface");
+    variant->c1=base.c1;variant->storage_writes=base.storage_writes;variant->storage_writes_mask=base.storage_writes_mask;variant->has_storage_bindings=base.has_storage_bindings;variant->discards=base.discards;
+    variant->count_uniform_bindings();
+    variant->raster=xbg_spirv_raster_facts(words.data(),words.size(),base.stage);
+    variant->storage_image_formats=base.storage_image_formats;
+    variant->storage_binding_info=base.storage_binding_info;
+    variant->typed_storage_rewritten=base.typed_storage_rewritten;
+    variant->module_words=words;variant->spv=base.spv;
+    variant->filter_independent_bindings=xbg_spirv_filter_independent(words);
+    prepare_linear_sample_source(*variant,words);
+    validate_capabilities(words,base.stage);
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};info.codeSize=words.size()*4;info.pCode=words.data();
+    VK(vkCreateShaderModule(cfg.device,&info,nullptr,&variant->module));
+    warm::register_module(variant->module,identity);
+    prepare_shader_dispatch_flags(*variant);
+    Shader *selected=variant.get();base.vertex_variants.emplace(formats,std::move(variant));
+    xbg_logf("NVN vertex input variant shader=%s identity=%s",base.key.c_str(),identity.c_str());
+    shader_load_anchor(identity,base.stage,load_frame,load_monotonic);
+    return cache_res(selected);
+}
+struct VertexInputSelection {
+    Shader *original=state.shader[0];
+    bool active=false;
+    explicit VertexInputSelection(bool enabled=true):active(enabled){
+        if(!active || !original)return;
+        if(original->vin_cached_gen==state_vattr_gen && original->vin_cached_result && !ab_off("vinfast") && !ab_off("vinput")){
+            state.shader[0]=original->vin_cached_result;
+        }else{
+            state.shader[0]=vertex_input_variant(*original);
+        }
+    }
+    ~VertexInputSelection(){if(active)state.shader[0]=original;}
+};
+samp_par sampler_parameters(const xbg_shader_binding &binding, unsigned ns, uint64_t handle, int *sampler_id = nullptr) {
+    uint64_t selected = handle;
+    if (binding.sampler_slot != UINT32_MAX) {
+        need(binding.sampler_slot < 128, "Sampler slot out of range");
+        selected = state.samp[ns][binding.sampler_slot];
+    }
+    const int id = int(selected >> 20);
+    if (sampler_id) *sampler_id = id;
+    samp_par parameters{};
+    if (!id) {
+        parameters.ws = parameters.wt = parameters.wr = 7;
+        parameters.aniso = 1;
+        parameters.cmp_func = 1;
+        return parameters;
+    }
+    auto pool = samplers.find(pool_key(&state.sampler_pool));
+    const auto &table = pool == samplers.end() ? legacy_samplers : pool->second;
+    auto found = table.find(id);
+    if (found == table.end()) xbg_fatalf("Unregistered sampler id=%d", id);
+    return found->second;
+}
+Shader *linear_sample_variant(Shader &base) {
+    if (base.linear_sample_candidates.empty() || !state.texture_pool.pool) return &base;
+    TypedStorageFormats formats;
+    const unsigned ns = nvn_stage[base.stage];
+    auto pool = textures.find(pool_key(&state.texture_pool));
+    const auto &table = pool == textures.end() ? legacy_textures : pool->second;
+    for (const auto &binding : base.bindings) {
+        if (binding.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+            binding.source != XBG_SOURCE_TEXTURE || binding.count != 1 || binding.slot >= 256 ||
+            std::find(base.linear_sample_candidates.begin(), base.linear_sample_candidates.end(), binding.binding) == base.linear_sample_candidates.end())
+            continue;
+        const uint64_t handle = state.tex[ns][binding.slot];
+        const int id = int(handle & 0xfffff);
+        auto record = table.find(id);
+        if (!id || record == table.end()) continue;
+        Image &image = get_image(&record->second.texture, false);
+        const view_t *view = record->second.has_view ? &record->second.view : nullptr;
+        if (image.samples != VK_SAMPLE_COUNT_1_BIT ||
+            image.view_format(view, true) != VK_FORMAT_R32_SFLOAT ||
+            (format_properties(VK_FORMAT_R32_SFLOAT).optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+            continue;
+        const samp_par parameters = sampler_parameters(binding, ns, handle);
+        if (parameters.minf > 5 || !(parameters.minf & 1) || parameters.magf != 1 ||
+            parameters.cmp_mode || parameters.aniso != 1 || !(parameters.lod_min <= 0) || !(parameters.lod_max >= 0))
+            continue;
+        formats.push_back({binding.binding, VK_FORMAT_R32_SFLOAT});
+    }
+    if (formats.empty()) return &base;
+    std::sort(formats.begin(), formats.end());
+    auto cached = base.linear_sample_variants.find(formats);
+    if (cached != base.linear_sample_variants.end()) return cached->second.get();
+    std::string identity = base.identity + ":lf1:";
+    std::vector<uint32_t> bindings;
+    for (const auto &entry : formats) {
+        if (identity.back() != ':') identity += ',';
+        identity += std::to_string(entry.first) + "_100";
+        bindings.push_back(entry.first);
+    }
+    need(identity.size() <= 256, "Float32 linear sampling identity exceeds recipe limit");
+    std::vector<uint32_t> words = base.module_words;
+    if (words.empty()) need(base.linear_sample_source.unpack(words), "Cannot restore float32 sampling source");
+    need(xbg_spirv_linear_sample(words, bindings), "Float32 linear sampling source changed shape");
+    auto variant = std::make_unique<Shader>();
+    variant->key = base.key; variant->identity = identity; variant->stage = base.stage;
+    variant->bindings = base.bindings; variant->inputs = base.inputs; variant->input_classes = base.input_classes;
+    variant->c1 = base.c1; variant->storage_writes = base.storage_writes;
+    variant->storage_writes_mask = base.storage_writes_mask; variant->has_storage_bindings = base.has_storage_bindings;
+    variant->count_uniform_bindings();
+    variant->discards = base.discards; variant->raster = base.raster;
+    variant->storage_image_formats = base.storage_image_formats;
+    variant->storage_binding_info = base.storage_binding_info;
+    variant->typed_storage_rewritten = base.typed_storage_rewritten;
+    variant->filter_independent_bindings = xbg_spirv_filter_independent(words);
+    variant->spv = base.spv;
+    validate_capabilities(words, base.stage);
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = words.size() * 4; info.pCode = words.data();
+    VK(vkCreateShaderModule(cfg.device, &info, nullptr, &variant->module));
+    warm::register_module(variant->module, identity);
+    prepare_shader_dispatch_flags(*variant);
+    Shader *result = variant.get();
+    base.linear_sample_variants.emplace(formats, std::move(variant));
+    xbg_logf("NVN float32 bilinear sample variant identity=%s", identity.c_str());
+    return result;
+}
+struct LinearSampleSelection {
+    std::array<Shader *, 6> original{};
+    bool active = false;
+    explicit LinearSampleSelection(bool compute, bool enabled = true) : active(enabled) {
+        if (!active) return;
+        for (unsigned stage = 0; stage < 6; ++stage) original[stage] = state.shader[stage];
+        for (unsigned stage = compute ? 5u : 0u; stage < (compute ? 6u : 5u); ++stage)
+            if (original[stage]) state.shader[stage] = linear_sample_variant(*original[stage]);
+    }
+    ~LinearSampleSelection() {
+        if (!active) return;
+        for (unsigned stage = 0; stage < 6; ++stage) state.shader[stage] = original[stage];
+    }
+};
+inline void prepare_shader_dispatch_flags(Shader &sh){
+    sh.float_buffer_targets.clear();
+    for(uint32_t fb:sh.float_buffer_bindings){
+        for(size_t bi=0;bi<sh.bindings.size();++bi){
+            if(sh.bindings[bi].binding==fb){
+                bool cand=std::find(sh.integer_buffer_bindings.begin(),sh.integer_buffer_bindings.end(),fb)!=sh.integer_buffer_bindings.end();
+                sh.float_buffer_targets.push_back({uint16_t(bi),cand});
+                break;
+            }
+        }
+    }
+    sh.has_storage_texel_binding=false;
+    for(const auto &b:sh.bindings)if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER){sh.has_storage_texel_binding=true;break;}
+    sh.filter_independent_mask=0;
+    for(uint32_t fb:sh.filter_independent_bindings)if(fb<64)sh.filter_independent_mask|=1ull<<fb;
+    uint8_t mask=0;
+    if(!sh.float_buffer_bindings.empty())mask|=1u;
+    if(!typed_storage_static_skip(sh))mask|=2u;
+    if(sh.stage==0 && !sh.inputs.empty())mask|=4u;
+    if(!sh.linear_sample_candidates.empty())mask|=8u;
+    sh.variant_mask=mask;
 }
 // nvnProgramSetShaders assigns a new serial, and NVN shader control/code memory
 // must stay unchanged while a program uses it: cache resolved shaders by serial
@@ -3252,28 +4080,109 @@ uint64_t module_id(VkShaderModule m){std::lock_guard<std::mutex> l(mu);auto it=i
 std::unordered_map<uint64_t,std::string> id_keys;
 void register_module(VkShaderModule m,const std::string &key){std::lock_guard<std::mutex> l(mu);uint64_t id=fnv(key);ids[m]=id;id_keys[id]=key;}
 struct Rec{std::vector<std::string> keys;std::vector<uint32_t> words;};
-std::vector<Rec> recs;std::unordered_set<std::string> known;std::vector<uint8_t> pending;
+std::vector<Rec> recs;std::unordered_set<std::string> known;xbg_warm_flush::Pending pending;
 // Explicitly enabled Honor experiment: precompute the LIMIT shaders seen in the device trace.
 std::vector<std::string> compute_prewarm_keys;
 std::unordered_map<std::string,VkPipeline> ready;std::vector<std::thread> threads;std::atomic<bool> stop{false};std::atomic<size_t> next{0};
-std::atomic<uint64_t> built{0},failed{0},build_ns{0},compiled{0};uint64_t hits=0,creates=0,create_ns=0,create_max_ns=0;bool enabled=true;
+std::atomic<bool> memory_constrained{false};
+std::atomic<unsigned> active_workers{0};
+struct WorkerLifetime {
+    WorkerLifetime() { ++active_workers; }
+    ~WorkerLifetime() { --active_workers; }
+};
+std::atomic<uint64_t> built{0},failed{0},build_ns{0},compiled{0};uint64_t hits=0,creates=0,create_ns=0,create_max_ns=0,compute_hits=0,compute_creates=0,compute_create_ns=0,compute_create_max_ns=0;bool enabled=true;
 std::unordered_map<std::string,VkShaderModule> modules;std::unordered_map<std::string,VkPipelineLayout> layouts;std::unordered_map<std::string,VkRenderPass> passes;
 std::vector<VkDescriptorSetLayout> set_layouts;
 std::string list_path(){std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');return (cut==std::string::npos?dir:dir.substr(0,cut))+"/vk-pipeline-list.bin";}
-void record(const VkGraphicsPipelineCreateInfo &ci,const XbgPipelineKey &key){
+void record(const VkPipelineShaderStageCreateInfo *stages,uint32_t count,const XbgPipelineKey &key){
+    if(!key.valid || !key.count || !count || count>5)return;
     std::string bytes(reinterpret_cast<const char*>(key.words),size_t(key.count)*4);
-    std::vector<std::string> keys;{std::lock_guard<std::mutex> l(mu);if(!known.insert(bytes).second)return;
-        for(uint32_t i=0;i<ci.stageCount;i++){auto it=ids.find(ci.pStages[i].module);if(it==ids.end())return;keys.push_back(id_keys[it->second]);}}
-    auto put=[](uint32_t v){for(int i=0;i<4;i++)pending.push_back(uint8_t(v>>(8*i)));};
-    put(0x57504c58);put(uint32_t(keys.size()));for(auto &k:keys){put(uint32_t(k.size()));pending.insert(pending.end(),k.begin(),k.end());}
-    put(key.count);pending.insert(pending.end(),bytes.begin(),bytes.end());
+    std::lock_guard<std::mutex> lock(mu);
+    std::vector<std::string> keys;
+    for(uint32_t i=0;i<count;++i){
+        auto found=ids.find(stages[i].module);
+        if(found==ids.end())return;
+        keys.push_back(id_keys.at(found->second));
+    }
+    if(!known.insert(bytes).second)return;
+    std::vector<uint8_t> out;
+    auto put=[&](uint32_t value){for(unsigned i=0;i<4;++i)out.push_back(uint8_t(value>>(8*i)));};
+    put(0x57504c58);put(uint32_t(keys.size()));
+    for(const auto &shader_key:keys){put(uint32_t(shader_key.size()));out.insert(out.end(),shader_key.begin(),shader_key.end());}
+    put(key.count);out.insert(out.end(),bytes.begin(),bytes.end());
+    pending.append(out.data(),out.size());
 }
-void flush(){if(pending.empty())return;FILE *f=fopen(list_path().c_str(),"ab");if(!f)return;bool ok=fwrite(pending.data(),1,pending.size(),f)==pending.size();ok=fclose(f)==0&&ok;if(ok)pending.clear();}
+void record_failure(const VkPipelineShaderStageCreateInfo *stages,uint32_t count,const XbgPipelineKey &key,VkResult result,uint64_t elapsed_ns){
+    static std::unordered_set<std::string> seen;
+    if(!key.valid || !key.count || key.count>4096 || !count || count>5 || seen.size()>=8)return;
+    const std::string bytes(reinterpret_cast<const char*>(key.words),size_t(key.count)*4);
+    if(!seen.insert(bytes).second)return;
+    std::vector<std::string> keys;
+    {std::lock_guard<std::mutex> lock(mu);
+        for(uint32_t i=0;i<count;++i){auto found=ids.find(stages[i].module);if(found==ids.end())return;
+            auto named=id_keys.find(found->second);if(named==id_keys.end() || named->second.size()>256)return;keys.push_back(named->second);}}
+    std::vector<uint8_t> recipe;
+    auto put=[&](uint32_t value){for(unsigned i=0;i<4;++i)recipe.push_back(uint8_t(value>>(8*i)));};
+    put(0x57504c58);put(uint32_t(keys.size()));
+    for(const auto &name:keys){put(uint32_t(name.size()));recipe.insert(recipe.end(),name.begin(),name.end());}
+    put(key.count);recipe.insert(recipe.end(),bytes.begin(),bytes.end());
+    static const char hex[]="0123456789abcdef";
+    std::string line="pipeline_failure v=1 pid="+std::to_string(getpid())+" frame="+std::to_string(stats.presents.load())+
+        " result="+std::to_string(int(result))+" elapsed_ns="+std::to_string(elapsed_ns)+" recipe_hex=";
+    for(uint8_t b:recipe){line.push_back(hex[b>>4]);line.push_back(hex[b&15]);}line.push_back('\n');
+    std::string path=list_path();path.resize(path.find_last_of('/')+1);path+="pipeline-failures.log";
+    int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC|O_NOFOLLOW,0600);if(fd<0)return;
+    struct stat st{};constexpr size_t limit=512u*1024u;
+    if(fstat(fd,&st)!=0 || !S_ISREG(st.st_mode) || st.st_size<0 || uint64_t(st.st_size)>limit || line.size()>limit-size_t(st.st_size)){close(fd);return;}
+    const char *at=line.data();size_t left=line.size();while(left){ssize_t n=write(fd,at,left);if(n<=0)break;at+=n;left-=size_t(n);}close(fd);
+    xbg_logf("NVN failed pipeline recipe diagnostic %s bytes=%zu complete=%d",path.c_str(),line.size(),int(left==0));
+}
+void record(const VkGraphicsPipelineCreateInfo &ci,const XbgPipelineKey &key){record(ci.pStages,ci.stageCount,key);}
+void record(const VkComputePipelineCreateInfo &ci,const XbgPipelineKey &key){record(&ci.stage,1,key);}
+void flush(){
+    std::vector<uint8_t> out;
+    if(!pending.take(out))return;
+    if(!xbg_warm_flush::append_file(list_path(),out)){pending.restore(out);return;}
+}
 // gfx-shader-reuse：预热改写好的 SPIR-V，按着色器键留到 load_shader 取走（取走即删）；没用到的随 shutdown 释放。
 // gfx-shader-reuse: SPIR-V the warm-up rewrote, kept by shader key until load_shader takes it (taking removes it); unused entries
 // are freed at shutdown.
-bool keep_rewritten=false;std::unordered_map<std::string,std::vector<uint32_t>> rewritten;
-bool take_rewritten(const std::string &key,std::vector<uint32_t> &out){std::lock_guard<std::mutex> l(mu);if(!compute_prewarm_keys.empty() && std::find(compute_prewarm_keys.begin(),compute_prewarm_keys.end(),key)==compute_prewarm_keys.end())return false;auto it=rewritten.find(key);if(it==rewritten.end())return false;out.swap(it->second);rewritten.erase(it);return true;}
+bool keep_rewritten=false,reuse_rejected=false;
+struct RewrittenShader {XbgPackedShaderWords input,output;};
+std::unordered_map<std::string,RewrittenShader> rewritten;
+constexpr size_t rewritten_limit=64u*1024u*1024u;
+size_t rewritten_bytes=0;
+std::atomic<uint64_t> rewritten_retained{0},rewritten_denied_budget{0},rewritten_peak_bytes{0};
+void reject_reuse(){std::lock_guard<std::mutex> lock(mu);reuse_rejected=true;}
+void retain_rewritten(const std::string &key,std::vector<uint32_t> input,const std::vector<uint32_t> &output){
+    if(memory_constrained.load())return;
+    RewrittenShader packed;
+    if(!packed.input.assign(input) || !packed.output.assign(output))return;
+    const size_t bytes=packed.input.data.size()+packed.output.data.size();
+    std::lock_guard<std::mutex> lock(mu);
+    if(reuse_rejected || memory_constrained.load() || rewritten.count(key))return;
+    if(bytes>rewritten_limit-rewritten_bytes){++rewritten_denied_budget;return;}
+    rewritten.emplace(key,std::move(packed));
+    rewritten_bytes+=bytes;++rewritten_retained;
+    rewritten_peak_bytes.store(std::max(rewritten_peak_bytes.load(),uint64_t(rewritten_bytes)));
+}
+bool take_rewritten(const std::string &key,const std::vector<uint32_t> &input,std::vector<uint32_t> &out){
+    std::lock_guard<std::mutex> lock(mu);
+    if(reuse_rejected)return false;
+    if(!compute_prewarm_keys.empty() && std::find(compute_prewarm_keys.begin(),compute_prewarm_keys.end(),key)==compute_prewarm_keys.end())return false;
+    auto found=rewritten.find(key);
+    if(found==rewritten.end())return false;
+    std::vector<uint32_t> restored_input,restored_output;
+    const bool same=found->second.input.unpack(restored_input) && restored_input==input && found->second.output.unpack(restored_output);
+    rewritten_bytes-=found->second.input.data.size()+found->second.output.data.size();
+    if(same)out.swap(restored_output);
+    else{
+        reuse_rejected=true;
+        xbg_logf("NVN shader reuse INPUT MISMATCH identity=%s warm pipeline reuse disabled",key.c_str());
+    }
+    rewritten.erase(found);
+    return same;
+}
 bool output_module_key(const std::string &key,std::string &base,uint32_t &kinds){
     base=key;kinds=0;
     if(key.find('/')==std::string::npos)return true;
@@ -3288,23 +4197,42 @@ bool output_module_key(const std::string &key,std::string &base,uint32_t &kinds)
     base=key.substr(0,16);return true;
 }
 VkShaderModule load_module(const std::string &key,uint32_t vertex_kinds=0){
-    std::string base_key;uint32_t output_kinds;
-    if(!output_module_key(key,base_key,output_kinds) || (output_kinds && vertex_kinds))return VK_NULL_HANDLE;
-    const std::string cache_key=vertex_kinds?key+"/vertex/"+std::to_string(vertex_kinds):key;
+    const bool has_output_slash=(key.find("/output/")!=std::string::npos);
+    std::string cache_key=vertex_kinds?key+"/vertex/"+std::to_string(vertex_kinds):key;
     {std::lock_guard<std::mutex> l(mu);auto it=modules.find(cache_key);if(it!=modules.end())return it->second;}
+    std::string base_key;uint32_t output_kinds=0;
+    IntegerBufferFormats ib_formats;TypedStorageFormats typed,linear;VertexInputFormats vertex;
+    if(has_output_slash){
+        if(!output_module_key(key,base_key,output_kinds) || (output_kinds && vertex_kinds))return VK_NULL_HANDLE;
+    }else{
+        if(!xbg_shader_identity(key,base_key,ib_formats,&typed,&vertex,&linear))return VK_NULL_HANDLE;
+        if(!vertex.empty() && vertex_kinds)return VK_NULL_HANDLE;
+    }
     std::vector<uint8_t> b;if(!read_shader_bundle(base_key,b,nullptr))return VK_NULL_HANDLE;
-    xbg_shader_header h;memcpy(&h,b.data(),sizeof(h));if(h.magic!=0x31534758 || h.version!=1 || h.spirv_bytes%4)return VK_NULL_HANDLE;
+    xbg_shader_header h;memcpy(&h,b.data(),sizeof(h));if(h.magic!=0x31534758 || h.version!=1 || h.stage>=6 || h.binding_count>256 || h.input_count>16 || h.c1_bytes>65536 || h.spirv_bytes%4)return VK_NULL_HANDLE;
     size_t off=sizeof(h)+size_t(h.binding_count)*sizeof(xbg_shader_binding)+size_t(h.input_count)*4+h.c1_bytes;if(off+h.spirv_bytes!=b.size())return VK_NULL_HANDLE;
     if(output_kinds && h.stage!=4)return VK_NULL_HANDLE;
     std::vector<uint32_t> w(h.spirv_bytes/4);memcpy(w.data(),b.data()+off,h.spirv_bytes);spv_override(base_key,w);
-    snk_sort_rewrite(w,h.stage,base_key.c_str(),"warm");snk_exposure_rewrite(w,h.stage,base_key.c_str(),"warm");boss_interface_rewrite(w,h.stage,base_key.c_str(),"warm");snk_counter_rewrite(w,h.stage,base_key.c_str(),"warm");histogram_sync_rewrite(w,h.stage,base_key.c_str(),"warm");stencil_rewrite(w,h.stage,base_key.c_str(),"warm");
-#ifdef XBG_HAVE_SPIRV_OPT
-    honor_inline_rewrite(w,h.stage,base_key,"warm");
-#endif
-    quad_rewrite(w,h.stage,base_key.c_str(),"warm");warp_rewrite(w,h.stage,base_key.c_str(),"warm");tidy_rewrite(w);
-    if(keep_rewritten && !vertex_kinds && !output_kinds){std::lock_guard<std::mutex> l(mu);rewritten.emplace(base_key,w);}
+    snk_sort_rewrite(w,h.stage,base_key.c_str(),"warm");snk_exposure_rewrite(w,h.stage,base_key.c_str(),"warm");boss_interface_rewrite(w,h.stage,base_key.c_str(),"warm");snk_counter_rewrite(w,h.stage,base_key.c_str(),"warm");histogram_sync_rewrite(w,h.stage,base_key.c_str(),"warm");stencil_rewrite(w,h.stage,base_key.c_str(),"warm");validate_capabilities(w,h.stage);
+    if(!specialize_integer_buffers(w,ib_formats))return VK_NULL_HANDLE;
+    std::vector<uint32_t> rewrite_input;
+    if(keep_rewritten && !vertex_kinds && !output_kinds && vertex.empty() && linear.empty())rewrite_input=w;
+    optimize_shader_words(w,h.stage,base_key,"warm");
+    if(!typed.empty()){
+        std::vector<XbgTypedStorageRequest> typed_requests;
+        for(const auto &entry:typed)typed_requests.push_back({entry.first,xbg_spirv_image_format(entry.second)});
+        size_t typed_failed=0;int typed_shared=1;std::vector<uint32_t> typed_split;
+        if(xbg_typed_storage_declare(w,typed_requests,typed_failed,typed_shared,typed_split,cfg.enabled_core.shaderStorageImageExtendedFormats!=0)!=1)return VK_NULL_HANDLE;
+    }
+    if(!vertex.empty() && (h.stage!=0 || xbg_spirv_vertex_input(w,vertex)!=1))return VK_NULL_HANDLE;
+    if(!linear.empty()){
+        std::vector<uint32_t> linear_bindings;for(const auto &entry:linear)linear_bindings.push_back(entry.first);
+        if(!xbg_spirv_linear_sample(w,linear_bindings))return VK_NULL_HANDLE;
+    }
     if(output_kinds && !spv_integer_outputs(w,output_kinds))return VK_NULL_HANDLE;
     if(vertex_kinds && h.stage==0 && xbg_spirv_integer_vertex_inputs(w,vertex_kinds)<0)return VK_NULL_HANDLE;
+    validate_capabilities(w,h.stage);
+    if(keep_rewritten && !vertex_kinds && !output_kinds && vertex.empty() && linear.empty())retain_rewritten(key,std::move(rewrite_input),w);
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};ci.codeSize=w.size()*4;ci.pCode=w.data();VkShaderModule m;if(vkCreateShaderModule(cfg.device,&ci,nullptr,&m)!=VK_SUCCESS)return VK_NULL_HANDLE;
     std::lock_guard<std::mutex> l(mu);auto ins=modules.emplace(cache_key,m);if(!ins.second){vkDestroyShaderModule(cfg.device,m,nullptr);return ins.first->second;}return m;
 }
@@ -3339,7 +4267,8 @@ bool build(const Rec &rec){
     VkPipelineVertexInputStateCreateInfo v{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};v.flags=r.u();uint32_t nvb=r.u();if(nvb>32)return false;std::vector<VkVertexInputBindingDescription> vb(nvb);for(auto &x:vb){x.binding=r.u();x.stride=r.u();x.inputRate=VkVertexInputRate(r.u());}
     uint32_t nva=r.u();if(nva>32)return false;std::vector<VkVertexInputAttributeDescription> va(nva);for(auto &x:va){x.location=r.u();x.binding=r.u();x.format=VkFormat(r.u());x.offset=r.u();}
     v.vertexBindingDescriptionCount=nvb;v.pVertexBindingDescriptions=vb.data();v.vertexAttributeDescriptionCount=nva;v.pVertexAttributeDescriptions=va.data();
-    if(properties.vendorID==0x13b5 || properties.vendorID==0x5143){
+    if((properties.vendorID==0x13b5 || properties.vendorID==0x5143) &&
+       rec.keys.end()==std::find_if(rec.keys.begin(),rec.keys.end(),[](const std::string &k){return k.find(":vin1:")!=std::string::npos;})){
         uint32_t kinds=0;for(const auto &attribute:va)if(attribute.location<16)kinds|=integer_vertex_format_kind(attribute.format)<<(2*attribute.location);
         if(kinds)for(uint32_t index=0;index<ns;index++)if(st[index].stage==VK_SHADER_STAGE_VERTEX_BIT){
             st[index].module=load_module(rec.keys[index],kinds);if(!st[index].module)return false;
@@ -3362,7 +4291,7 @@ bool build(const Rec &rec){
     VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};dy.flags=r.u();uint32_t nd=r.u();if(nd>64)return false;std::vector<VkDynamicState> ds(nd);for(auto &x:ds)x=VkDynamicState(r.u());dy.dynamicStateCount=nd;dy.pDynamicStates=ds.data();
     if(r.bad || r.i!=r.n)return false;
     ci.stageCount=ns;ci.pStages=st;ci.pVertexInputState=&v;ci.pInputAssemblyState=&a;ci.pTessellationState=ht?&t:nullptr;ci.pViewportState=&vp;ci.pRasterizationState=&rs;ci.pMultisampleState=&m;ci.pDepthStencilState=&d;ci.pColorBlendState=&b;ci.pDynamicState=&dy;ci.layout=layout;ci.renderPass=pass;
-    uint64_t c0=timing_clock();VkPipeline pl=VK_NULL_HANDLE;VkResult result=vkCreateGraphicsPipelines(cfg.device,pipeline_cache,1,&ci,nullptr,&pl);
+    uint64_t c0=timing_clock();VkPipeline pl=VK_NULL_HANDLE;VkResult result=create_graphics_pipeline_resilient(cfg.device,pipeline_cache,1,&ci,nullptr,&pl);
     if(std::find(rec.keys.begin(),rec.keys.end(),"fe033d948255d9ff")!=rec.keys.end() &&
        std::find(rec.keys.begin(),rec.keys.end(),"5ad1d8181af9fe61")!=rec.keys.end())
         xbg_logf("NVN boss pipeline warm replay result=%d",int(result));
@@ -3372,8 +4301,9 @@ bool build(const Rec &rec){
     std::lock_guard<std::mutex> l(mu);if(!ready.emplace(bytes,pl).second)vkDestroyPipeline(cfg.device,pl,nullptr);return true;
 }
 void worker(){
+    WorkerLifetime life;
     setpriority(PRIO_PROCESS,0,5); // below the game and graphics threads
-    for(;;){if(stop.load())return;size_t i=next.fetch_add(1);
+    for(;;){if(stop.load() || memory_constrained.load())return;size_t i=next.fetch_add(1);
         if(i<compute_prewarm_keys.size()){const auto &key=compute_prewarm_keys[i];uint64_t t0=timing_clock();VkShaderModule m=load_module(key);xbg_logf("NVN Honor compute prewarm shader=%s ok=%d ms=%.2f",key.c_str(),int(m!=VK_NULL_HANDLE),(timing_clock()-t0)/1e6);continue;}
         i-=compute_prewarm_keys.size();if(i>=recs.size())return;uint64_t t0=timing_clock();if(build(recs[i]))++built;else ++failed;build_ns+=timing_clock()-t0;}
 }
@@ -3385,19 +4315,48 @@ void worker(){
 bool async_on=false;std::deque<Rec> async_q;std::unordered_set<std::string> async_pending,async_failed;std::condition_variable async_cv;std::thread async_thread;
 std::atomic<uint64_t> async_built{0},async_skips{0};
 void async_worker(){
+    WorkerLifetime life;
     setpriority(PRIO_PROCESS,0,5);
-    for(;;){Rec r;{std::unique_lock<std::mutex> l(mu);async_cv.wait(l,[]{return stop.load() || !async_q.empty();});if(stop.load())return;r=std::move(async_q.front());async_q.pop_front();}
+    for(;;){Rec r;{std::unique_lock<std::mutex> l(mu);async_cv.wait(l,[]{return stop.load() || memory_constrained.load() || !async_q.empty();});if(stop.load() || memory_constrained.load())return;r=std::move(async_q.front());async_q.pop_front();}
         bool ok=build(r);if(ok)++async_built;else ++failed;
         std::string bytes(reinterpret_cast<const char*>(r.words.data()),r.words.size()*4);std::lock_guard<std::mutex> l(mu);async_pending.erase(bytes);if(!ok)async_failed.insert(bytes);}
 }
-// Queue the build of this draw's pipeline (once); false when the caller should build it now: a module without a bundle key,
-// a record that failed to build in the background before, or the warm-up threads stopped.
 bool async_request(const VkGraphicsPipelineCreateInfo &ci,const XbgPipelineKey &key,const std::string &bytes){
-    {std::lock_guard<std::mutex> l(mu);if(async_pending.count(bytes))return true;if(stop.load() || async_failed.count(bytes))return false;Rec r;
+    if(memory_constrained.load())return false;
+    {std::lock_guard<std::mutex> l(mu);if(async_pending.count(bytes))return true;if(stop.load() || memory_constrained.load() || async_failed.count(bytes))return false;Rec r;
         for(uint32_t i=0;i<ci.stageCount;i++){auto it=ids.find(ci.pStages[i].module);if(it==ids.end())return false;r.keys.push_back(id_keys[it->second]);}
         r.words.assign(key.words,key.words+key.count);async_pending.insert(bytes);async_q.push_back(std::move(r));}
     if(!async_thread.joinable())async_thread=std::thread(async_worker);
     async_cv.notify_one();record(ci,key);return true;
+}
+size_t trim_for_memory_pressure(bool gpu_idle) {
+    memory_constrained.store(true);
+    async_cv.notify_all();
+    std::lock_guard<std::mutex> lock(mu);
+    const size_t count = ready.size();
+    for (auto &entry : ready)
+        vkDestroyPipeline(cfg.device, entry.second, nullptr);
+    ready.clear();
+    rewritten.clear();
+    rewritten_bytes = 0;
+    async_q.clear();
+    async_pending.clear();
+    if (gpu_idle && active_workers.load() == 0) {
+        for (auto &entry : modules)
+            vkDestroyShaderModule(cfg.device, entry.second, nullptr);
+        modules.clear();
+        for (auto &entry : layouts)
+            vkDestroyPipelineLayout(cfg.device, entry.second, nullptr);
+        layouts.clear();
+        for (auto layout : set_layouts)
+            vkDestroyDescriptorSetLayout(cfg.device, layout, nullptr);
+        set_layouts.clear();
+        for (auto &entry : passes)
+            vkDestroyRenderPass(cfg.device, entry.second, nullptr);
+        passes.clear();
+        std::vector<Rec>().swap(recs);
+    }
+    return count;
 }
 // 首次启动还没有列表。这时随着色器发的种子（shaders/vk-pipeline-list.seed，用 dm/android/tools/merge_warm_lists.py 合并各设备的
 // 列表而成）就成为列表，预热便在第一场战斗之前、而不是在战斗中建好那些设备见过的管线；设备建不了的记录在预热时失败（warm_failed）。
@@ -3413,6 +4372,12 @@ void seed(){
     xbg_logf("NVN warm list seeded from %s bytes=%zu ok=%d",from.c_str(),total,int(ok));
 }
 void start(){
+    memory_constrained.store(false);
+    if (thor_compact_memory || low_ram_compact) {
+        enabled = false;
+        xbg_logf("NVN speculative pipeline prewarm disabled (compact memory: thor=%d low_ram=%d)", int(thor_compact_memory), int(low_ram_compact));
+        return;
+    }
     seed();
     compute_prewarm_keys.clear();
 #ifdef XBG_HAVE_SPIRV_OPT
@@ -3431,7 +4396,7 @@ void start(){
 }
 void shutdown(){{std::lock_guard<std::mutex> l(mu);stop=true;}async_cv.notify_all();for(auto &t:threads)if(t.joinable())t.join();threads.clear();if(async_thread.joinable())async_thread.join();std::lock_guard<std::mutex> l(mu);async_q.clear();async_pending.clear();async_failed.clear();
     for(auto &p:ready)vkDestroyPipeline(cfg.device,p.second,nullptr);ready.clear();for(auto &p:layouts)vkDestroyPipelineLayout(cfg.device,p.second,nullptr);layouts.clear();for(auto s:set_layouts)vkDestroyDescriptorSetLayout(cfg.device,s,nullptr);set_layouts.clear();
-    for(auto &p:passes)vkDestroyRenderPass(cfg.device,p.second,nullptr);passes.clear();for(auto &m:modules)vkDestroyShaderModule(cfg.device,m.second,nullptr);modules.clear();ids.clear();id_keys.clear();recs.clear();known.clear();rewritten.clear();}
+    for(auto &p:passes)vkDestroyRenderPass(cfg.device,p.second,nullptr);passes.clear();for(auto &m:modules)vkDestroyShaderModule(cfg.device,m.second,nullptr);modules.clear();ids.clear();id_keys.clear();recs.clear();known.clear();rewritten.clear();rewritten_bytes=0;reuse_rejected=false;}
 bool take(const std::string &bytes,VkPipeline &out){std::lock_guard<std::mutex> l(mu);auto it=ready.find(bytes);if(it==ready.end())return false;out=it->second;ready.erase(it);return true;}
 }
 // Diagnostic (marker gfx-pipe-stats, with the warm-up off): the driver's statistics of each pipeline as it is created, and
@@ -3455,10 +4420,13 @@ void pipeline_lookup(PipelineLease &out,const XbgPipelineKey &key,bool cacheable
     if(cacheable){
         bytes.assign(reinterpret_cast<const char*>(key.words),size_t(key.count)*4);
         auto found=pipeline_objects.find(bytes);
-        if(found!=pipeline_objects.end()){++pipeline_counts.hits;found->second.last_used=++pipeline_tick;out.pipeline=found->second.pipeline;return;}
+        if(found!=pipeline_objects.end()){
+            ++pipeline_counts.hits;
+            if(found->second.pipeline!=VK_NULL_HANDLE)found->second.last_used=++pipeline_tick;
+            out.pipeline=found->second.pipeline;return;}
         ++pipeline_counts.misses;
     }else ++pipeline_counts.bypass;
-    if(graphics && cacheable && warm::take(bytes,out.pipeline)){++warm::hits;}
+    if(cacheable && warm::take(bytes,out.pipeline)){if(graphics)++warm::hits;else ++warm::compute_hits;}
     // A draw that may be skipped gets no pipeline while its build is queued (warm::async_request); it is not cached.
     else if(graphics && cacheable && may_skip && warm::async_request(*graphics,key,bytes)){out.pipeline=VK_NULL_HANDLE;out.transient=true;++warm::async_skips;return;}
     else if(graphics){if(honor_pipeline_diagnostics)xbg_logf("DIAG pipeline begin graphics shaders=%s",pstat_what().c_str());uint64_t t0=timing_clock();VkGraphicsPipelineCreateInfo g=*graphics;if(pipe_stats)g.flags|=VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
@@ -3470,18 +4438,50 @@ void pipeline_lookup(PipelineLease &out,const XbgPipelineKey &key,bool cacheable
             const bool requested=f && fgetc(f)=='1';if(f)fclose(f);
             if(requested){warm::record(g,key);warm::flush();xbg_logf("NVN boss pipeline diagnostic recipe recorded before creation");}
         }
-        VK(vkCreateGraphicsPipelines(cfg.device,pipeline_cache,1,&g,nullptr,&out.pipeline));if(pipe_stats)pstat_log(out.pipeline);uint64_t dt=timing_clock()-t0;if(dt>=compile_ns)++pipelines_unsaved;++warm::creates;warm::create_ns+=dt;++hud::pipelines;hud::pipeline_ns+=dt;warm::create_max_ns=std::max(warm::create_max_ns,dt);if(cacheable)warm::record(*graphics,key);}
-    else{if(honor_pipeline_diagnostics)xbg_logf("DIAG pipeline begin compute shaders=%s",pstat_what().c_str());uint64_t t0=timing_clock();VkComputePipelineCreateInfo cc=*compute;if(pipe_stats)cc.flags|=VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;VK(vkCreateComputePipelines(cfg.device,pipeline_cache,1,&cc,nullptr,&out.pipeline));++pipelines_unsaved;++hud::pipelines;hud::pipeline_ns+=timing_clock()-t0;if(pipe_stats)pstat_log(out.pipeline);}
+        VkResult pr=create_graphics_pipeline_resilient(cfg.device,pipeline_cache,1,&g,nullptr,&out.pipeline);
+        if(pr!=VK_SUCCESS){
+            const uint64_t failed_ns=timing_clock()-t0;
+            if(cacheable)warm::record_failure(g.pStages,g.stageCount,key,pr,failed_ns);
+            xbg_logf("NVN pipeline_lookup: graphics pipeline creation failed (%d) for shaders=%s failed_ms=%.2f skipping draw safely",int(pr),pstat_what().c_str(),double(failed_ns)/1e6);
+            out.pipeline=VK_NULL_HANDLE;
+            if(!cacheable || pr!=VK_ERROR_UNKNOWN){out.transient=true;return;}
+        }else{
+            if(pipe_stats)pstat_log(out.pipeline);uint64_t dt=timing_clock()-t0;if(dt>=compile_ns)++pipelines_unsaved;++warm::creates;warm::create_ns+=dt;++hud::pipelines;hud::pipeline_ns+=dt;warm::create_max_ns=std::max(warm::create_max_ns,dt);if(cacheable)warm::record(*graphics,key);
+        }}
+    else{if(honor_pipeline_diagnostics)xbg_logf("DIAG pipeline begin compute shaders=%s",pstat_what().c_str());uint64_t t0=timing_clock();VkComputePipelineCreateInfo cc=*compute;if(pipe_stats)cc.flags|=VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+        VkResult pr=create_compute_pipeline_resilient(cfg.device,pipeline_cache,1,&cc,nullptr,&out.pipeline);
+        if(pr!=VK_SUCCESS){
+            const uint64_t failed_ns=timing_clock()-t0;
+            if(cacheable)warm::record_failure(&cc.stage,1,key,pr,failed_ns);
+            xbg_logf("NVN pipeline_lookup: compute pipeline creation failed (%d) for shaders=%s failed_ms=%.2f skipping dispatch safely",int(pr),pstat_what().c_str(),double(failed_ns)/1e6);
+            out.pipeline=VK_NULL_HANDLE;
+            if(!cacheable || pr!=VK_ERROR_UNKNOWN){out.transient=true;return;}
+        }else{
+            const uint64_t elapsed=timing_clock()-t0;
+            ++pipelines_unsaved;++hud::pipelines;hud::pipeline_ns+=elapsed;
+            ++warm::compute_creates;warm::compute_create_ns+=elapsed;
+            warm::compute_create_max_ns=std::max(warm::compute_create_max_ns,elapsed);
+            if(pipe_stats)pstat_log(out.pipeline);if(cacheable)warm::record(*compute,key);
+        }}
     if(!cacheable){out.transient=true;return;}
+    if(out.pipeline==VK_NULL_HANDLE){
+        if(pipeline_objects.size()==pipeline_object_limit){
+            auto oldest=std::min_element(pipeline_objects.begin(),pipeline_objects.end(),[](const auto &a,const auto &b){return a.second.last_used<b.second.last_used;});
+            if(oldest->second.pipeline!=VK_NULL_HANDLE){out.transient=true;return;}
+            pipeline_objects.erase(oldest);++pipeline_counts.evictions;
+        }
+        pipeline_objects.emplace(std::string(bytes),PipelineEntry{VK_NULL_HANDLE,0});
+        return;
+    }
     if(pipeline_objects.size()==pipeline_object_limit){
         // All prior draws/dispatches waited their fence. This lookup occurs
         // before binding the current pipeline; no retained entry is in flight.
         auto oldest=std::min_element(pipeline_objects.begin(),pipeline_objects.end(),[](const auto &a,const auto &b){return a.second.last_used<b.second.last_used;});
-        {VkPipeline old=oldest->second.pipeline;retire_handle([old]{vkDestroyPipeline(cfg.device,old,nullptr);});for(auto f=pipeline_fast.begin();f!=pipeline_fast.end();)if(f->second==old)f=pipeline_fast.erase(f);else ++f;pipe_memo_valid=false;}pipeline_objects.erase(oldest);++pipeline_counts.evictions;
+        {VkPipeline old=oldest->second.pipeline;if(old!=VK_NULL_HANDLE){retire_handle([old]{vkDestroyPipeline(cfg.device,old,nullptr);});for(auto f=pipeline_fast.begin();f!=pipeline_fast.end();)if(f->second==old)f=pipeline_fast.erase(f);else ++f;pipe_memo_valid=false;}}pipeline_objects.erase(oldest);++pipeline_counts.evictions;
     }
     pipeline_objects.emplace(std::string(bytes),PipelineEntry{out.pipeline,++pipeline_tick});
 }
-void clear_pipeline_objects(){for(auto &p:pipeline_objects)vkDestroyPipeline(cfg.device,p.second.pipeline,nullptr);pipeline_objects.clear();pipeline_fast.clear();pipe_memo_valid=false;}
+void clear_pipeline_objects(){for(auto &p:pipeline_objects)if(p.second.pipeline!=VK_NULL_HANDLE)vkDestroyPipeline(cfg.device,p.second.pipeline,nullptr);pipeline_objects.clear();pipeline_fast.clear();pipe_memo_valid=false;}
 struct PipelineDefinition {
     std::vector<uint32_t> words;bool valid=false;
     void assign(const XbgPipelineKey &k,bool ok){valid=ok && k.valid;if(valid)words.assign(k.words,k.words+k.count);}
@@ -3490,12 +4490,14 @@ struct PipelineDefinition {
 // Descriptor set layouts, pipeline layouts and samplers are immutable for a
 // given binding list / sampler state, so they are created once and cached.
 // Descriptor sets come from per-slot pools that are reset after the slot fence.
-struct LayoutEntry {VkDescriptorSetLayout layout{};VkPipelineLayout pipeline_layout{};PipelineDefinition definition;VkDescriptorUpdateTemplate tmpl{};std::vector<uint64_t> tmpl_sig;};
+struct LayoutEntry {VkDescriptorSetLayout layout{};VkPipelineLayout pipeline_layout{};PipelineDefinition definition;VkDescriptorUpdateTemplate tmpl{};VkDescriptorUpdateTemplate push_tmpl{};std::vector<uint64_t> tmpl_sig;};
 // One descriptor payload slot for update templates (image/buffer info or texel view).
 union DescEntry{VkDescriptorImageInfo image;VkDescriptorBufferInfo buffer;VkBufferView view;};
 
 std::map<std::vector<uint32_t>,LayoutEntry> layout_cache;
 std::map<std::array<const void*,7>,LayoutEntry*> shader_layouts; // shader set -> layout (bindings are immutable per shader)
+std::map<std::vector<uint32_t>,LayoutEntry> layout_cache_push;
+std::map<std::array<const void*,7>,LayoutEntry*> shader_layouts_push;
 std::map<std::array<uint32_t,16>,VkSampler> sampler_cache;
 Arena static_arena; // never reset: immutable per-shader c1 constants
 std::map<std::pair<float,float>,Buffer> support_static; // support block per viewport size (contents depend on it only)
@@ -3504,6 +4506,7 @@ struct SamplerFastHash{size_t operator()(const SamplerFastKey &k)const{uint64_t 
 std::unordered_map<SamplerFastKey,VkSampler,SamplerFastHash> sampler_fast;
 void clear_descriptor_caches(){sampler_fast.clear();pipeline_fast.clear();pipe_memo_valid=false;
     for(auto &l:layout_cache){if(l.second.tmpl)vkDestroyDescriptorUpdateTemplate(cfg.device,l.second.tmpl,nullptr);vkDestroyPipelineLayout(cfg.device,l.second.pipeline_layout,nullptr);vkDestroyDescriptorSetLayout(cfg.device,l.second.layout,nullptr);}layout_cache.clear();shader_layouts.clear();
+    for(auto &l:layout_cache_push){if(l.second.push_tmpl)vkDestroyDescriptorUpdateTemplate(cfg.device,l.second.push_tmpl,nullptr);vkDestroyPipelineLayout(cfg.device,l.second.pipeline_layout,nullptr);vkDestroyDescriptorSetLayout(cfg.device,l.second.layout,nullptr);}layout_cache_push.clear();shader_layouts_push.clear();
     for(auto &x:sampler_cache)vkDestroySampler(cfg.device,x.second,nullptr);sampler_cache.clear();
     static_arena.release();support_static.clear();
 }
@@ -3543,7 +4546,7 @@ VkPipeline pipeline(unsigned dim){
     size_t bytes=dim==1?sizeof(xbg_rg16_proxy_1d):dim==2?sizeof(xbg_rg16_proxy_2d):sizeof(xbg_rg16_proxy_3d);
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};mi.codeSize=bytes;mi.pCode=code;VkShaderModule module{};VK(vkCreateShaderModule(cfg.device,&mi,nullptr,&module));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=layout;
-    VkResult result=vkCreateComputePipelines(cfg.device,pipeline_cache,1,&ci,nullptr,&p);vkDestroyShaderModule(cfg.device,module,nullptr);check(result,"RG16 proxy compute pipeline");return p;
+    VkResult result=create_compute_pipeline_resilient(cfg.device,pipeline_cache,1,&ci,nullptr,&p);vkDestroyShaderModule(cfg.device,module,nullptr);check(result,"RG16 proxy compute pipeline");return p;
 }
 }
 void shutdown_rg16_proxy(){rg16_filter_proxy::shutdown();}
@@ -3583,7 +4586,7 @@ void prepare_rg16_proxy(Image &im,VkCommandBuffer cmd){
 struct Descriptors {
     std::shared_ptr<XbgCullMetadataPatch> cull_metadata_patch;
     std::shared_ptr<IndirectTemplateInput> indirect_input;
-    const LayoutEntry *entry=nullptr;VkDescriptorSet set{};VkPipelineLayout pipeline_layout{};std::vector<uint32_t> dynamic_offsets;
+    const LayoutEntry *entry=nullptr;VkDescriptorSet set{};VkPipelineLayout pipeline_layout{};std::vector<uint32_t> dynamic_offsets;bool push_desc=false;std::vector<DescEntry> push_data;
     std::vector<Buffer> buffers;std::vector<VkBufferView> buffer_views; // buffers: reserved up front, pointers stay valid
     std::vector<std::pair<std::pair<uint64_t,uint64_t>,Buffer*>> storage; // alias lookup for storage bindings
     std::vector<std::pair<std::pair<uint64_t,uint64_t>,Buffer*>> written; // ranges the GPU may write
@@ -3826,18 +4829,22 @@ std::shared_ptr<IndirectTemplateBatch> indirect_template_batch(Descriptors &d,co
 }
 Descriptors &acquire_descriptors(){
     Descriptors *d;if(desc_free.empty()){desc_all.push_back(std::make_unique<Descriptors>());d=desc_all.back().get();}else{d=desc_free.back();desc_free.pop_back();}
-    recording_slot().desc_used.push_back(d);return *d;
+    return *d;
 }
 void release_descriptors(Slot &s){
     for(Descriptors *d:s.desc_used){for(auto x:d->buffer_views)vkDestroyBufferView(cfg.device,x,nullptr);
-        d->entry=nullptr;d->set=VK_NULL_HANDLE;d->pipeline_layout=VK_NULL_HANDLE;d->dynamic_offsets.clear();d->buffers.clear();d->buffer_views.clear();d->storage.clear();d->written.clear();d->capture_inputs.clear();d->indirect_input.reset();
+        d->entry=nullptr;d->set=VK_NULL_HANDLE;d->pipeline_layout=VK_NULL_HANDLE;d->push_desc=false;d->push_data.clear();d->dynamic_offsets.clear();d->buffers.clear();d->buffer_views.clear();d->storage.clear();d->written.clear();d->capture_inputs.clear();d->indirect_input.reset();
         desc_free.push_back(d);}
     s.desc_used.clear();
 }
 // Fast path (iOS: samplers fetched directly instead of re-deriving per draw): raw NVN parameters +
 // view format -> VkSampler, before the full conversion/validation below.
 VkSampler sampler_slow(const samp_par &p,Image &im,VkFormat viewed,bool integer_border);
-VkSampler sampler(const samp_par &p,Image &im,VkFormat viewed,bool integer_border){
+VkSampler sampler(const samp_par &requested,Image &im,VkFormat viewed,bool integer_border,bool filter_independent=false){
+    samp_par p=requested;
+    if(filter_independent && p.minf<=5 && p.magf<=1 && !(format_properties(viewed).optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)){
+        p.minf=p.minf<2?0:2;p.magf=0;p.aniso=1;
+    }
     auto bits=[](float f){uint32_t u;memcpy(&u,&f,4);return u;};
     SamplerFastKey k{{uint32_t(p.minf)|uint32_t(p.magf)<<8|uint32_t(p.ws)<<16|uint32_t(p.wt)<<24,uint32_t(p.wr)|uint32_t(p.cmp_mode)<<8|uint32_t(p.cmp_func)<<16|uint32_t(integer_border)<<24,
         bits(p.lod_min),bits(p.lod_max),bits(p.lod_bias),bits(p.aniso),bits(p.border[0]),bits(p.border[1]),bits(p.border[2]),bits(p.border[3]),uint32_t(viewed)}};
@@ -4292,16 +5299,44 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
             indirect_binding_sample,(unsigned long long)indirect_binding_dispatch,
             (unsigned long long)stats.presents.load(),state.shader[5]->key.c_str());
     // Uniform buffers use dynamic offsets (when the set fits the device limit) so per-draw constants do not change set contents.
-    const unsigned dmode=dyn_mode_for(compute);
+    out.push_desc=false;out.push_data.clear();out.dynamic_offsets.clear();
+    size_t total_elements=0;for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings)total_elements+=b.count;
+    const unsigned raw_dmode=dyn_mode_for(compute);
+    bool use_push=!desc_memo_recording && push_descriptor_supported && push_descriptor_enabled && !ab_off("pushdesc") &&
+        total_elements>0 && total_elements<=max_push_descriptors && !capture.active && !capture.probe && !provenance_file;
+    unsigned dmode=use_push?0u:raw_dmode;
     // Aliased NVN storage ranges must refer to the same VkBuffer allocation.
     // Snapshotting each binding separately loses writes observed through aliases.
     {DESC_SCOPE(Setup);
     struct Range{uint64_t begin,end;bool written;};static std::vector<Range> ranges,merged;static std::vector<uint32_t> key;ranges.clear();merged.clear();key.clear();
-    {size_t elements=0;for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings)elements+=b.count;out.buffers.reserve(elements*2+40);}
+    out.buffers.reserve(total_elements*2+40);
     std::array<const void*,7> shader_key{};for(unsigned st=0;st<6;st++)if((st==5)==compute)shader_key[st]=state.shader[st];shader_key[6]=reinterpret_cast<const void*>(uintptr_t(compute));
+    auto lookup_shader_layout=[&](bool push,const std::array<const void*,7> &sk)->LayoutEntry*{
+        auto &smap=push?shader_layouts_push:shader_layouts;
+        auto quick=smap.find(sk);return quick==smap.end()?nullptr:quick->second;
+    };
+    auto get_or_create_layout=[&](bool push,const std::array<const void*,7> &sk,const std::vector<uint32_t> &lkey)->LayoutEntry*{
+        auto &lcache=push?layout_cache_push:layout_cache;
+        auto found=lcache.find(lkey);
+        if(found==lcache.end()){
+            std::vector<VkDescriptorSetLayoutBinding> bindings;bindings.reserve(lkey.size()/4);
+            for(size_t i=0;i<lkey.size();i+=4){VkDescriptorSetLayoutBinding l{};l.binding=lkey[i];l.descriptorType=VkDescriptorType(lkey[i+1]);l.descriptorCount=lkey[i+2];l.stageFlags=lkey[i+3];bindings.push_back(l);}
+            LayoutEntry e;VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            li.flags=push?VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR:0;
+            li.bindingCount=bindings.size();li.pBindings=bindings.data();
+            VK(vkCreateDescriptorSetLayout(cfg.device,&li,nullptr,&e.layout));
+            VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pi.setLayoutCount=1;pi.pSetLayouts=&e.layout;VK(vkCreatePipelineLayout(cfg.device,&pi,nullptr,&e.pipeline_layout));
+            {XbgPipelineKey k;e.definition.assign(k,xbg_pipeline_layout_key(k,li,pi));}
+            found=lcache.emplace(lkey,e).first;
+        }
+        LayoutEntry *res=&found->second;(push?shader_layouts_push:shader_layouts).emplace(sk,res);return res;
+    };
+    LayoutEntry *entry=lookup_shader_layout(use_push,shader_key);
     for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings){
-        need(b.count && b.count<=128 && b.type<=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,"Unsupported descriptor array/type");
-        key.push_back(b.binding);key.push_back(UBO_DYN(dmode,b)?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:b.type);key.push_back(b.count);key.push_back(1u<<st);
+        if(!entry){
+            need(b.count && b.count<=128 && b.type<=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,"Unsupported descriptor array/type");
+            key.push_back(b.binding);key.push_back(UBO_DYN(dmode,b)?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:b.type);key.push_back(b.count);key.push_back(1u<<st);
+        }
         if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && (b.source==XBG_SOURCE_STORAGE || b.source==XBG_SOURCE_UNIFORM)){bool written=state.shader[st]->storage_writes.count(b.binding)!=0;for(unsigned i=0;i<b.count;i++){
             need(b.slot+i<16,"Storage descriptor slot out of bounds");auto r=b.source==XBG_SOURCE_STORAGE?state.sb[nvn_stage[st]][b.slot+i]:state.ub[nvn_stage[st]][b.slot+i];
             need(r.address && r.size && r.size<=properties.limits.maxStorageBufferRange && r.address+r.size>=r.address,"Invalid storage descriptor address/range");ranges.push_back({r.address,r.address+r.size,written});
@@ -4331,22 +5366,36 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                 cpu_access(base,bytes,3);b=out.keep(readback_buffer(bytes,reinterpret_cast<void*>(base),bytes));}out.storage.push_back({{base,bytes},b});out.written.push_back({{base,bytes},b});++write_seq;}
         else{snap_site=3;out.storage.push_back({{base,bytes},out.keep(snapshot(base,bytes,properties.limits.minStorageBufferOffsetAlignment))});snap_site=0;}
     }
-    LayoutEntry *entry=nullptr;{auto quick=shader_layouts.find(shader_key);if(quick!=shader_layouts.end())entry=quick->second;}
-    if(!entry){auto found=layout_cache.find(key);
-    if(found==layout_cache.end()){
-        std::vector<VkDescriptorSetLayoutBinding> bindings;
-        for(size_t i=0;i<key.size();i+=4){VkDescriptorSetLayoutBinding l{};l.binding=key[i];l.descriptorType=VkDescriptorType(key[i+1]);l.descriptorCount=key[i+2];l.stageFlags=key[i+3];bindings.push_back(l);}
-        LayoutEntry e;VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};li.bindingCount=bindings.size();li.pBindings=bindings.data();VK(vkCreateDescriptorSetLayout(cfg.device,&li,nullptr,&e.layout));
-        VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pi.setLayoutCount=1;pi.pSetLayouts=&e.layout;VK(vkCreatePipelineLayout(cfg.device,&pi,nullptr,&e.pipeline_layout));
-        {XbgPipelineKey k;e.definition.assign(k,xbg_pipeline_layout_key(k,li,pi));}
-        found=layout_cache.emplace(key,e).first;
+    if(!entry)entry=get_or_create_layout(use_push,shader_key,key);
+    if(use_push && !entry->push_tmpl){
+        std::vector<VkDescriptorUpdateTemplateEntry> tentries;tentries.reserve(total_elements);size_t tidx=0;
+        for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings)for(unsigned el=0;el<b.count;el++){
+            tentries.push_back({b.binding,el,1,VkDescriptorType(b.type),tidx*sizeof(DescEntry),sizeof(DescEntry)});++tidx;
+        }
+        VkDescriptorUpdateTemplateCreateInfo ti{VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO};
+        ti.descriptorUpdateEntryCount=uint32_t(tentries.size());ti.pDescriptorUpdateEntries=tentries.data();
+        ti.templateType=VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS_KHR;
+        ti.pipelineBindPoint=compute?VK_PIPELINE_BIND_POINT_COMPUTE:VK_PIPELINE_BIND_POINT_GRAPHICS;
+        ti.pipelineLayout=entry->pipeline_layout;ti.set=0;
+        if(vkCreateDescriptorUpdateTemplate(cfg.device,&ti,nullptr,&entry->push_tmpl)!=VK_SUCCESS){
+            entry->push_tmpl=VK_NULL_HANDLE;use_push=false;dmode=raw_dmode;
+            entry=lookup_shader_layout(false,shader_key);
+            if(!entry){
+                key.clear();
+                for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings){
+                    need(b.count && b.count<=128 && b.type<=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,"Unsupported descriptor array/type");
+                    key.push_back(b.binding);key.push_back(UBO_DYN(dmode,b)?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:b.type);key.push_back(b.count);key.push_back(1u<<st);
+                }
+                entry=get_or_create_layout(false,shader_key,key);
+            }
+        }
     }
-    entry=&found->second;shader_layouts.emplace(shader_key,entry);}
     out.entry=entry;out.pipeline_layout=entry->pipeline_layout;
     }
     static std::vector<VkDescriptorBufferInfo> buffer_infos;static std::vector<VkDescriptorImageInfo> image_infos;static std::vector<VkBufferView> texel_views;static std::vector<VkWriteDescriptorSet> writes;static std::vector<std::pair<uint64_t,uint32_t>> dynamic_list;static std::vector<uint64_t> set_key;
-    {size_t elements=0;for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings)elements+=b.count;
-     buffer_infos.clear();image_infos.clear();texel_views.clear();writes.clear();dynamic_list.clear();buffer_infos.reserve(elements);image_infos.reserve(elements);texel_views.reserve(elements);writes.reserve(elements);}
+    size_t push_idx=0;
+    if(use_push){out.push_desc=true;out.push_data.resize(total_elements);memset(out.push_data.data(),0,total_elements*sizeof(DescEntry));}
+    else{buffer_infos.clear();image_infos.clear();texel_views.clear();writes.clear();dynamic_list.clear();buffer_infos.reserve(total_elements);image_infos.reserve(total_elements);texel_views.reserve(total_elements);writes.reserve(total_elements);}
     for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute){Shader &shader=*state.shader[st];unsigned ns=nvn_stage[st];
         for(auto &b:shader.bindings)for(unsigned element=0;element<b.count;element++){DESC_SCOPE(ElementRest);
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=VK_NULL_HANDLE;write.dstBinding=b.binding;write.dstArrayElement=element;write.descriptorCount=1;write.descriptorType=UBO_DYN(dmode,b)?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:VkDescriptorType(b.type);
@@ -4409,8 +5458,9 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                     }
                 }
                 need(n && n<=size_t(is_storage?properties.limits.maxStorageBufferRange:properties.limits.maxUniformBufferRange),"Descriptor range exceeds device limit");
-                if(write.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC){buffer_infos.push_back({buffer->buffer,0,n});if(desc_memo_recording)desc_memo_dyn.push_back({(uint64_t(b.binding)<<32)|element,buffer->buffer,uint32_t(buffer->offset+buffer_offset),b.source==XBG_SOURCE_UNIFORM,uint8_t(b.source),uint8_t(ns),uint8_t(b.source==XBG_SOURCE_DRIVER0?0:1),buffer->generation});dynamic_list.push_back({(uint64_t(b.binding)<<32)|element,uint32_t(buffer->offset+buffer_offset)});}
-                else buffer_infos.push_back({buffer->buffer,buffer->offset+buffer_offset,n});write.pBufferInfo=&buffer_infos.back();
+                if(write.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC){buffer_infos.push_back({buffer->buffer,0,n});write.pBufferInfo=&buffer_infos.back();if(desc_memo_recording)desc_memo_dyn.push_back({(uint64_t(b.binding)<<32)|element,buffer->buffer,uint32_t(buffer->offset+buffer_offset),b.source==XBG_SOURCE_UNIFORM,uint8_t(b.source),uint8_t(ns),uint8_t(b.source==XBG_SOURCE_DRIVER0?0:1),buffer->generation});dynamic_list.push_back({(uint64_t(b.binding)<<32)|element,uint32_t(buffer->offset+buffer_offset)});}
+                else if(use_push)out.push_data[push_idx++].buffer={buffer->buffer,buffer->offset+buffer_offset,n};
+                else{buffer_infos.push_back({buffer->buffer,buffer->offset+buffer_offset,n});write.pBufferInfo=&buffer_infos.back();}
                 if(capture.active){char label[100];snprintf(label,sizeof(label),"st%u-bind%u-el%u-buffer",st,b.binding,element);capture_log("BUFFER label=%s shader=%s nvnStage=%u sourceKind=%u slot=%u guest=%p copied=%zu descriptorBytes=%zu bufferOffset=%zu",label,shader.key.c_str(),ns,b.source,slot,data,copy,n,buffer_offset);capture_data(label,static_cast<const uint8_t*>(buffer->mapped)+buffer_offset,n);}
                 if(capture_lut_inputs){
                     const bool pending=data && current_pending_range(uint64_t(uintptr_t(data)),copy,1);
@@ -4468,7 +5518,9 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                             prepare_read(*im,commands.command,true,attachment_barrier_enabled?im->sampled_aspects(it->second.record->has_view?&it->second.record->view:nullptr):0);if(desc_memo_recording)desc_memo_images.push_back({it->second.tex,im,it->second.record,it->second.revision});
                             VkDescriptorImageInfo ii{};ii.imageView=it->second.view;ii.sampler=b.type==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER?it->second.sampler:VK_NULL_HANDLE;ii.imageLayout=VK_IMAGE_LAYOUT_GENERAL;
                             if(capture_tone_metadata)tone_metadata_image(shader,b,element,b.slot+element,*it->second.tex,*im,*it->second.record,ii.imageView,"image-cache");
-                            image_infos.push_back(ii);write.pImageInfo=&image_infos.back();img_fast=true;++img_cache_hits;}
+                            if(use_push)out.push_data[push_idx++].image=ii;
+                            else{image_infos.push_back(ii);write.pImageInfo=&image_infos.back();}
+                            img_fast=true;++img_cache_hits;}
                         else if(it!=img_cache.end())img_cache.erase(it);
                     }
                 }
@@ -4479,22 +5531,28 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                 else{PoolKey pk=pool_key(&state.texture_pool);if(!texture_pool_cache || !(pk==texture_pool_cache_key)){auto pool=textures.find(pk);texture_pool_cache=pool==textures.end()?&legacy_textures:&pool->second;texture_pool_cache_key=pk;}auto tex=texture_pool_cache->find(id);if(tex==texture_pool_cache->end())xbg_fatalf("Unregistered texture descriptor id=%d stage=%u slot=%u",id,ns,slot);record=&tex->second;}
                 const auto &registered=*record;const tex_t &texture=registered.texture;
                 if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER){need(texture.d.target==10 && texture.mem && texture.L.size,"Invalid buffer texture");
-                    VkFormat tf=format(texture.d.format);
-                    uint32_t scalar=(b.flags>>16)&3;
-                    if(scalar==1 && tf!=VK_FORMAT_R32_UINT && tf!=VK_FORMAT_R32G32B32A32_UINT && tf!=VK_FORMAT_R32G32_UINT)tf=VK_FORMAT_R32_UINT;
-                    else if(scalar==2 && tf!=VK_FORMAT_R16_UINT && tf!=VK_FORMAT_R16G16_UINT && tf!=VK_FORMAT_R16G16B16A16_UINT)tf=VK_FORMAT_R16_UINT;
-                    // scalar=2 is signed integer, not a 16-bit width. The
-                    // particle producer's native R32_SINT table is also read
-                    // through an R32_UINT view. Narrowing its writes packs two
-                    // indices into each consumer texel and drops whole fires.
-                    // Preserve the observed native layout on Honor only.
-                    if(honor_inline_enabled && scalar==2 && texture.d.format==0x0c)
-                        tf=VK_FORMAT_R32_SINT;
+                    VkFormat tf=texel_binding_format(registered,b,&shader.storage_binding_info);
+                    if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER){
+                        const VkFormatFeatureFlags2 features=texel_buffer_features(tf);
+                        need(features&VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT,"Format not usable as storage texel buffer");
+                        const bool rewritten=shader.typed_storage_rewritten.count(b.binding)!=0;
+                        const uint32_t declared=rewritten?shader.storage_image_formats[b.binding]:0u;
+                        if(declared){
+                            need(xbg_typed_storage_requires_match(rewritten,declared,uint32_t(tf)),
+                                "Typed storage texel format does not match the bound view format");
+                        }else{
+                            if(b.flags&1)need(cfg.enabled_core.shaderStorageImageWriteWithoutFormat &&
+                                (format_feature_flags2?(features&VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT):storage_without_format_listed(tf)),"Texel format lacks formatless-write support");
+                            if(b.flags&2)need(cfg.enabled_core.shaderStorageImageReadWithoutFormat &&
+                                (format_feature_flags2?(features&VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT):storage_without_format_listed(tf)),"Texel format lacks formatless-read support");
+                        }
+                    }
                     TexelResident *res=nullptr;
                     if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER && texel_memo_enabled && !compute){Buffer pv;
                         if(!pending_view(uint64_t(texture.mem),texture.L.size,1,pv))res=texel_acquire(uint64_t(texture.mem),texture.L.size,tf);
                         if(res){if(desc_memo_recording)desc_memo_texel.push_back({record,record->revision,uint64_t(texture.mem),uint64_t(texture.L.size),res->gen,uint32_t(tf)});
-                            texel_views.push_back(res->view);write.pTexelBufferView=&texel_views.back();
+                            if(use_push)out.push_data[push_idx++].view=res->view;
+                            else{texel_views.push_back(res->view);write.pTexelBufferView=&texel_views.back();}
                             if(probe_is_active())probe_texel_buffer(shader.key,st,b.binding,element,res->buffer,tf,uint64_t(texture.mem),texture.L.size,true);
                             if(fire_trace_active()){if(shader.key=="8b27994fdc0e32c9" && st==0 && b.binding==12 && !element)xbg_logf("FIRE_SOURCE frame=%llu resident=1 guesthash=%llx srchash=%llx",(unsigned long long)stats.presents.load(),(unsigned long long)hash_memory(texture.mem,4096),(unsigned long long)hash_memory(res->buffer.mapped,4096));fire_trace_texel(shader.key,st,b.binding,element,res->buffer,texture.L.size,uint64_t(texture.mem));}}
                         else desc_memo_texel_fail=true;}   // the set then holds a per-frame view: not memoized
@@ -4659,7 +5717,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                         if(b.binding==11 && b.type==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER && bytes<=65536 && !(bytes&3) && indirect_cpu_clean(base,bytes)){out.indirect_input->words.resize(size_t(bytes/4));memcpy(out.indirect_input->words.data(),static_cast<const uint8_t*>(buf->mapped)+(buf_offset-buf->offset),size_t(bytes));}
                         if(b.binding==29 && b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER){out.indirect_input->address=base;out.indirect_input->bytes=bytes;}
                     }
-                    VkBufferViewCreateInfo v{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};v.buffer=buf->buffer;v.offset=buf_offset;v.format=tf;v.range=bytes;VkBufferView bv;{auto &cache=recording_slot().texel_views;std::array<uint64_t,4> key{uint64_t(v.buffer),v.offset,v.range,uint64_t(v.format)};auto f=cache.find(key);if(f!=cache.end())bv=f->second;else{VK(vkCreateBufferView(cfg.device,&v,nullptr,&bv));cache.emplace(key,bv);}}texel_views.push_back(bv);write.pTexelBufferView=&texel_views.back();if(probe_is_active())capture_log("PROBE_TEXEL_BIND shader=%s stage=%u binding=%u element=%u type=%u scalar=%u serial=%llu nvnFormat=%#x vk=%u guest=%#llx bytes=%llu",shader.key.c_str(),st,b.binding,element,unsigned(b.type),(b.flags>>16)&3,(unsigned long long)texture.serial,texture.d.format,unsigned(v.format),(unsigned long long)base,(unsigned long long)bytes);}}
+                    VkBufferViewCreateInfo v{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};v.buffer=buf->buffer;v.offset=buf_offset;v.format=tf;v.range=bytes;VkBufferView bv;{auto &cache=recording_slot().texel_views;std::array<uint64_t,4> key{uint64_t(v.buffer),v.offset,v.range,uint64_t(v.format)};auto f=cache.find(key);if(f!=cache.end())bv=f->second;else{VK(vkCreateBufferView(cfg.device,&v,nullptr,&bv));cache.emplace(key,bv);}}if(use_push)out.push_data[push_idx++].view=bv;else{texel_views.push_back(bv);write.pTexelBufferView=&texel_views.back();}if(probe_is_active())capture_log("PROBE_TEXEL_BIND shader=%s stage=%u binding=%u element=%u type=%u scalar=%u serial=%llu nvnFormat=%#x vk=%u guest=%#llx bytes=%llu",shader.key.c_str(),st,b.binding,element,unsigned(b.type),(b.flags>>16)&3,(unsigned long long)texture.serial,texture.d.format,unsigned(v.format),(unsigned long long)base,(unsigned long long)bytes);}}
                 else{if(aspect(texture.d.format)!=VK_IMAGE_ASPECT_COLOR_BIT){auto prior=images.find(texture.serial);if(prior==images.end() || (!prior->second->uploaded && !prior->second->gpu_written))xbg_logf("NVN initial depth descriptor shader=%s stage=%u slot=%u id=%d serial=%llu format=%#x",shader.key.c_str(),ns,slot,id,(unsigned long long)texture.serial,texture.d.format);}
                     VkDescriptorImageInfo ii{};
                     Image &im=get_image(&texture,true);provenance_log("BIND shader=%s stage=%u slot=%u id=%d handle=%llu descriptorMem=%p descriptorOff=%lld type=%u",shader.key.c_str(),ns,slot,id,(unsigned long long)handle,state.texture_pool.pool?state.texture_pool.pool->mem:nullptr,(long long)state.texture_pool.off,unsigned(b.type));provenance_image("BIND",&texture,im,registered.has_view?&registered.view:nullptr);DESC_CALL(ImageTransition, prepare_read(im,commands.command,b.type!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,attachment_barrier_enabled && b.type!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE?im.sampled_aspects(registered.has_view?&registered.view:nullptr):0));if(desc_memo_recording)desc_memo_images.push_back({&texture,&im,record,record->revision});
@@ -4690,21 +5748,28 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                             dump_lut_input_bytes(shader.key.c_str(),"texture-guest",b.binding,texture.mem,size_t(texture.L.size));
                     }
                     if(b.type==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b.type==VK_DESCRIPTOR_TYPE_SAMPLER){DESC_SCOPE(SamplerBind);uint64_t sh=handle;if(b.sampler_slot!=UINT32_MAX){need(b.sampler_slot<128,"Sampler slot out of range");sh=state.samp[ns][b.sampler_slot];}int sid=int(sh>>20);samp_par parameters{};if(sid==0){parameters.ws=parameters.wt=parameters.wr=7;parameters.aniso=1;parameters.cmp_func=1;}
-                        else{auto sp=samplers.find(pool_key(&state.sampler_pool));auto &table=sp==samplers.end()?legacy_samplers:sp->second;auto sa=table.find(sid);if(sa==table.end())xbg_fatalf("Unregistered sampler id=%d",sid);parameters=sa->second;}ii.sampler=sampler(parameters,im,im.view_format(registered.has_view?&registered.view:nullptr,true),((b.flags>>16)&3)!=0);if(capture.active || probe_is_active())capture_log("SAMPLER st=%u binding=%u sid=%d samplerSlot=%u min=%u mag=%u wrap=%u/%u/%u lod=%g/%g bias=%g",st,b.binding,sid,b.sampler_slot,parameters.minf,parameters.magf,parameters.ws,parameters.wt,parameters.wr,parameters.lod_min,parameters.lod_max,parameters.lod_bias);}
+                        else{auto sp=samplers.find(pool_key(&state.sampler_pool));auto &table=sp==samplers.end()?legacy_samplers:sp->second;auto sa=table.find(sid);if(sa==table.end())xbg_fatalf("Unregistered sampler id=%d",sid);parameters=sa->second;}ii.sampler=sampler(parameters,im,im.view_format(registered.has_view?&registered.view:nullptr,true),((b.flags>>16)&3)!=0,shader_filter_independent(shader,b.binding));if(capture.active || probe_is_active())capture_log("SAMPLER st=%u binding=%u sid=%d samplerSlot=%u min=%u mag=%u wrap=%u/%u/%u lod=%g/%g bias=%g",st,b.binding,sid,b.sampler_slot,parameters.minf,parameters.magf,parameters.ws,parameters.wt,parameters.wr,parameters.lod_min,parameters.lod_max,parameters.lod_bias);}
                     if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE){if(im.rg16_proxy)storage_rg16_images.push_back(&im);if(cs_map_enabled)cs_map_images.push_back(&im);VkFormat viewed=im.view_format(registered.has_view?&registered.view:nullptr);if(!(im.usage&VK_IMAGE_USAGE_STORAGE_BIT))xbg_fatalf("NVN storage image without IMAGE flag serial=%llu format=%#x flags=%#x",(unsigned long long)texture.serial,texture.d.format,texture.d.flags);const VkFormatProperties &fp=format_properties(viewed);need(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,"Format not usable as storage image");
-                        if((b.flags&3) && format_feature_flags2){VkFormatProperties3 extra{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};VkFormatProperties2 all{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};all.pNext=&extra;vkGetPhysicalDeviceFormatProperties2(cfg.physical,viewed,&all);if(b.flags&1)need(extra.optimalTilingFeatures&VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT,"Image format lacks formatless-write support");if(b.flags&2)need(extra.optimalTilingFeatures&VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT,"Image format lacks formatless-read support");}
-                        else if(b.flags&3){VkFormatProperties fp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,viewed,&fp);bool listed=storage_without_format_listed(viewed) && (fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
-                            if((b.flags&1) && !(listed && cfg.enabled_core.shaderStorageImageWriteWithoutFormat))xbg_fatalf("Image format %d lacks formatless-write support without VK_KHR_format_feature_flags2 (shader=%s listedWithStorageImage=%d shaderStorageImageWriteWithoutFormat=%u)",int(viewed),shader.key.c_str(),int(listed),unsigned(cfg.enabled_core.shaderStorageImageWriteWithoutFormat));
-                            if((b.flags&2) && !(listed && cfg.enabled_core.shaderStorageImageReadWithoutFormat))xbg_fatalf("Image format %d lacks formatless-read support without VK_KHR_format_feature_flags2 (shader=%s listedWithStorageImage=%d shaderStorageImageReadWithoutFormat=%u)",int(viewed),shader.key.c_str(),int(listed),unsigned(cfg.enabled_core.shaderStorageImageReadWithoutFormat));}im.gpu_written=true,provenance_write(im,__LINE__);im.last_write=++write_seq;}
+                        const bool rewritten=shader.typed_storage_rewritten.count(b.binding)!=0;
+                        const uint32_t declared=rewritten?shader.storage_image_formats[b.binding]:0u;
+                        if(declared){
+                            need(xbg_typed_storage_requires_match(rewritten,declared,uint32_t(viewed)),"Typed storage image format does not match the bound view format");
+                        }else{
+                            if((b.flags&3) && format_feature_flags2){const VkFormatFeatureFlags2 feat3=format_properties3_optimal(viewed);if(b.flags&1)need(feat3&VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT,"Image format lacks formatless-write support");if(b.flags&2)need(feat3&VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT,"Image format lacks formatless-read support");}
+                            else if(b.flags&3){VkFormatProperties fp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,viewed,&fp);bool listed=storage_without_format_listed(viewed) && (fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+                                if((b.flags&1) && !(listed && cfg.enabled_core.shaderStorageImageWriteWithoutFormat))xbg_fatalf("Image format %d lacks formatless-write support without VK_KHR_format_feature_flags2 (shader=%s listedWithStorageImage=%d shaderStorageImageWriteWithoutFormat=%u)",int(viewed),shader.key.c_str(),int(listed),unsigned(cfg.enabled_core.shaderStorageImageWriteWithoutFormat));
+                                if((b.flags&2) && !(listed && cfg.enabled_core.shaderStorageImageReadWithoutFormat))xbg_fatalf("Image format %d lacks formatless-read support without VK_KHR_format_feature_flags2 (shader=%s listedWithStorageImage=%d shaderStorageImageReadWithoutFormat=%u)",int(viewed),shader.key.c_str(),int(listed),unsigned(cfg.enabled_core.shaderStorageImageReadWithoutFormat));}}im.gpu_written=true,provenance_write(im,__LINE__);im.last_write=++write_seq;}
                     probe_bind(im,registered.has_view?&registered.view:nullptr,b.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,st,b.binding,ii.imageView,shader.key);
-                    image_infos.push_back(ii);write.pImageInfo=&image_infos.back();
+                    if(use_push)out.push_data[push_idx++].image=ii;
+                    else{image_infos.push_back(ii);write.pImageInfo=&image_infos.back();}
                     if(img_cacheable){img_cache.emplace(ikey,ImgEntry{&texture,&im,ii.imageView,ii.sampler,record,record->revision});++img_cache_misses;}
                 }
                 }
             }
-            writes.push_back(write);
+            if(!use_push)writes.push_back(write);
         }
     }
+    if(use_push){need(push_idx==total_elements,"Push descriptor element mismatch");return;}
     // Dynamic offsets are consumed in binding/array-element order.
     std::sort(dynamic_list.begin(),dynamic_list.end());out.dynamic_offsets.clear();for(auto &d:dynamic_list)out.dynamic_offsets.push_back(d.second);
     if(!set_cache_enabled){out.set=allocate_set(out.entry->layout);if(writes.empty())return;
@@ -5349,7 +6414,7 @@ static void scene_rt_note_draw(){
     }
 }
 
-void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instances=1,uint32_t first_instance=0,const GpuIndexedArgs *gpu_args=nullptr){preflight_cpu_reads();CPU_SCOPE(Draw);DrawRoot draw_timing_root(&cpu_scope);provenance_draw();
+void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instances=1,uint32_t first_instance=0,const GpuIndexedArgs *gpu_args=nullptr){preflight_cpu_reads();const bool use_mask=!ab_off("selmask");const uint8_t gm=use_mask?state_gfx_variant_mask:0x0fu;IntegerBufferSelection shader_selection(false,(gm&1u)!=0);TypedStorageSelection typed_selection(false,(gm&2u)!=0);VertexInputSelection vertex_selection((gm&4u)!=0);LinearSampleSelection linear_selection(false,(gm&8u)!=0);CPU_SCOPE(Draw);DrawRoot draw_timing_root(&cpu_scope);provenance_draw();
     // Dynamic draw skip from /sdcard/skip.txt
     {
         static int s_skip_start = -1, s_skip_end = -1;
@@ -5551,14 +6616,6 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
     if(state.rast_discard&&state.tf_on){static int once=0;if(!once++){once=1;xbg_logf("NVN transform feedback capture is not implemented: the draw under rasterizer discard produced no feedback");}}
     need(state.rt.n>=0 && state.rt.n<=8,"Invalid draw color target count");
     VkShaderModule modules[5]{};for(unsigned i=0;i<5;i++)if(state.shader[i])modules[i]=state.shader[i]->module;
-    if((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && state.shader[0]){
-        uint32_t kinds=0;Shader &shader=*state.shader[0];
-        for(uint32_t location:shader.inputs){
-            need(location<16,"Vertex location out of bounds");va_st attribute;memcpy(&attribute,&state.attrib[location],4);
-            if(attribute.fmt)kinds|=integer_vertex_format_kind(format(attribute.fmt))<<(2*location);
-        }
-        modules[0]=integer_vertex_input_module(shader,kinds);
-    }
     uint32_t active_colors=0;for(int i=0;i<state.rt.n;i++)if(state.rt.color[i])active_colors|=1u<<i;
     // 整数颜色目标：翻译后的片元着色器用 OpBitcast(float, int) 写，Vulkan 按数值转换成 0，必须换成整数输出。
     // Integer color targets: the translated fragment shader writes through OpBitcast(float, int), which Vulkan
@@ -5634,7 +6691,7 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
         if(ui_vs==1 && g_ui_moff==0)ui_uy=0;}
     fire_trace_draw_begin(indexed?unsigned(indexed->instances):instances);
     if(fire_trace_active())fire_trace_indirect(gpu_args);
-    Commands c(true);Descriptors &d=acquire_descriptors();preparing_draw_descriptors=true;descriptors(d,c,false);preparing_draw_descriptors=false;fire_trace_draw_end();for(auto *im:storage_rg16_images)need(std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-draw sampled/storage feedback requires explicit supported subresource semantics");Pass p;create_pass(p,c);
+    uint64_t draw_serial=slot_serial;Commands c(true);Descriptors &d=acquire_descriptors();preparing_draw_descriptors=true;descriptors(d,c,false);preparing_draw_descriptors=false;if(slot_serial!=draw_serial || slots[slot_index].cmd!=c.command)c.command=recording_slot().cmd;recording_slot().desc_used.push_back(&d);fire_trace_draw_end();for(auto *im:storage_rg16_images)need(std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-draw sampled/storage feedback requires explicit supported subresource semantics");Pass p;create_pass(p,c);
     static std::vector<VkVertexInputAttributeDescription> attributes;attributes.clear();VkVertexInputBindingDescription binding_slots[16];uint32_t binding_used=0;
     int zero_binding=-1;
     const bool vertex_prefix_enabled=!ab_off("vprefix");
@@ -5807,7 +6864,11 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
     if(new_run){end_occlusion_query();begin_occlusion_query(c.command,occlusion,occlusion_index);}
     BindCache &bc=bind_cache;if(!bind_cache_enabled || bc.cmd!=c.command || pipeline.transient){bc=BindCache{};bc.cmd=c.command;}
     if(bc.pipe!=pipeline.pipeline){vkCmdBindPipeline(c.command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline.pipeline);bc.pipe=pipeline.pipeline;}else ++binds_skipped;
-    {const uint32_t no=uint32_t(d.dynamic_offsets.size());
+    if(d.push_desc){
+        pfn_vkCmdPushDescriptorSetWithTemplateKHR(c.command,d.entry->push_tmpl,d.pipeline_layout,0,d.push_data.data());
+        ++push_desc_draws;
+        bc.set=VK_NULL_HANDLE;bc.layout=VK_NULL_HANDLE;bc.noff=UINT32_MAX;
+    }else{const uint32_t no=uint32_t(d.dynamic_offsets.size());
      if(bc.layout!=d.pipeline_layout || bc.set!=d.set || bc.noff!=no || no>32 || (no && memcmp(bc.off,d.dynamic_offsets.data(),no*4))){
         ++set_binds;set_bind_offsets+=no;
         if(bc.layout==d.pipeline_layout && bc.set==d.set){++set_binds_offsets_only;
@@ -5887,7 +6948,7 @@ bool prepare(){
     VK(vkAllocateDescriptorSets(cfg.device,&ai,&sets[0][0]));
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};mi.codeSize=sizeof(xbg_bright_lut_cs);mi.pCode=xbg_bright_lut_cs;VkShaderModule module{};VK(vkCreateShaderModule(cfg.device,&mi,nullptr,&module));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=layout;
-    VkResult r=vkCreateComputePipelines(cfg.device,pipeline_cache,1,&ci,nullptr,&pipeline);vkDestroyShaderModule(cfg.device,module,nullptr);
+    VkResult r=create_compute_pipeline_resilient(cfg.device,pipeline_cache,1,&ci,nullptr,&pipeline);vkDestroyShaderModule(cfg.device,module,nullptr);
     if(r!=VK_SUCCESS){pipeline={};xbg_logf("NVN bright: off (compute pipeline result=%d)",int(r));return false;}
     xbg_logf("NVN bright: ready (color table rewrite, exposure from dm_bright_k)");return true;
 }
@@ -6109,7 +7170,7 @@ void preflight_partial_compute_texels(uint64_t indirect_address){
         }
     }
 }
-void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct ShadowScope{~ShadowScope(){overlay_shadow={};}} shadow_scope;preflight_cpu_reads();CPU_SCOPE(Dispatch);provenance_log("DISPATCH shader=%s",state.shader[5]?state.shader[5]->key.c_str():"null");need(state.shader[5],"Dispatch has no genuine compute shader");
+void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct ShadowScope{~ShadowScope(){overlay_shadow={};}} shadow_scope;preflight_cpu_reads();const bool use_mask=!ab_off("selmask");const uint8_t cm=use_mask?state_comp_variant_mask:0x0fu;IntegerBufferSelection shader_selection(true,(cm&1u)!=0);TypedStorageSelection typed_selection(true,(cm&2u)!=0);LinearSampleSelection linear_selection(true,(cm&8u)!=0);CPU_SCOPE(Dispatch);provenance_log("DISPATCH shader=%s",state.shader[5]?state.shader[5]->key.c_str():"null");need(state.shader[5],"Dispatch has no genuine compute shader");
     // #region agent log
     // Which buffers do the GPU-particle compute kernels write, and does one of them cover the indirect-args word?
     if(flame_diag_enabled){static uint64_t last_args=0;static unsigned nlog=0;if(indirect_address)last_args=indirect_address;
@@ -6183,7 +7244,7 @@ void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct
     // Indirect group counts stay on the GPU. Capture/profiling use the CPU fallback
     // so their grid metadata is genuine; no guessed dimensions are published.
     if(!gpu_indirect){need(p.x>=0 && p.y>=0 && p.z>=0,"Negative compute dispatch");if(!p.x||!p.y||!p.z)return;need(uint32_t(p.x)<=properties.limits.maxComputeWorkGroupCount[0] && uint32_t(p.y)<=properties.limits.maxComputeWorkGroupCount[1] && uint32_t(p.z)<=properties.limits.maxComputeWorkGroupCount[2],"Compute dispatch exceeds device limit");}probe_dispatch_begin();
-    uint64_t indirect_serial=slot_serial;Commands c;fire_trace_compute_begin();Descriptors &d=acquire_descriptors();descriptors(d,c,true);need(!gpu_indirect || (slot_serial==indirect_serial && slots[slot_index].cmd==c.command),"Indirect dispatch source slot retired during descriptor preparation");for(auto *im:storage_rg16_images)need(std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-dispatch sampled/storage feedback requires explicit supported subresource semantics");VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=state.shader[5]->module;ci.stage.pName="main";ci.layout=d.pipeline_layout;PipelineLease pipeline;{CPU_SCOPE(Pipeline);XbgPipelineKey key;bool cacheable=xbg_compute_pipeline_key(key,ci,d.entry->definition.view());pipeline_lookup(pipeline,key,cacheable,nullptr,&ci);}vkCmdBindPipeline(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline.pipeline);vkCmdBindDescriptorSets(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,d.pipeline_layout,0,1,&d.set,uint32_t(d.dynamic_offsets.size()),d.dynamic_offsets.data());int prof_dispatch=pass_prof_compute_begin(c.command,p);
+    uint64_t indirect_serial=slot_serial;Commands c;fire_trace_compute_begin();Descriptors &d=acquire_descriptors();descriptors(d,c,true);need(!gpu_indirect || (slot_serial==indirect_serial && slots[slot_index].cmd==c.command),"Indirect dispatch source slot retired during descriptor preparation");if(slot_serial!=indirect_serial || slots[slot_index].cmd!=c.command)c.command=recording_slot().cmd;recording_slot().desc_used.push_back(&d);for(auto *im:storage_rg16_images)need(std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-dispatch sampled/storage feedback requires explicit supported subresource semantics");VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=state.shader[5]->module;ci.stage.pName="main";ci.layout=d.pipeline_layout;PipelineLease pipeline;{CPU_SCOPE(Pipeline);XbgPipelineKey key;bool cacheable=xbg_compute_pipeline_key(key,ci,d.entry->definition.view());pipeline_lookup(pipeline,key,cacheable,nullptr,&ci);}if(!pipeline.pipeline){c.finish();return;}vkCmdBindPipeline(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline.pipeline);if(d.push_desc){pfn_vkCmdPushDescriptorSetWithTemplateKHR(c.command,d.entry->push_tmpl,d.pipeline_layout,0,d.push_data.data());++push_desc_dispatches;}else{vkCmdBindDescriptorSets(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,d.pipeline_layout,0,1,&d.set,uint32_t(d.dynamic_offsets.size()),d.dynamic_offsets.data());}int prof_dispatch=pass_prof_compute_begin(c.command,p);
     capture_cull_copy_indices(d,p,gpu_indirect);
     auto indirect_proof=indirect_template_batch(d,p,gpu_indirect);probe_indirect_template(p);
     // gfx-cs-map: only 3D storage images are reported (that is what the light
@@ -6288,7 +7349,7 @@ struct MaskedClear {
         std::vector<VkPipelineColorBlendAttachmentState> colors(p.color_slots,color);VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};blend.attachmentCount=colors.size();blend.pAttachments=colors.data();
         VkDynamicState dyn[2]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};dynamic.dynamicStateCount=2;dynamic.pDynamicStates=dyn;
         VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};ci.stageCount=cm?2:1;ci.pStages=stages;ci.pVertexInputState=&vi;ci.pInputAssemblyState=&ia;ci.pViewportState=&vp;ci.pRasterizationState=&rs;ci.pMultisampleState=&ms;ci.pDepthStencilState=&ds;ci.pColorBlendState=&blend;ci.pDynamicState=&dynamic;ci.layout=layout;ci.renderPass=p.pass;
-        VK(vkCreateGraphicsPipelines(cfg.device,pipeline_cache,1,&ci,nullptr,&pipeline));
+        VK(create_graphics_pipeline_resilient(cfg.device,pipeline_cache,1,&ci,nullptr,&pipeline));
     }
     void encode(Commands &c,const Pass &p,const VkRect2D &rect,const void *color){
         bind_cache_reset();VkViewport viewport{0,0,float(p.width),float(p.height),0,1};vkCmdBindPipeline(c.command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);vkCmdSetViewport(c.command,0,1,&viewport);vkCmdSetScissor(c.command,0,1,&rect);
@@ -6478,7 +7539,7 @@ void copy_texture_buffer(const p_copy_b2t &request,bool to_buffer){preflight_cpu
         else vkCmdCopyBufferToImage(command.command,staging.buffer,im.image,im.layout,copies.size(),copies.data());
         im.transition(command.command,VK_IMAGE_LAYOUT_GENERAL);command.finish();
         if(to_buffer){
-            gpu_sync(perf.sync_readback);staging.invalidate();invalidate_cpu_range(p.src,bytes);const uint8_t *dp=nullptr,*sp=nullptr;
+            readback_sync(perf.sync_readback);staging.invalidate();invalidate_cpu_range(p.src,bytes);const uint8_t *dp=nullptr,*sp=nullptr;
             for(auto &r:copies){if(r.imageSubresource.aspectMask==VK_IMAGE_ASPECT_DEPTH_BIT)dp=static_cast<const uint8_t*>(staging.mapped)+(r.bufferOffset-staging.offset);else sp=static_cast<const uint8_t*>(staging.mapped)+(r.bufferOffset-staging.offset);}
             size_t pixels=size_t(p.r.width)*p.r.height*p.r.depth;
             std::vector<uint8_t> d16;if(dp && p.tex->d.format==0x32 && depth16_as_d24){d16.resize(pixels*2);for(size_t i=0;i<pixels;i++){uint32_t v;memcpy(&v,dp+i*4,4);uint16_t k=uint16_t(d24_to_d16(v));memcpy(&d16[i*2],&k,2);}dp=d16.data();}
@@ -6507,7 +7568,7 @@ void copy_texture_buffer(const p_copy_b2t &request,bool to_buffer){preflight_cpu
         VkBufferImageCopy r{};r.bufferOffset=b.offset;r.imageSubresource=copy_layers(im,level,layer,p.r);r.imageOffset=copy_offset(im,p.r);r.imageExtent=copy_extent(im,p.r);
         if(to_buffer)vkCmdCopyImageToBuffer(c.command,im.image,im.layout,b.buffer,1,&r);else vkCmdCopyBufferToImage(c.command,b.buffer,im.image,im.layout,1,&r);
         im.transition(c.command,VK_IMAGE_LAYOUT_GENERAL);c.finish();
-        if(to_buffer){gpu_sync(perf.sync_readback);b.invalidate();invalidate_cpu_range(p.src,plan.guest_bytes);
+        if(to_buffer){readback_sync(perf.sync_readback);b.invalidate();invalidate_cpu_range(p.src,plan.guest_bytes);
             need(xbg_bc_copy_transfer(reinterpret_cast<void*>(p.src),plan.guest_bytes,b.mapped,plan.packed_bytes,plan,true)==0,"BC readback unpacking failed");}
         else im.gpu_written=true,provenance_write(im,__LINE__);
         {static unsigned n=0;if(n++<20)xbg_logf("NVN BC native %s format=%#x level=%u layer=%u region=%dx%dx%d bytes=%zu",to_buffer?"readback":"upload",p.tex->d.format,level,layer,p.r.width,p.r.height,p.r.depth,plan.packed_bytes);}
@@ -6565,7 +7626,7 @@ void copy_texture_buffer(const p_copy_b2t &request,bool to_buffer){preflight_cpu
         copies.push_back(r);
     }
     if(to_buffer)vkCmdCopyImageToBuffer(c.command,im.image,im.layout,b.buffer,uint32_t(copies.size()),copies.data());else vkCmdCopyBufferToImage(c.command,b.buffer,im.image,im.layout,uint32_t(copies.size()),copies.data());im.transition(c.command,VK_IMAGE_LAYOUT_GENERAL);c.finish();
-    if(to_buffer){gpu_sync(perf.sync_readback);b.invalidate();invalidate_cpu_range(p.src,n);
+    if(to_buffer){readback_sync(perf.sync_readback);b.invalidate();invalidate_cpu_range(p.src,n);
         for(int k=0;k<p.r.depth;k++)for(int y=0;y<p.r.height;y++){
             size_t off=size_t(k)*image+size_t(y)*row;
             memcpy(reinterpret_cast<uint8_t*>(p.src)+off,static_cast<const uint8_t*>(b.mapped)+size_t(k)*staging_image+size_t(y)*staging_row,size_t(p.r.width)*im.bpp);
@@ -7231,9 +8292,9 @@ void execute(const uint8_t *pc,unsigned depth,uint64_t &budget){
         case OP_VIEWPORTS:{auto a=payload<p_viewports>(p,n);need(a.first==0 && a.n==1,"Multiple viewports unsupported");state.viewport.x=a.v[0][0];state.viewport.y=a.v[0][1];state.viewport.width=a.v[0][2];state.viewport.height=a.v[0][3];break;}
         case OP_SCISSOR:{auto a=payload<p_scissor>(p,n);need(a.w>=0 && a.h>=0,"Invalid scissor dimensions");state.scissor={{a.x,a.y},{uint32_t(a.w),uint32_t(a.h)}};break;}
         case OP_DEPTH_RANGE:{auto a=payload<p_depth_range>(p,n);state.viewport.minDepth=a.n;state.viewport.maxDepth=a.f;break;}
-        case OP_BIND_PROGRAM:{CPU_SCOPE(Program);auto a=payload<p_bind_program>(p,n);need(!a.prog || a.prog->nstage<=6,"Invalid bound program");for(unsigned st=0;st<6;st++)if(a.stages&(1u<<nvn_stage[st]))state.shader[st]=nullptr;if(!a.prog)break;const std::array<Shader*,6> &loaded=program_shaders(a.prog);for(unsigned i=0;i<a.prog->nstage;i++){Shader *s=loaded[i];if(a.stages&(1u<<nvn_stage[s->stage]))state.shader[s->stage]=s;}break;}
+        case OP_BIND_PROGRAM:{CPU_SCOPE(Program);auto a=payload<p_bind_program>(p,n);need(!a.prog || a.prog->nstage<=6,"Invalid bound program");for(unsigned st=0;st<6;st++)if(a.stages&(1u<<nvn_stage[st]))state.shader[st]=nullptr;if(a.prog){const std::array<Shader*,6> &loaded=program_shaders(a.prog);for(unsigned i=0;i<a.prog->nstage;i++){Shader *s=loaded[i];if(a.stages&(1u<<nvn_stage[s->stage]))state.shader[s->stage]=s;}}state_gfx_variant_mask=0;for(unsigned st=0;st<5;st++)if(state.shader[st])state_gfx_variant_mask|=state.shader[st]->variant_mask;state_comp_variant_mask=state.shader[5]?state.shader[5]->variant_mask:0;break;}
         case OP_BIND_STATE:{auto a=payload<p_bind_state>(p,n);switch(a.kind){case 0:{blend_st b;memcpy(&b,a.bytes,sizeof(b));state.blend[b.target]=b;break;}case 1:memcpy(&state.color,a.bytes,sizeof(state.color));break;case 2:memcpy(&state.mask,a.bytes,sizeof(state.mask));break;case 3:memcpy(&state.ms,a.bytes,sizeof(state.ms));break;case 4:memcpy(&state.poly,a.bytes,sizeof(state.poly));break;case 5:memcpy(&state.ds,a.bytes,sizeof(state.ds));break;default:xbg_fatalf("Unknown NVN state object %d",a.kind);}break;}
-        case OP_BIND_VATTR:{auto a=variable_payload<p_bind_vattr>(p,n);need(a.first==0 && a.n>=0 && a.n<=16 && n>=offsetof(p_bind_vattr,st)+size_t(a.n)*4,"Invalid vertex attribute record");need(xbg_vertex_attributes_replace(state.attrib,reinterpret_cast<const uint32_t*>(a.st),a.n)==0,"Invalid vertex attribute replacement");break;}
+        case OP_BIND_VATTR:{auto a=variable_payload<p_bind_vattr>(p,n);need(a.first==0 && a.n>=0 && a.n<=16 && n>=offsetof(p_bind_vattr,st)+size_t(a.n)*4,"Invalid vertex attribute record");need(xbg_vertex_attributes_replace(state.attrib,reinterpret_cast<const uint32_t*>(a.st),a.n)==0,"Invalid vertex attribute replacement");++state_vattr_gen;break;}
         case OP_BIND_VSTREAM:{auto a=variable_payload<p_bind_vstream>(p,n);need(a.first>=0 && a.n>=0 && a.first+a.n<=16 && n>=offsetof(p_bind_vstream,st)+size_t(a.n)*sizeof(vs_st),"Invalid vertex stream record");memcpy(state.stream+a.first,a.st,a.n*sizeof(vs_st));break;}
         case OP_BIND_VBUF:{auto a=variable_payload<p_bind_vbuf>(p,n);need(a.first>=0 && a.n>=0 && a.first+a.n<=16 && n>=offsetof(p_bind_vbuf,r)+size_t(a.n)*sizeof(NVNbufferRange),"Invalid vertex buffer record");memcpy(state.vb+a.first,a.r,a.n*sizeof(NVNbufferRange));break;}
         case OP_BIND_UBO:case OP_BIND_SSBO:{auto a=payload<p_bind_buf>(p,n);need(a.stage>=0 && a.stage<6 && a.index>=0 && a.index<16,"Invalid shader buffer slot");
@@ -7419,6 +8480,151 @@ void destroy_slots(){
     submit_sem_inited=false;last_signal_sem=VK_NULL_HANDLE;
     slot_index=0;snapshot_reset();
 }
+void reclaim_memory_caches(unsigned level,bool preserve_warm=false,bool system_pressure=false){
+    const uint64_t start=shader_monotonic_ns();
+    size_t warm_count=0;
+    if(!preserve_warm)warm_count=warm::trim_for_memory_pressure(false);
+    const uint64_t drain_start=shader_monotonic_ns();
+    complete_all();
+    poolreset::drain();
+    const uint64_t drain_end=shader_monotonic_ns();
+    if(!preserve_warm)warm_count+=warm::trim_for_memory_pressure(true);
+    const uint64_t cleanup_start=shader_monotonic_ns();
+    for(const Slot &slot:active_slots()){
+        if(slot.pending || slot.recording || slot.waiters.n.load() || !slot.copy_readers.empty()){
+            xbg_logf("NVN memory reclaim deferred: submission still owns resources");
+            return;
+        }
+    }
+    if(level>=2)vcache::release();
+    if(system_pressure || level>=2){
+        storage_cache::release();
+        for(unsigned i=0;i<slot_count;++i)memo_unpin_all(i);
+    }
+    img_cache.clear();
+    if(system_pressure || level>=2){
+        snapshot_reset();
+        sampled_rg16_images.clear();
+        storage_rg16_images.clear();
+    }
+    const uint64_t slots_start=shader_monotonic_ns();
+    uint64_t descriptor_ns=0,buffer_ns=0;
+    size_t reclaimed_slots=0;
+    if(system_pressure || level>=2)for(unsigned i=0;i<slot_count;++i){
+        Slot &slot=slots[i];
+        texel_evict(i,true);
+        slot.set_cache.clear();
+        slot.spare_sets.clear();
+        slot.used_sets.clear();
+        const uint64_t descriptor_start=shader_monotonic_ns();
+        for(auto pool:slot.pools)vkDestroyDescriptorPool(cfg.device,pool,nullptr);
+        slot.pools.clear();
+        slot.pool_next=0;
+        const uint64_t buffer_start=shader_monotonic_ns();
+        descriptor_ns+=buffer_start-descriptor_start;
+        slot.stream.release();
+        const size_t keep=slot.readback.keep_chunks;
+        slot.readback.keep_chunks=0;
+        slot.readback.trim([&](VkBuffer buffer){
+            return std::any_of(slot.guard.begin(),slot.guard.end(),
+                [&](const Slot::XRange &range){return range.buffer==buffer;});
+        });
+        slot.readback.keep_chunks=keep;
+        buffer_ns+=shader_monotonic_ns()-buffer_start;
+        ++reclaimed_slots;
+    }
+    const uint64_t images_start=shader_monotonic_ns();
+    const uint64_t minimum_age=uint64_t(slot_count)*2;
+    size_t reclaimed_images=0;
+    int64_t reclaimed_image_bytes=0;
+    if(system_pressure || level>=2)for(auto it=images.begin();it!=images.end();){
+        const Image &image=*it->second;
+        if(image.gpu_written || image.slot_use>slot_serial || slot_serial-image.slot_use<minimum_age){
+            ++it;continue;
+        }
+        reclaimed_image_bytes+=image.mem_bytes;
+        it=images.erase(it);
+        ++reclaimed_images;
+    }
+    if(reclaimed_images){
+        image_index.clear();image_index_dirty=true;++images_epoch;++memo_check_gen;
+    }
+    const uint64_t pipelines_start=shader_monotonic_ns();
+    if(level>=2)clear_pipeline_objects();
+    if(system_pressure || level>=2)++memo_epoch;
+    const uint64_t cleanup_end=shader_monotonic_ns();
+    xbg_logf("NVN memory reclaim level=%u slots=%zu images=%zu image_bytes=%lld warm_ready=%zu "
+             "warm_workers=%u warm_preserved=%u frame=%llu drain_ms=%.2f warm_ms=%.2f cleanup_ms=%.2f "
+             "cache_ms=%.2f slots_ms=%.2f descriptor_ms=%.2f buffer_ms=%.2f "
+             "images_ms=%.2f pipelines_ms=%.2f",
+             level,reclaimed_slots,reclaimed_images,(long long)reclaimed_image_bytes,warm_count,
+             warm::active_workers.load(),unsigned(preserve_warm),
+             (unsigned long long)stats.presents.load(),(drain_end-drain_start)/1e6,
+             ((drain_start-start)+(cleanup_start-drain_end))/1e6,
+             (cleanup_end-cleanup_start)/1e6,(slots_start-cleanup_start)/1e6,
+             (images_start-slots_start)/1e6,descriptor_ns/1e6,buffer_ns/1e6,
+             (pipelines_start-images_start)/1e6,(cleanup_end-pipelines_start)/1e6);
+}
+void maintain_memory_pressure(){
+#ifdef __ANDROID__
+    const uint64_t now=shader_monotonic_ns();
+    const unsigned requested=memory_trim_requested.load();
+    const bool first_poll=!memory_pressure_policy.polled;
+    if(!memory_pressure_policy.poll_due(now,requested))return;
+    const auto before=xbg_memory_pressure::read_snapshot();
+    if(first_poll)
+        xbg_logf("NVN memory monitor active poll_ms=500 rss=%llu available=%llu total=%llu resident_limit=%llu",
+                 (unsigned long long)before.resident,(unsigned long long)before.available,
+                 (unsigned long long)before.total,
+                 (unsigned long long)xbg_memory_pressure::resident_limit_bytes(before,memory_pressure_policy.resident_limit));
+    const unsigned hint=memory_trim_requested.exchange(0);
+    const unsigned level=memory_pressure_policy.reclaim_level(now,before,hint);
+    if(!level && !hint && image_bytes_live>1400ull*xbg_memory_pressure::mib && now-image_retire_poll_ns>=500000000ull){
+        image_retire_poll_ns=now;
+        const Slot *pending=oldest_pending();
+        const uint64_t boundary=pending?pending->covers:slot_serial;
+        const uint64_t min_age=uint64_t(slot_count)*64;
+        unsigned budget=48,retired=0;
+        int64_t retired_bytes=0;
+        for(auto it=images.begin();it!=images.end() && budget;){
+            const Image &image=*it->second;
+            if(!image.gpu_written && image.slot_use<boundary && slot_serial-image.slot_use>=min_age){
+                retired_bytes+=image.mem_bytes;
+                it=images.erase(it);
+                ++retired;--budget;
+            }else ++it;
+        }
+        if(retired){
+            image_index.clear();image_index_dirty=true;++images_epoch;++memo_check_gen;
+            xbg_logf("NVN stale-image retire n=%u bytes=%lld live_mb=%.1f frame=%llu",
+                     retired,(long long)retired_bytes,image_bytes_live/1048576.0,
+                     (unsigned long long)stats.presents.load());
+        }
+    }
+    if(!level)return;
+    const bool preserve_warm=xbg_memory_pressure::should_preserve_warm_cache(
+        before,memory_pressure_policy.resident_limit,level,hint);
+    xbg_logf("NVN memory pressure start level=%u hint=%u rss=%llu available=%llu total=%llu",
+             level,hint,(unsigned long long)before.resident,(unsigned long long)before.available,
+             (unsigned long long)before.total);
+    log_memory_profile_counts();
+    if(capture.trace || provenance_file || probe_is_active()){
+        if(!preserve_warm)warm::trim_for_memory_pressure(false);
+    }else{
+        reclaim_memory_caches(level,preserve_warm,xbg_memory_pressure::system_severity(before)>0);
+    }
+    const uint64_t purge_start=shader_monotonic_ns();
+    const int purged=mallopt(M_PURGE,0);
+    const uint64_t purge_end=shader_monotonic_ns();
+    const auto after=xbg_memory_pressure::read_snapshot();
+    memory_pressure_policy.record_reclaim(after);
+    xbg_logf("NVN memory pressure level=%u hint=%u rss_before=%llu rss_after=%llu available=%llu total=%llu purge=%d frame=%llu purge_ms=%.2f",
+             level,hint,(unsigned long long)before.resident,(unsigned long long)after.resident,
+             (unsigned long long)before.available,(unsigned long long)before.total,purged,
+             (unsigned long long)stats.presents.load(),(purge_end-purge_start)/1e6);
+    log_memory_profile_counts();
+#endif
+}
 } // namespace
 
 // Zero-copy probe (C097): can exportable host-visible Vulkan memory be mmap-ed at an address we choose?
@@ -7491,7 +8697,7 @@ extern "C" int xbg_rg16_proxy_contract(const uint32_t *vs_code,size_t vs_bytes,c
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
     VkPipelineColorBlendAttachmentState att{};att.blendEnable=VK_TRUE;att.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;att.dstColorBlendFactor=VK_BLEND_FACTOR_ONE;att.colorBlendOp=VK_BLEND_OP_ADD;att.srcAlphaBlendFactor=att.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE;att.alphaBlendOp=VK_BLEND_OP_ADD;att.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT;
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};blend.attachmentCount=1;blend.pAttachments=&att;
-    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};gp.stageCount=2;gp.pStages=stages;gp.pVertexInputState=&vi;gp.pInputAssemblyState=&ia;gp.pViewportState=&vp;gp.pRasterizationState=&rs;gp.pMultisampleState=&ms;gp.pColorBlendState=&blend;gp.layout=render_layout;gp.renderPass=p.pass;VkPipeline render_pipeline{};VK(vkCreateGraphicsPipelines(cfg.device,pipeline_cache,1,&gp,nullptr,&render_pipeline));
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};gp.stageCount=2;gp.pStages=stages;gp.pVertexInputState=&vi;gp.pInputAssemblyState=&ia;gp.pViewportState=&vp;gp.pRasterizationState=&rs;gp.pMultisampleState=&ms;gp.pColorBlendState=&blend;gp.layout=render_layout;gp.renderPass=p.pass;VkPipeline render_pipeline{};VK(create_graphics_pipeline_resilient(cfg.device,pipeline_cache,1,&gp,nullptr,&render_pipeline));
     const float color[4]={.6f/65535.f,1.6f/65535.f,0,.8f};
     for(unsigned i=0;i<32;i++){if(i){Pass next;create_pass(next,draw_command);}if(!open_pass.cmd){begin_pass(p,draw_command);open_pass.cmd=draw_command.command;open_pass.pass=p.pass;open_pass.framebuffer=p.framebuffer;open_pass.images=p.images;}
         vkCmdBindPipeline(draw_command.command,VK_PIPELINE_BIND_POINT_GRAPHICS,render_pipeline);vkCmdPushConstants(draw_command.command,render_layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,16,color);vkCmdDraw(draw_command.command,3,1,0,0);}
@@ -7503,7 +8709,7 @@ extern "C" int xbg_rg16_proxy_contract(const uint32_t *vs_code,size_t vs_bytes,c
     VkDescriptorSetLayoutBinding bindings[2]{{0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},{1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr}};
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=2;dl.pBindings=bindings;VkDescriptorSetLayout sample_set_layout{};VK(vkCreateDescriptorSetLayout(cfg.device,&dl,nullptr,&sample_set_layout));
     VkPushConstantRange query_push{VK_SHADER_STAGE_COMPUTE_BIT,0,20};l.setLayoutCount=1;l.pSetLayouts=&sample_set_layout;l.pPushConstantRanges=&query_push;VkPipelineLayout sample_layout{};VK(vkCreatePipelineLayout(cfg.device,&l,nullptr,&sample_layout));
-    VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};cp.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=cs;cp.stage.pName="main";cp.layout=sample_layout;VkPipeline sample_pipeline{};VK(vkCreateComputePipelines(cfg.device,pipeline_cache,1,&cp,nullptr,&sample_pipeline));
+    VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};cp.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=cs;cp.stage.pName="main";cp.layout=sample_layout;VkPipeline sample_pipeline{};VK(create_compute_pipeline_resilient(cfg.device,pipeline_cache,1,&cp,nullptr,&sample_pipeline));
     samp_par parameters{};parameters.minf=3;parameters.magf=1;parameters.ws=parameters.wt=parameters.wr=7;parameters.lod_min=0;parameters.lod_max=2;parameters.aniso=1;parameters.cmp_func=1;
     Buffer result=readback_buffer(request_count*16);VkDescriptorImageInfo ii{sampler(parameters,im,im.view_format(nullptr,true),false),im.view(nullptr),VK_IMAGE_LAYOUT_GENERAL};VkDescriptorBufferInfo bi{result.buffer,result.offset,request_count*16};VkDescriptorSet set=allocate_set(sample_set_layout);VkWriteDescriptorSet writes[2]{};for(unsigned i=0;i<2;i++){writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=set;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=bindings[i].descriptorType;}writes[0].pImageInfo=&ii;writes[1].pBufferInfo=&bi;vkUpdateDescriptorSets(cfg.device,2,writes,0,nullptr);
     Commands sample_commands;vkCmdBindPipeline(sample_commands.command,VK_PIPELINE_BIND_POINT_COMPUTE,sample_pipeline);vkCmdBindDescriptorSets(sample_commands.command,VK_PIPELINE_BIND_POINT_COMPUTE,sample_layout,0,1,&set,0,nullptr);
@@ -7513,13 +8719,30 @@ extern "C" int xbg_rg16_proxy_contract(const uint32_t *vs_code,size_t vs_bytes,c
     Commands after_clear;prepare_read(im,after_clear.command);for(unsigned i=0;i<4;i++)prepare_read(im,after_clear.command);after_clear.finish();Buffer clear_read=read_image(*im.filtered);
     counts[0]=rg16_filter_proxy::refreshes-refresh0;counts[1]=rg16_filter_proxy::dispatches-dispatch0;counts[2]=im.content_version;counts[3]=im.filtered_version;
     need(counts[0]==3 && counts[1]==9 && counts[2]==counts[3],"RG16 proxy must refresh once per write sequence and all mips");
-    gpu_sync(perf.sync_readback);for(Buffer *b:{&initial_read,&final_read,&canonical_read,&result,&clear_read})b->invalidate();
+    readback_sync(perf.sync_readback);for(Buffer *b:{&initial_read,&final_read,&canonical_read,&result,&clear_read})b->invalidate();
     memcpy(initial,initial_read.mapped,words*4);memcpy(final_values,final_read.mapped,words*4);memcpy(canonical,canonical_read.mapped,words*2);memcpy(samples,result.mapped,request_count*16);memcpy(cleared,clear_read.mapped,words*4);
     vkDestroyPipeline(cfg.device,sample_pipeline,nullptr);vkDestroyPipeline(cfg.device,render_pipeline,nullptr);vkDestroyPipelineLayout(cfg.device,sample_layout,nullptr);vkDestroyPipelineLayout(cfg.device,render_layout,nullptr);
     // Descriptor sets live in the real slot pools: retire/reset them before
     // destroying their layout (no live cached/persistent game descriptor set).
     submit_slots(true);vkDestroyDescriptorSetLayout(cfg.device,sample_set_layout,nullptr);vkDestroyShaderModule(cfg.device,vs,nullptr);vkDestroyShaderModule(cfg.device,fs,nullptr);vkDestroyShaderModule(cfg.device,cs,nullptr);
-    state=State{};sampled_rg16_images.clear();storage_rg16_images.clear();last_pass_reset();images.erase(t.serial);image_index_dirty=true;++images_epoch;++memo_check_gen;return 0;
+    state=State{};state_gfx_variant_mask=0;state_comp_variant_mask=0;sampled_rg16_images.clear();storage_rg16_images.clear();last_pass_reset();images.erase(t.serial);image_index_dirty=true;++images_epoch;++memo_check_gen;return 0;
+}
+
+static VkResult create_pipeline_cache_with_retry(VkDevice device,
+        VkPipelineCacheCreateInfo info,VkPipelineCache *out) {
+    *out=VK_NULL_HANDLE;
+    VkResult result=vkCreatePipelineCache(device,&info,nullptr,out);
+    if(result==VK_SUCCESS) return result;
+    *out=VK_NULL_HANDLE;
+    if(result!=VK_ERROR_UNKNOWN || !info.initialDataSize) return result;
+    xbg_logf("NVN pipeline cache UNKNOWN with %zu bytes; retry empty once",
+             size_t(info.initialDataSize));
+    info.initialDataSize=0;
+    info.pInitialData=nullptr;
+    result=vkCreatePipelineCache(device,&info,nullptr,out);
+    if(result!=VK_SUCCESS) *out=VK_NULL_HANDLE;
+    xbg_logf("NVN pipeline cache empty retry result=%d",int(result));
+    return result;
 }
 
 extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t bytes){
@@ -7571,13 +8794,53 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      xbg_logf("NVN legacy_waitall=%d (tablet profile=%d, marker gfx-legacy-waitall overrides)", int(legacy_waitall), (tablet_profile && tablet_profile[0]=='1')?1:0);}
     {std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-full-barrier").c_str(),"rb");full_barrier_strict=m&&fgetc(m)=='1';if(m)fclose(m);xbg_logf("NVN full barrier strict=%d (marker gfx-full-barrier, 0=compute scoped)",int(full_barrier_strict));}
     cfg=*c;xbg_logf("NVN completion_wait enabled=%d legacy_waitall=%d",int(completion_wait_enabled),int(legacy_waitall));vkGetPhysicalDeviceProperties(cfg.physical,&properties);vkGetPhysicalDeviceMemoryProperties(cfg.physical,&memories);{char line[512];int at=snprintf(line,sizeof line,"NVN caps memory types");for(uint32_t i=0;i<memories.memoryTypeCount && at<int(sizeof line)-24;i++)at+=snprintf(line+at,sizeof line-at," %u:%#x/h%u",i,unsigned(memories.memoryTypes[i].propertyFlags),memories.memoryTypes[i].heapIndex);xbg_logf("%s",line);}
+    ordered_buffer_clear_enabled=false;
+    thor_compact_memory=false;
+    low_ram_compact=false;
+    memory_pressure_policy=xbg_memory_pressure::Policy{};
+    memory_trim_requested.store(0);
+    image_retire_poll_ns=0;
+#ifdef __ANDROID__
+    {
+        char device_model[PROP_VALUE_MAX]{};
+        char soc_model[PROP_VALUE_MAX]{};
+        __system_property_get("ro.product.model",device_model);
+        __system_property_get("ro.soc.model",soc_model);
+        ordered_buffer_clear_enabled=ordered_clear_device(device_model,properties,soc_model);
+        const auto ram_snap=xbg_memory_pressure::read_snapshot();
+        memory_pressure_policy.resident_limit=
+            uint64_t(xbg_memory_pressure::resident_budget_mib_for_model(device_model))*xbg_memory_pressure::mib;
+        if(std::strcmp(device_model,"AYN Thor")==0)
+            thor_compact_memory=xbg_memory_pressure::thor_small_memory(
+                device_model,properties.vendorID,properties.deviceID,ram_snap.total);
+        low_ram_compact=thor_compact_memory || xbg_memory_pressure::general_compact_memory(ram_snap.total);
+        xbg_logf("NVN device policy pid=%d ordered_buffer_clear=%d thor_compact_memory=%d low_ram_compact=%d ram_mib=%llu",
+                 int(getpid()),int(ordered_buffer_clear_enabled),int(thor_compact_memory),int(low_ram_compact),
+                 (unsigned long long)(ram_snap.total/xbg_memory_pressure::mib));
+    }
+#endif
+    {
+        vivo_indexed_fallback=vivo_requires_direct_indexed(properties);
+        if(vivo_indexed_fallback){
+            std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');
+            std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
+            FILE *g=fopen((base+"/gfx-indexed-resident").c_str(),"rb");
+            if(!g){
+                gpu_indexed_enabled=false;
+                indirect_proof_enabled=indirect_diag_enabled;
+                xbg_logf("NVN vivo direct indexed fallback=1 (GPU-indexed-resident forced off)");
+            }else fclose(g);
+        }
+    }
     {
         // Adreno 735: reusing the open depth/stencil pass flickers the moon
         // halo in the real scene. Keep the existing end-pass/barrier path.
         const char *tablet=getenv("FFRS_PROFILE_TABLET");
+        const bool is_adreno=properties.vendorID==0x5143 ||
+                             (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);
         bool honor=tablet && tablet[0]=='1' && properties.vendorID==0x5143 &&
                    !strcmp(properties.deviceName,"Adreno (TM) 735");
-        honor_radix_sync=honor;
+        honor_radix_sync=is_adreno;
         std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');
         FILE *overlay=honor?fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-partial-overlay-check").c_str(),"rb"):nullptr;
         const int overlay_mode=overlay?fgetc(overlay):'0';partial_overlay_diagnostic=overlay_mode=='1'?1u:overlay_mode=='2'?2u:overlay_mode=='3'?3u:overlay_mode=='4'?4u:overlay_mode=='5'?5u:0u;if(overlay)fclose(overlay);
@@ -7590,8 +8853,9 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
 #ifdef XBG_HAVE_SPIRV_OPT
     {
         const char *tablet = getenv("FFRS_PROFILE_TABLET");
-        honor_inline_enabled = tablet && tablet[0] == '1' && properties.vendorID == 0x5143 &&
-                               strcmp(properties.deviceName, "Adreno (TM) 735") == 0;
+        const bool is_adreno = properties.vendorID == 0x5143 ||
+                               (properties.deviceName && strstr(properties.deviceName, "Adreno") != nullptr);
+        honor_inline_enabled = tablet && tablet[0] == '1' && is_adreno;
         if (honor_inline_enabled) {
             std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
             std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);
@@ -7628,12 +8892,12 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((parent+"/gfx-codex-frame-metrics").c_str(),"rb");bool enabled=false;if(m){enabled=fgetc(m)=='1';fclose(m);}if(enabled){std::string path=parent+"/codex-frame-"+std::to_string(getpid())+".csv";int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0644);if(fd>=0){frame_trace.file=fdopen(fd,"wb");if(!frame_trace.file)close(fd);else{setvbuf(frame_trace.file,nullptr,_IOFBF,65536);fputs("frame,monotonic_ns,texture_serial,image_writer,draws,dispatches,submissions,present_result\n",frame_trace.file);xbg_logf("CODEX_FRAME metrics path=%s maxRows=120000 flushEvery=60",path.c_str());}}}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-codex-gpu-step";FILE *m=fopen(marker.c_str(),"rb");codex_gpu_step=false;if(m){codex_gpu_step=fgetc(m)=='1';fclose(m);}xbg_logf("CODEX_GPU step diagnosis=%d",int(codex_gpu_step));}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-mode";FILE *m=fopen(marker.c_str(),"rb");sync_mode=false;if(m){sync_mode=fgetc(m)=='1';fclose(m);}}
-     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=rg_profile?2:0;if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=rg_profile;if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since && nvn_dirty_tracked && nvn_dirty_protect && nvn_dirty_now));}
+     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=rg_profile?2:0;if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *rb=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-readback-retire").c_str(),"rb");readback_retire_targeted=true;if(rb){readback_retire_targeted=fgetc(rb)!='0';fclose(rb);}xbg_logf("NVN readback retirement targeted=%d (marker gfx-readback-retire)",int(readback_retire_targeted));}{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=rg_profile;if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since && nvn_dirty_tracked && nvn_dirty_protect && nvn_dirty_now));}
      {FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-tex-dirty").c_str(),"rb");tex_dirty=rg_profile;if(v){tex_dirty=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_TEX_DIRTY"))tex_dirty=atoi(e)!=0;
-      xbg_logf("NVN texture checks through the dirty tracker=%d (marker gfx-tex-dirty)",int(tex_dirty));}{FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-native-bc").c_str(),"rb");native_bc=false;if(b){native_bc=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NATIVE_BC"))native_bc=atoi(e)!=0;xbg_logf("NVN native BC textures=%d (marker gfx-native-bc)",int(native_bc));}
+      xbg_logf("NVN texture checks through the dirty tracker=%d (marker gfx-tex-dirty)",int(tex_dirty));}{const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-native-bc").c_str(),"rb");native_bc=false;if(b){native_bc=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NATIVE_BC")){native_bc=is_adreno && atoi(e)!=0;}else if(is_adreno){const VkFormatFeatureFlags need_bc=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;VkFormatProperties bcp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,VK_FORMAT_BC7_UNORM_BLOCK,&bcp);native_bc=(bcp.optimalTilingFeatures&need_bc)==need_bc;}xbg_logf("NVN native BC textures=%d (marker gfx-native-bc)",int(native_bc));}
      {FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-noload").c_str(),"rb");noload_enabled=false;if(b){noload_enabled=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NOLOAD"))noload_enabled=atoi(e)!=0;xbg_logf("NVN proven full-overwrite first draws skip the color load=%d (marker gfx-noload; A/B target noload)",int(noload_enabled));}{FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-bright").c_str(),"rb");bright::enabled=true;if(q){bright::enabled=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_BRIGHT"))bright::enabled=atoi(e)!=0;xbg_logf("NVN 3D brightening=%d (marker gfx-bright; A/B target bright)",int(bright::enabled));}{FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-perf-sample").c_str(),"rb");perf_sample=rg_profile?0:32;if(m){if(fscanf(m,"%u",&perf_sample)!=1)perf_sample=32;fclose(m);}else if(const char *e=getenv("DM_GFX_PERF_SAMPLE"))perf_sample=unsigned(atoi(e));perf_frame_timed=perf_sample!=0;perf_timed_frames=0;xbg_logf("NVN perf timing every %u frames (marker gfx-perf-sample; 0 = off)",perf_sample);}}
     draw_base_instance=0;for(auto &row:driver_cache)for(auto &cache:row)cache.key={};
-    for(auto &sl:slots)sl=Slot{};slot_index=0;pass_prof_enabled=false;pass_prof_next=300;pass_prof_period=600;pass_prof_until=UINT64_MAX;pass_prof_frame=UINT64_MAX;pass_prof_draws=0;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;perf=Perf{};for(auto &c:perf_timing_before)c=XbgCpuTiming::Counter{};static_arena.cached=false;support_static.clear();format_property_cache.clear();for(auto &k:format_flat_known)k=false;
+    for(auto &sl:slots)sl=Slot{};slot_index=0;pass_prof_enabled=false;pass_prof_next=300;pass_prof_period=600;pass_prof_until=UINT64_MAX;pass_prof_frame=UINT64_MAX;pass_prof_draws=0;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;perf=Perf{};for(auto &c:perf_timing_before)c=XbgCpuTiming::Counter{};static_arena.cached=false;support_static.clear();format_property_cache.clear();format_property3_cache.clear();for(auto &k:format_flat_known)k=false;for(auto &k:format_flat3_known)k=false;
     VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
     VkPhysicalDeviceVulkan12Features outputs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     const bool output_api=cfg.instance_api_version>=VK_API_VERSION_1_2 && properties.apiVersion>=VK_API_VERSION_1_2;
@@ -7643,12 +8907,16 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     if((cfg.enabled_shader_output_layer || cfg.enabled_shader_output_viewport_index) && (!output_api || (cfg.enabled_shader_output_layer && !outputs.shaderOutputLayer) || (cfg.enabled_shader_output_viewport_index && !outputs.shaderOutputViewportIndex))){if(error&&bytes)snprintf(error,bytes,"Configured Vulkan12 shader outputs unsupported by effective API/device");return -1;}
     xbg_logf("NVN core shader outputs instanceAPI=%u.%u physicalAPI=%u.%u enabledLayer=%u enabledViewport=%u legacyLayerEXT=0",VK_VERSION_MAJOR(cfg.instance_api_version),VK_VERSION_MINOR(cfg.instance_api_version),VK_VERSION_MAJOR(properties.apiVersion),VK_VERSION_MINOR(properties.apiVersion),cfg.enabled_shader_output_layer,cfg.enabled_shader_output_viewport_index);
     VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};cp.queueFamilyIndex=cfg.queue_family;cp.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;VkResult r=vkCreateCommandPool(cfg.device,&cp,nullptr,&command_pool);if(r!=VK_SUCCESS){if(error&&bytes)snprintf(error,bytes,"vkCreateCommandPool=%d",r);return r;}
-    VkPipelineCacheCreateInfo cache{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};std::vector<uint8_t> cache_data=load_pipeline_cache();cache.initialDataSize=cache_data.size();cache.pInitialData=cache_data.empty()?nullptr:cache_data.data();r=vkCreatePipelineCache(cfg.device,&cache,nullptr,&pipeline_cache);if(r!=VK_SUCCESS){vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(error&&bytes)snprintf(error,bytes,"vkCreatePipelineCache=%d",r);return r;}
-    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-quad-derivatives").c_str(),"rb");quad_derivatives=false;
-     if(q){quad_derivatives=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_QUAD_DERIVATIVES"))quad_derivatives=atoi(e)!=0;xbg_logf("NVN quad shuffles to fine derivatives=%d (marker gfx-quad-derivatives)",int(quad_derivatives));}
-    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-warp32").c_str(),"rb");warp32=false;
+    VkPipelineCacheCreateInfo cache{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};std::vector<uint8_t> cache_data=load_pipeline_cache();cache.initialDataSize=cache_data.size();cache.pInitialData=cache_data.empty()?nullptr:cache_data.data();r=create_pipeline_cache_with_retry(cfg.device,cache,&pipeline_cache);if(r!=VK_SUCCESS){vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(error&&bytes)snprintf(error,bytes,"vkCreatePipelineCache=%d",r);return r;}
+    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-narrow-subgroups").c_str(),"rb");narrow_subgroups=false;
+     if(q){narrow_subgroups=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_NARROW_SUBGROUPS"))narrow_subgroups=atoi(e)!=0;
+     else if(subgroup.subgroupSize<32)narrow_subgroups=true;
+     xbg_logf("NVN narrow subgroup shuffles=%d subgroup=%u (marker gfx-narrow-subgroups)",int(narrow_subgroups),subgroup.subgroupSize);}
+    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-quad-derivatives").c_str(),"rb");quad_derivatives=false;
+     if(q){quad_derivatives=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_QUAD_DERIVATIVES"))quad_derivatives=atoi(e)!=0;else if(is_adreno)quad_derivatives=true;xbg_logf("NVN quad shuffles to fine derivatives=%d (marker gfx-quad-derivatives)",int(quad_derivatives));}
+    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-warp32").c_str(),"rb");warp32=false;
      if(q){warp32=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_WARP32"))warp32=atoi(e)!=0;
-     else if(subgroup.subgroupSize>32)warp32=true;
+     else if(is_adreno && subgroup.subgroupSize>32)warp32=true;
      xbg_logf("NVN 32-lane warps in wider subgroups=%d subgroup=%u (marker gfx-warp32)",int(warp32),subgroup.subgroupSize);}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
      auto dm=[&](const char *marker,const char *env,bool fallback=false){FILE *q=fopen((base+marker).c_str(),"rb");bool on=fallback;if(q){on=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv(env))on=atoi(e)!=0;return on;};
@@ -7670,7 +8938,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      grass_count_trace=marker && fgetc(marker)=='1';if(marker)fclose(marker);
      xbg_logf("NVN scalar grass counter=%u (marker gfx-grass-scalar)",unsigned(snk_grass_scalar));}
     xbg_module_id_hook=warm::module_id;{std::string lp=warm::list_path();FILE *nw=fopen((lp.substr(0,lp.find_last_of('/'))+"/gfx-no-warm").c_str(),"rb");warm::enabled=!nw;if(nw)fclose(nw);}warm::start();probe_init();
-    wtrack::enabled=false;state=State{};state.color.logic_op=3;state.color.alpha_func=8;for(unsigned i=0;i<8;i++)state.blend[i]={i,2,1,2,1,1,1};stats.reset();timing=XbgCpuTiming(timing_clock);pipeline_counts={};pipeline_before={};pipeline_tick=0;timing_active=false;timing_first=timing_last=0;live_profile_used=false;descriptor_detail=false;descriptor_timing=XbgDescriptorTiming{};descriptor_root=nullptr;draw_detail=false;draw_timing=XbgDrawTiming{};draw_root=nullptr;completed=0;last_attachment_trace=UINT64_MAX;sampler_mirror_clamp_enabled=VK_FALSE;failed=false;error_text[0]=0;initialized=true;
+    wtrack::enabled=false;state=State{};state_gfx_variant_mask=0;state_comp_variant_mask=0;state.color.logic_op=3;state.color.alpha_func=8;for(unsigned i=0;i<8;i++)state.blend[i]={i,2,1,2,1,1,1};stats.reset();timing=XbgCpuTiming(timing_clock);pipeline_counts={};pipeline_before={};pipeline_tick=0;timing_active=false;timing_first=timing_last=0;live_profile_used=false;descriptor_detail=false;descriptor_timing=XbgDescriptorTiming{};descriptor_root=nullptr;draw_detail=false;draw_timing=XbgDrawTiming{};draw_root=nullptr;completed=0;last_attachment_trace=UINT64_MAX;sampler_mirror_clamp_enabled=VK_FALSE;failed=false;error_text[0]=0;initialized=true;
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string mp=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-scene-rt";FILE *m=fopen(mp.c_str(),"rb");scene_rt_dump_enabled=m!=nullptr;scene_rt_min_frame=0;if(m){if(fscanf(m,"%u",&scene_rt_min_frame)!=1)scene_rt_min_frame=0;fclose(m);}xbg_logf("NVN scene RT dump=%d from frame %u (marker gfx-scene-rt)",int(scene_rt_dump_enabled),scene_rt_min_frame);}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-lut-canary").c_str(),"rb");lut_canary=m!=nullptr;if(m)fclose(m);xbg_logf("NVN 3D light-LUT canary=%d (marker gfx-lut-canary)",int(lut_canary));}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-cs-map").c_str(),"rb");cs_map_enabled=m!=nullptr;if(m)fclose(m);xbg_logf("NVN compute->storage-image map=%d (marker gfx-cs-map)",int(cs_map_enabled));}
@@ -7685,7 +8953,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
          sem_chain_enabled=fgetc(sc)!='0';
          fclose(sc);
      }else{
-         sem_chain_enabled=tablet;
+         sem_chain_enabled=false;
      }
      xbg_logf("NVN submission semaphore chaining=%d (marker gfx-sem-chain, tablet_default=%d)",int(sem_chain_enabled),int(tablet));
      if(submit_sem_inited && cfg.device){
@@ -7794,6 +9062,34 @@ extern "C" int xbg_game_set_sampler_mirror_clamp_to_edge(VkBool32 enabled){
     sampler_mirror_clamp_enabled=enabled;xbg_logf("NVN sampler mirror-clamp-to-edge actualEnabled=%u",enabled);return 0;
 }
 
+extern "C" void xbg_game_set_push_descriptor(VkBool32 enabled){
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    push_descriptor_supported=false;max_push_descriptors=0;pfn_vkCmdPushDescriptorSetWithTemplateKHR=nullptr;
+    if(!initialized || failed)return;
+    // Adreno 735 driver push descriptor issues are skipped unless marker/env explicitly enables them.
+    const bool honor_adreno_735_driver=(properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e);
+    push_descriptor_enabled=!honor_adreno_735_driver;
+    {
+        std::string dir=cfg.shader_directory?cfg.shader_directory:"";size_t cut=dir.find_last_of('/');
+        std::string base=(cut==std::string::npos?dir:dir.substr(0,cut));
+        FILE *m=fopen((base+"/gfx-push-descriptor").c_str(),"rb");
+        if(m){push_descriptor_enabled=fgetc(m)!='0';fclose(m);}
+        else if(const char *e=getenv("DM_GFX_PUSH_DESCRIPTOR"))push_descriptor_enabled=atoi(e)!=0;
+    }
+    if(enabled && push_descriptor_enabled){
+        pfn_vkCmdPushDescriptorSetWithTemplateKHR=reinterpret_cast<PFN_vkCmdPushDescriptorSetWithTemplateKHR>(
+            vkGetDeviceProcAddr(cfg.device,"vkCmdPushDescriptorSetWithTemplateKHR"));
+        if(pfn_vkCmdPushDescriptorSetWithTemplateKHR){
+            VkPhysicalDevicePushDescriptorPropertiesKHR pdp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};p2.pNext=&pdp;
+            vkGetPhysicalDeviceProperties2(cfg.physical,&p2);
+            if(pdp.maxPushDescriptors>0){max_push_descriptors=pdp.maxPushDescriptors;push_descriptor_supported=true;}
+        }
+    }
+    xbg_logf("NVN push descriptor supported=%d enabled=%d maxPushDescriptors=%u (marker gfx-push-descriptor)",
+        int(push_descriptor_supported),int(push_descriptor_enabled),max_push_descriptors);
+}
+
 extern "C" int xbg_game_provenance(const char *path){
     std::lock_guard<std::recursive_mutex> lock(mutex);
     if(!path){provenance_close("CLOSE");return 0;}
@@ -7848,7 +9144,12 @@ extern "C" int xbg_game_profile_cpu(uint64_t first_frame,uint32_t frame_count){
     xbg_logf("NVN CPU_TIMING armed first=%llu count=%u maxSeconds=60 clock=steady elapsed-not-thread-cpu",(unsigned long long)first_frame,frame_count);
     if(first_frame==1)timing_start();return 0;
 }
-extern "C" int xbg_game_shutdown(){gfx_drain();gfx_async_stop();std::lock_guard<std::recursive_mutex> lock(mutex);if(!initialized)return 0;timing_report("shutdown-partial");provenance_close("SHUTDOWN");resolve_pending();submit_slots(true);save_pipeline_cache();pending_writebacks.clear();recent_indirect_batches.clear();pending_reports.clear();pending_events.clear();recording_events.clear();epochs.clear();VkResult r=vkQueueWaitIdle(cfg.queue);if(r!=VK_SUCCESS)return r;xbg_dirty_enable(0);vcache::release();storage_cache::release();wtrack::release();destroy_slots();owned_pool_enabled=false;owned_pool_release();clear_pipeline_objects();cache_save_join();warm::shutdown();bright::shutdown();shutdown_rg16_proxy();clear_descriptor_caches();clear_render_pass_cache();images.clear();++images_epoch;for(auto &f:persistent_framebuffers)vkDestroyFramebuffer(cfg.device,f.second,nullptr);persistent_framebuffers.clear();image_index.clear();image_index_dirty=true;program_cache.clear();shaders.clear();textures.clear();texture_pool_cache=nullptr;samplers.clear();null_textures.clear();texture_pool_cache=nullptr;pools.clear();host_segments.clear();host_ranges.clear();host_bytes=0;cmd_range_lo=0;cmd_range_bytes=0;vkDestroyPipelineCache(cfg.device,pipeline_cache,nullptr);pipeline_cache=VK_NULL_HANDLE;vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(submit_sem_inited && cfg.device){for(unsigned i=0;i<kMaxSlots;i++){if(submit_semaphores[i]!=VK_NULL_HANDLE)vkDestroySemaphore(cfg.device,submit_semaphores[i],nullptr);submit_semaphores[i]=VK_NULL_HANDLE;submit_sem_signaled[i]=false;}submit_sem_inited=false;last_signal_sem=VK_NULL_HANDLE;last_signal_slot=-1;}initialized=false;return 0;}
+extern "C" void xbg_request_memory_trim(unsigned level){
+    level=std::min(level,2u);
+    unsigned previous=memory_trim_requested.load();
+    while(previous<level && !memory_trim_requested.compare_exchange_weak(previous,level)){}
+}
+extern "C" int xbg_game_shutdown(){gfx_drain();gfx_async_stop();std::lock_guard<std::recursive_mutex> lock(mutex);if(!initialized)return 0;timing_report("shutdown-partial");provenance_close("SHUTDOWN");resolve_pending();submit_slots(true);state_gfx_variant_mask=0;state_comp_variant_mask=0;save_pipeline_cache();pending_writebacks.clear();recent_indirect_batches.clear();pending_reports.clear();pending_events.clear();recording_events.clear();epochs.clear();VkResult r=vkQueueWaitIdle(cfg.queue);if(r!=VK_SUCCESS)return r;xbg_dirty_enable(0);vcache::release();storage_cache::release();wtrack::release();destroy_slots();owned_pool_enabled=false;owned_pool_release();clear_pipeline_objects();cache_save_join();warm::shutdown();bright::shutdown();shutdown_rg16_proxy();clear_descriptor_caches();clear_render_pass_cache();images.clear();++images_epoch;for(auto &f:persistent_framebuffers)vkDestroyFramebuffer(cfg.device,f.second,nullptr);persistent_framebuffers.clear();image_index.clear();image_index_dirty=true;program_cache.clear();shaders.clear();textures.clear();texture_pool_cache=nullptr;samplers.clear();null_textures.clear();texture_pool_cache=nullptr;pools.clear();host_segments.clear();host_ranges.clear();host_bytes=0;cmd_range_lo=0;cmd_range_bytes=0;vkDestroyPipelineCache(cfg.device,pipeline_cache,nullptr);pipeline_cache=VK_NULL_HANDLE;vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(submit_sem_inited && cfg.device){for(unsigned i=0;i<kMaxSlots;i++){if(submit_semaphores[i]!=VK_NULL_HANDLE)vkDestroySemaphore(cfg.device,submit_semaphores[i],nullptr);submit_semaphores[i]=VK_NULL_HANDLE;submit_sem_signaled[i]=false;}submit_sem_inited=false;last_signal_sem=VK_NULL_HANDLE;last_signal_slot=-1;}push_descriptor_supported=false;max_push_descriptors=0;pfn_vkCmdPushDescriptorSetWithTemplateKHR=nullptr;initialized=false;return 0;}
 extern "C" void xbg_game_get_stats(xbg_game_stats *out){if(out)*out={stats.submissions.load(),stats.draws.load(),stats.dispatches.load(),stats.presents.load(),stats.shader_loads.load()};}
 extern "C" void xbg_game_frame_counters(xbg_frame_counters *out){if(out)*out={hud::pipelines.load(),hud::pipeline_ns.load(),hud::shaders.load(),hud::shader_ns.load(),hud::uploads.load(),hud::reuploads.load(),hud::upload_bytes.load(),hud::upload_ns.load()};}
 extern "C" void xbg_game_set_frame(uint64_t frame){hud::frame.store(frame,std::memory_order_relaxed);}
@@ -7903,6 +9204,7 @@ extern "C" void xbg_copy_commands(cmd_t *command,int count,const uint64_t *handl
 }
 extern "C" void xbg_invoke_command_callback(cmd_t *c,size_t n){if(xbg_host_command_callback && xbg_host_command_callback(c,n))return;uint64_t args[]={uint64_t(c),NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY,n,uint64_t(c->cb_data)};if(cfg.invoke_guest)cfg.invoke_guest(cfg.userdata,reinterpret_cast<void*>(c->cb),args,4);else c->cb(reinterpret_cast<NVNcommandBuffer*>(c),NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY,n,c->cb_data);}
 static void xbg_submit_now(int n,const uint64_t *handles){std::lock_guard<std::recursive_mutex> lock(mutex);
+    maintain_memory_pressure();
     fire_trace_tick();
     // Diagnostic: marker files/gfx-live-off holds space separated tokens; polled every 30 presents. Only ever switches things OFF
     // (never back on) so cached state stays consistent. tokens: bindcache imgcache descmemo dynpartial xmemo texelmemo wtrack

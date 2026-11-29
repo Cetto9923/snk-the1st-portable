@@ -11,8 +11,11 @@
 #include "../nvn_vulkan/xbg_dirty.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "nvn_bridge.h"
@@ -49,6 +52,11 @@ static int s_enabled = 1;
 static char s_shader_directory[1024];
 static int s_ready;
 static nvn_device_state *s_device;
+static atomic_uint_fast64_t s_presented_frames;
+
+uint64_t nvn_engine_presented_frames(void) {
+    return atomic_load_explicit(&s_presented_frames, memory_order_relaxed);
+}
 
 /* The present path of the engine asks for the game's own render target to be
  * shown. This runtime owns the swapchain, so the copy into it happens here.
@@ -76,24 +84,125 @@ static int engine_present(void *userdata, void *native_window, VkImage image, Vk
         return -1;
     }
     (void)native_window;
+    atomic_fetch_add_explicit(&s_presented_frames, 1, memory_order_relaxed);
     return 0;
 }
+
+static const char *engine_log_default_paths[] = {
+    "/storage/emulated/0/Android/data/org.snk.the1st/files/engine.log",
+    "/sdcard/Android/data/org.snk.the1st/files/engine.log",
+    "/storage/emulated/0/Android/data/org.ffrs.gamewindow/files/engine.log",
+};
+static char engine_log_path_used[512];
+static int engine_log_capped;
+
+static long engine_log_max_bytes(void) {
+    const char *env = getenv("FFRS_ENGINE_LOG_MAX");
+    if (env && env[0]) {
+        long value = atol(env);
+        if (value >= 1024) return value;
+    }
+    return 64L * 1024L * 1024L;
+}
+
+static void engine_log_choose_path(void) {
+    const char *env;
+    if (engine_log_path_used[0]) return;
+    env = getenv("FFRS_ENGINE_LOG");
+    if (env && env[0]) { snprintf(engine_log_path_used, sizeof engine_log_path_used, "%s", env); return; }
+    env = getenv("FFRS_APP_FILES_DIR");
+    if (env && env[0]) { snprintf(engine_log_path_used, sizeof engine_log_path_used, "%s/engine.log", env); return; }
+    snprintf(engine_log_path_used, sizeof engine_log_path_used, "%s", engine_log_default_paths[0]);
+}
+
+static void engine_write_fatal_file(const char *text) {
+    char path[576];
+    FILE *file;
+    engine_log_choose_path();
+    snprintf(path, sizeof path, "%s.fatal", engine_log_path_used);
+    file = fopen(path, "wb");
+    if (!file) return;
+    fprintf(file, "FATAL: %s\n", text ? text : "");
+    fflush(file);
+    fclose(file);
+}
+
+static FILE *engine_log_sink(void) {
+    static FILE *sink;
+    static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&sink_lock);
+    engine_log_choose_path();
+    if (sink && !engine_log_capped) {
+        struct stat st;
+        if (fstat(fileno(sink), &st) == 0 && st.st_size >= engine_log_max_bytes()) {
+            char backup[576];
+            snprintf(backup, sizeof backup, "%s.1", engine_log_path_used);
+            fclose(sink);
+            sink = NULL;
+            if (rename(engine_log_path_used, backup) != 0) {
+                engine_log_capped = 1;
+                fprintf(stderr,"[engine] cannot rotate %s; file logging stopped, lines stay on stderr\n",engine_log_path_used);
+            }
+        }
+    }
+    if (!sink && !engine_log_capped) {
+        sink = fopen(engine_log_path_used, "ab");
+        if (!sink) {
+            for (size_t i = 0; i < sizeof(engine_log_default_paths) / sizeof(engine_log_default_paths[0]); ++i) {
+                sink = fopen(engine_log_default_paths[i], "ab");
+                if (sink) {
+                    snprintf(engine_log_path_used, sizeof engine_log_path_used, "%s", engine_log_default_paths[i]);
+                    break;
+                }
+            }
+        }
+    }
+    FILE *out = engine_log_capped ? NULL : sink;
+    pthread_mutex_unlock(&sink_lock);
+    return out;
+}
+
+static pthread_mutex_t engine_log_write_lock = PTHREAD_MUTEX_INITIALIZER;
 
 #if defined(__ANDROID__)
 #include <android/log.h>
 #endif
 
 static void engine_log(void *userdata, const char *message) {
+    static unsigned lines_written;
+    const char *text = message ? message : "";
+    FILE *sink;
     (void)userdata;
 #if defined(__ANDROID__)
-    __android_log_print(ANDROID_LOG_INFO, "SNK-GFX", "%s", message ? message : "");
+    __android_log_print(ANDROID_LOG_INFO, "SNK-GFX", "%s", text);
 #endif
-    fprintf(stderr, "[engine] %s\n", message ? message : "");
+    fprintf(stderr, "[engine] %s\n", text);
+    pthread_mutex_lock(&engine_log_write_lock);
+    sink = engine_log_sink();
+    if (sink) {
+        fprintf(sink, "[engine] %s\n", text);
+        lines_written++;
+        if ((lines_written % 64u) == 0 || strstr(text, "FATAL") || strstr(text, "WARN")) fflush(sink);
+    }
+    pthread_mutex_unlock(&engine_log_write_lock);
 }
 
 static void engine_fatal(void *userdata, const char *message) {
+    const char *text = message ? message : "";
+    FILE *sink;
     (void)userdata;
-    fprintf(stderr, "[engine] FATAL: %s\n", message ? message : "");
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_ERROR, "SNK-GFX", "FATAL: %s", text);
+#endif
+    fprintf(stderr, "[engine] FATAL: %s\n", text);
+    engine_write_fatal_file(text);
+    pthread_mutex_lock(&engine_log_write_lock);
+    sink = engine_log_sink();
+    if (sink) {
+        fprintf(sink, "[engine] FATAL: %s\n", text);
+        fflush(sink);
+    }
+    pthread_mutex_unlock(&engine_log_write_lock);
     /* The engine is about to leave. There is nothing left for this runtime
      * to do, and the guest cannot go on without the graphics. */
     fflush(NULL);
@@ -183,6 +292,7 @@ int nvn_engine_initialize(nvn_device_state *device, char *reason, size_t reason_
     /* The features of the device that the engine needs are the ones the
      * device was created with; the engine has to submit on the same device
      * or an image of one device cannot be given to the queue of another. */
+    VkBool32 push_descriptor = VK_FALSE;
     {
         nvn_vulkan_enabled_features enabled;
         if (!nvn_vulkan_get_enabled_features(device, &enabled)) {
@@ -194,13 +304,15 @@ int nvn_engine_initialize(nvn_device_state *device, char *reason, size_t reason_
         config.game.instance_api_version = enabled.instance_api_version;
         config.game.enabled_shader_output_layer = enabled.shader_output_layer;
         config.game.enabled_shader_output_viewport_index = enabled.shader_output_viewport_index;
+        config.sampler_mirror_clamp_to_edge = enabled.sampler_mirror_clamp_to_edge;
+        push_descriptor = enabled.push_descriptor;
         fprintf(stderr, "[engine] using successful device feature request: instance API %u.%u.%u, "
-                        "physical API %u.%u.%u, enabled shaderDrawParameters=%u outputLayer=%u outputViewportIndex=%u legacyLayerEXT=0\n",
+                        "physical API %u.%u.%u, enabled shaderDrawParameters=%u outputLayer=%u outputViewportIndex=%u pushDescriptor=%u legacyLayerEXT=0\n",
                 VK_VERSION_MAJOR(enabled.instance_api_version), VK_VERSION_MINOR(enabled.instance_api_version),
                 VK_VERSION_PATCH(enabled.instance_api_version), VK_VERSION_MAJOR(enabled.physical_api_version),
                 VK_VERSION_MINOR(enabled.physical_api_version), VK_VERSION_PATCH(enabled.physical_api_version),
                 enabled.shader_draw_parameters,enabled.shader_output_layer,
-                enabled.shader_output_viewport_index);
+                enabled.shader_output_viewport_index,push_descriptor);
     }
 
     result = xbg_vk_initialize(&config, error, sizeof(error));
@@ -211,6 +323,7 @@ int nvn_engine_initialize(nvn_device_state *device, char *reason, size_t reason_
         fprintf(stderr, "[engine] the engine did not start: %s\n", error[0] ? error : "no reason given");
         return 0;
     }
+    xbg_game_set_push_descriptor(push_descriptor);
     pthread_mutex_lock(&s_lock);
     s_ready = 1;
     s_device = device;

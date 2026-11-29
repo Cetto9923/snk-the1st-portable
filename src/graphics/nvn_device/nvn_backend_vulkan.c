@@ -92,6 +92,8 @@ typedef struct {
     VkBool32 shader_draw_parameters_enabled;
     VkBool32 shader_output_layer_supported,shader_output_viewport_index_supported;
     VkBool32 shader_output_layer_enabled,shader_output_viewport_index_enabled;
+    VkBool32 sampler_mirror_clamp_enabled;
+    VkBool32 push_descriptor_enabled;
     uint32_t storage_image_write_supported;   /* the device can write a storage image without a format */
     uint32_t storage_image_write_enabled;     /* and it was enabled on this device */
     uint32_t swapchain_supported;             /* the device has VK_KHR_swapchain */
@@ -194,6 +196,8 @@ int nvn_vulkan_get_enabled_features(const nvn_device_state *device,
     out->physical_api_version = st->api_version;
     out->shader_output_layer = st->shader_output_layer_enabled;
     out->shader_output_viewport_index = st->shader_output_viewport_index_enabled;
+    out->sampler_mirror_clamp_to_edge = st->sampler_mirror_clamp_enabled;
+    out->push_descriptor = st->push_descriptor_enabled;
     return 1;
 }
 
@@ -212,6 +216,7 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
     float priority = 1.0f;
     VkResult result;
     uint32_t instance_version = VK_API_VERSION_1_0;
+    uint32_t physical_vendor = 0;
     PFN_vkEnumerateInstanceVersion enumerate_instance_version =
         (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
 
@@ -325,6 +330,7 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
         snprintf(st->gpu_name, sizeof(st->gpu_name), "%s", props.deviceName);
         st->api_version = props.apiVersion;
         st->driver_version = props.driverVersion;
+        physical_vendor = props.vendorID;
     }
 
     memset(&queue_info, 0, sizeof(queue_info));
@@ -379,8 +385,11 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
         requested12.shaderOutputLayer=VK_TRUE;
         requested12.shaderOutputViewportIndex=VK_TRUE;
     }
+    if (core12_route) requested12.samplerMirrorClampToEdge=supported12.samplerMirrorClampToEdge;
     /* Extension names remain alive through vkCreateDevice. */
-    const char *device_extensions[3];
+    const char *device_extensions[5];
+    VkBool32 mirror_extension_supported = VK_FALSE, mirror_extension_enabled = VK_FALSE;
+    VkBool32 push_desc_supported = VK_FALSE, push_desc_enabled = VK_FALSE;
     VkBool32 display_timing_supported = VK_FALSE;
     VkBool32 fault_extension_supported = VK_FALSE;
     VkPhysicalDeviceFaultFeaturesEXT fault_features = {0};
@@ -394,6 +403,8 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
             extension_result = vkEnumerateDeviceExtensionProperties(st->physical, NULL, &extension_count, available);
             if (extension_result == VK_SUCCESS) for (uint32_t e=0;e<extension_count;e++) {
                 if (!strcmp(available[e].extensionName,VK_KHR_SWAPCHAIN_EXTENSION_NAME)) st->swapchain_supported=1;
+                if (!strcmp(available[e].extensionName,VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME)) mirror_extension_supported=VK_TRUE;
+                if (!strcmp(available[e].extensionName,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) push_desc_supported=VK_TRUE;
                 if (!strcmp(available[e].extensionName,VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) fault_extension_supported=VK_TRUE;
                 if (!strcmp(available[e].extensionName,VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) display_timing_supported=VK_TRUE;
             }
@@ -406,6 +417,14 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
         }
     }
     if (st->swapchain_supported) device_extensions[device_info.enabledExtensionCount++]=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    if (!requested12.samplerMirrorClampToEdge && mirror_extension_supported) {
+        device_extensions[device_info.enabledExtensionCount++]=VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME;
+        mirror_extension_enabled=VK_TRUE;
+    }
+    if (push_desc_supported && physical_vendor != 0x13b5u) {
+        device_extensions[device_info.enabledExtensionCount++]=VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+        push_desc_enabled=VK_TRUE;
+    }
     if (fault_extension_supported) {
         VkPhysicalDeviceFeatures2 fault_supported = {0};
         fault_supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -433,6 +452,20 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
         supported12.shaderOutputViewportIndex,requested12.shaderOutputViewportIndex);
 
     result = vkCreateDevice(st->physical, &device_info, NULL, &st->device);
+    if (result != VK_SUCCESS && push_desc_enabled) {
+        fprintf(stderr, "[nvn] vulkan: vkCreateDevice failed=%d; retrying without push_descriptor\n", (int)result);
+        for (uint32_t k = 0; k < device_info.enabledExtensionCount; ++k) {
+            if (!strcmp(device_extensions[k], VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+                for (uint32_t m = k + 1; m < device_info.enabledExtensionCount; ++m)
+                    device_extensions[m - 1] = device_extensions[m];
+                device_info.enabledExtensionCount--;
+                break;
+            }
+        }
+        push_desc_enabled = VK_FALSE;
+        st->device = VK_NULL_HANDLE;
+        result = vkCreateDevice(st->physical, &device_info, NULL, &st->device);
+    }
     if (result != VK_SUCCESS && st->display_timing_enabled) {
         fprintf(stderr, "[nvn] vulkan: display timing device request failed=%d; retrying original extensions\n", (int)result);
         --device_info.enabledExtensionCount;
@@ -452,6 +485,11 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
     /* vkCreateDevice succeeded with precisely this feature request. There
      * is no logical-device feature query: retain the successful request. */
     st->enabled = st->features;
+    st->sampler_mirror_clamp_enabled = requested12.samplerMirrorClampToEdge || mirror_extension_enabled;
+    st->push_descriptor_enabled = push_desc_enabled;
+    fprintf(stderr,"[nvn] vulkan: samplerMirrorClampToEdge coreSupported=%u coreRequested=%u extensionSupported=%u extensionEnabled=%u enabled=%u pushDescriptor=%u\n",
+        supported12.samplerMirrorClampToEdge,requested12.samplerMirrorClampToEdge,
+        mirror_extension_supported,mirror_extension_enabled,st->sampler_mirror_clamp_enabled,st->push_descriptor_enabled);
     fprintf(stderr, "[nvn] vulkan: display timing supported=%u enabled=%u\n",
             display_timing_supported, st->display_timing_enabled);
     st->shader_draw_parameters_enabled = draw_parameters.shaderDrawParameters;
@@ -1070,9 +1108,32 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
     return 1;
 }
 
+typedef struct {
+    nvn_device_state *device;
+    int created;
+} nvn_vulkan_live_create;
+
+static void nvn_vulkan_create_live_callback(void *window, void *opaque) {
+    nvn_vulkan_live_create *request = (nvn_vulkan_live_create *)opaque;
+    uint32_t width = 0, height = 0;
+    void *surface = NULL, *swapchain = NULL;
+    request->created = nvn_vulkan_create_window_surface(request->device, window,
+        &width, &height, &surface, &swapchain);
+}
+
+static int nvn_vulkan_create_current_window_surface(nvn_device_state *device) {
+    nvn_vulkan_live_create request = {device, 0};
+    return nso_host_native_window_use(nvn_vulkan_create_live_callback, &request) && request.created;
+}
+
 static void nvn_vulkan_destroy_window_surface(nvn_device_state *device, void *surface, void *swapchain) {
     nvn_vulkan_state *st = (nvn_vulkan_state *)device->backend_state;
     if (!st) return;
+    if ((surface && (VkSurfaceKHR)(uintptr_t)surface != st->surface) ||
+        (swapchain && (VkSwapchainKHR)(uintptr_t)swapchain != st->swapchain)) {
+        fprintf(stderr, "[nvn] vulkan: ignored stale surface teardown request\n");
+        return;
+    }
     if (st->device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(st->device);
     }
@@ -1223,6 +1284,46 @@ static int nvn_vulkan_get_device_queue(nvn_device_state *device, void **out_phys
  * the shape it has, so that nothing of the game's picture is cut away. The
  * bars that are left over are cleared, so that they do not show the picture
  * of an earlier frame. */
+static bool present_src_barrier_enabled = true;
+static uint32_t present_src_barrier_poll = 0;
+static void poll_present_src_barrier(void) {
+    if (present_src_barrier_poll++ % 30u) return;
+    const char *app_dir = getenv("FFRS_APP_FILES_DIR");
+    if (app_dir && app_dir[0]) {
+        char path[PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/gfx-src-barrier", app_dir) < (int)sizeof(path)) {
+            FILE *f = fopen(path, "rb");
+            if (f) {
+                int c = fgetc(f);
+                fclose(f);
+                bool on = c != '0';
+                if (on != present_src_barrier_enabled) {
+                    present_src_barrier_enabled = on;
+                    fprintf(stderr, "[nvn] vulkan: present source barrier %s\n", on ? "on" : "off");
+                }
+                return;
+            }
+        }
+    }
+    static const char *paths[] = {
+        "/storage/emulated/0/Android/data/org.snk.the1st/files/gfx-src-barrier",
+        "/sdcard/Android/data/org.snk.the1st/files/gfx-src-barrier",
+        "/storage/emulated/0/Android/data/org.ffrs.gamewindow/files/gfx-src-barrier",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        FILE *f = fopen(paths[i], "rb");
+        if (!f) continue;
+        int c = fgetc(f);
+        fclose(f);
+        bool on = c != '0';
+        if (on != present_src_barrier_enabled) {
+            present_src_barrier_enabled = on;
+            fprintf(stderr, "[nvn] vulkan: present source barrier %s\n", on ? "on" : "off");
+        }
+        return;
+    }
+}
+
 static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint32_t format,
                                     uint32_t width, uint32_t height, const int32_t crop[4],
                                     int32_t interval, char *reason, size_t reason_size) {
@@ -1269,9 +1370,7 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
     }
 
     if (!st->present_path_ready || st->swapchain == VK_NULL_HANDLE) {
-        uint32_t w = 0, h = 0;
-        void *surf = NULL, *sc = NULL;
-        if (!nvn_vulkan_create_window_surface(device, cur_win, &w, &h, &surf, &sc)) {
+        if (!nvn_vulkan_create_current_window_surface(device)) {
             usleep(16000);
             return NVN_PRESENT_SKIPPED; /* Wait for valid surface/swapchain */
         }
@@ -1281,12 +1380,7 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
     result = acquire_completed(st, &index, &acquire_sem);
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
         nvn_vulkan_destroy_window_surface(device, st->surface, st->swapchain);
-        cur_win = nso_host_native_window_get();
-        if (cur_win) {
-            uint32_t w = 0, h = 0;
-            void *surf = NULL, *sc = NULL;
-            nvn_vulkan_create_window_surface(device, cur_win, &w, &h, &surf, &sc);
-        }
+        nvn_vulkan_create_current_window_surface(device);
         usleep(16000);
         return NVN_PRESENT_SKIPPED; /* Frame dropped during swapchain rebuild */
     }
@@ -1304,7 +1398,20 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
         return NVN_PRESENT_FAILED;
     }
 
-    if (crop && crop[2] > 0 && crop[3] > 0) {
+    if (crop && crop[2] > 0 && crop[3] > 0 && width > 0 && height > 0) {
+        int32_t x0 = crop[0] < 0 ? 0 : crop[0];
+        int32_t y0 = crop[1] < 0 ? 0 : crop[1];
+        int32_t x1 = crop[0] + crop[2];
+        int32_t y1 = crop[1] + crop[3];
+        if (x1 > (int32_t)width) x1 = (int32_t)width;
+        if (y1 > (int32_t)height) y1 = (int32_t)height;
+        if (x1 > x0 && y1 > y0) {
+            source_x = x0;
+            source_y = y0;
+            source_w = (double)(x1 - x0);
+            source_h = (double)(y1 - y0);
+        }
+    } else if (crop && crop[2] > 0 && crop[3] > 0) {
         source_x = crop[0];
         source_y = crop[1];
         source_w = (double)crop[2];
@@ -1362,6 +1469,27 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
                          0, NULL, 1, &barrier);
 
+    poll_present_src_barrier();
+    if (present_src_barrier_enabled && image) {
+        VkImageMemoryBarrier src_barrier;
+        memset(&src_barrier, 0, sizeof(src_barrier));
+        src_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        src_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        src_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        src_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        src_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        src_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        src_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        src_barrier.image = (VkImage)(uintptr_t)image;
+        src_barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        src_barrier.subresourceRange.levelCount = 1;
+        src_barrier.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
+                             0, NULL, 1, &src_barrier);
+    }
+
     /* The letterbox bars around the picture only need to be cleared once per
      * swapchain image. Because the blit overwrites the destination rectangle on
      * every frame, the bars stay black. Clearing the whole image every frame caused
@@ -1392,6 +1520,12 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
     blit.srcOffsets[1].x = source_x + (int32_t)source_w;
     blit.srcOffsets[1].y = source_y + (int32_t)source_h;
     blit.srcOffsets[1].z = 1; /* a 2D blit has unit Z extent */
+    if (nso_host_native_window_reverse_landscape()) {
+        blit.srcOffsets[0].x = source_x + (int32_t)source_w;
+        blit.srcOffsets[0].y = source_y + (int32_t)source_h;
+        blit.srcOffsets[1].x = source_x;
+        blit.srcOffsets[1].y = source_y;
+    }
     blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     blit.dstSubresource.layerCount = 1;
     blit.dstOffsets[0].x = destination_x;

@@ -47,13 +47,21 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
     if (pitch < row_bytes) return -1;
     bl += base; uint32_t lb = nvn_tex_level_gobs(d, level) * 64;   // the row as laid out (padded in a sparse texture's tiled levels)
     if (lb < row_bytes) lb = row_bytes;
+    // A GOB contains contiguous 16-byte segments. Keep the full copies
+    // fixed-size so the compiler can inline them.
+    const uint32_t full_bytes = row_bytes & ~15u;
     for (uint32_t z = 0; z < slices; z++)
         for (uint32_t y = 0; y < rows; y++) {
             uint8_t *row = lin + ((size_t)z * rows + y) * pitch;
-            for (uint32_t x = 0; x < row_bytes; x += 16) {             // 16-byte segments: 16 bytes are contiguous within a GOB, and 16 divides all block widths
-                uint32_t n = row_bytes - x < 16 ? row_bytes - x : 16;
+            for (uint32_t x = 0; x < full_bytes; x += 16) {
                 uint8_t *p = bl + nvn_bl_offset(x, y, z, lb, rows, th, td);
-                if (to_linear) memcpy(row + x, p, n); else memcpy(p, row + x, n);
+                if (to_linear) memcpy(row + x, p, 16); else memcpy(p, row + x, 16);
+            }
+            if (full_bytes != row_bytes) {
+                uint32_t n = row_bytes - full_bytes;
+                uint8_t *p = bl + nvn_bl_offset(full_bytes, y, z, lb, rows, th, td);
+                uint8_t *tail = row + full_bytes;
+                if (to_linear) memcpy(tail, p, n); else memcpy(p, tail, n);
             }
         }
     return 0;

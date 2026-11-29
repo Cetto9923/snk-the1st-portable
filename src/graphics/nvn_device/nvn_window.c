@@ -177,12 +177,35 @@ void nvn_window_builder_set_textures(void *builder, int count, void *textures) {
     NVN_VOID_RETURN();
 }
 
+#if defined(__APPLE__)
+__attribute__((weak)) int guest_process_get_target_fps(void) { return 0; }
+#else
+extern int guest_process_get_target_fps(void) __attribute__((weak));
+#endif
+
+static int resolve_effective_present_interval(int requested_interval) {
+    int target_fps = guest_process_get_target_fps ? guest_process_get_target_fps() : 0;
+    if (target_fps <= 0) {
+        const char *env_fps = getenv("FFRS_TARGET_FPS");
+        if (env_fps && atoi(env_fps) > 0) target_fps = atoi(env_fps);
+    }
+    if (target_fps == 60) return 1;
+    if (target_fps == 40) return 1;
+    if (target_fps == 30) return 2;
+    if (target_fps > 30) return 1;
+    if (target_fps == 0) {
+        const char *env_fps = getenv("FFRS_TARGET_FPS");
+        if (env_fps && !strcmp(env_fps, "0")) return 1;
+    }
+    return requested_interval;
+}
+
 void nvn_window_builder_set_present_interval(void *builder, int interval) {
     nvn_window_builder_state *b;
     pthread_mutex_lock(&s_window_lock);
     s_window_stats.builder_calls++;
     b = window_builder_find(builder, 1);
-    if (b) b->present_interval = (uint32_t)interval;
+    if (b) b->present_interval = (uint32_t)resolve_effective_present_interval(interval);
     pthread_mutex_unlock(&s_window_lock);
     NVN_VOID_RETURN();
 }
@@ -278,6 +301,21 @@ void *nvn_window_builder_get_texture(const void *builder, int index) {
 /* The window                                                          */
 /* ------------------------------------------------------------------ */
 
+typedef struct {
+    const nvn_backend *backend;
+    uint32_t *width, *height;
+    void **surface, **swapchain;
+    void *used_window;
+    int created;
+} nvn_window_surface_request;
+
+static void nvn_window_create_with_live(void *window, void *opaque) {
+    nvn_window_surface_request *request = (nvn_window_surface_request *)opaque;
+    request->used_window = window;
+    request->created = request->backend->create_window_surface(nvn_device_state_handle(), window,
+        request->width, request->height, request->surface, request->swapchain);
+}
+
 int nvn_window_initialize(void *window, const void *builder, int flags) {
     nvn_window_builder_state *b;
     nvn_window_state *w;
@@ -329,7 +367,7 @@ int nvn_window_initialize(void *window, const void *builder, int flags) {
     }
     w->native_window = native_window;
     w->flags = (uint32_t)flags;
-    w->present_interval = b->present_interval;
+    w->present_interval = (uint32_t)resolve_effective_present_interval((int)b->present_interval);
     w->num_textures = b->num_textures;
     w->num_active_textures = b->num_active_textures;
     w->next_texture = 0;
@@ -345,9 +383,17 @@ int nvn_window_initialize(void *window, const void *builder, int flags) {
     w->swapchain = NULL;
     w->width = 0;
     w->height = 0;
-    if (native_window && backend && backend->create_window_surface) {
-        if (backend->create_window_surface(nvn_device_state_handle(), native_window, &width, &height,
-                                           &surface, &swapchain)) {
+    if (backend && backend->create_window_surface) {
+        nvn_window_surface_request request = {backend, &width, &height, &surface, &swapchain, NULL, 0};
+        int had_live = nso_host_native_window_use(nvn_window_create_with_live, &request);
+#ifndef __ANDROID__
+        if (!had_live && native_window)
+            nvn_window_create_with_live(native_window, &request);
+#else
+        (void)had_live;
+#endif
+        if (request.used_window) native_window = request.used_window;
+        if (request.created) {
             w->surface = surface;
             w->swapchain = swapchain;
             w->width = width;
@@ -444,7 +490,7 @@ void nvn_window_set_present_interval(void *window, int interval) {
     nvn_window_state *w;
     pthread_mutex_lock(&s_window_lock);
     w = window_find(window, 1);
-    if (w) w->present_interval = (uint32_t)interval;
+    if (w) w->present_interval = (uint32_t)resolve_effective_present_interval(interval);
     pthread_mutex_unlock(&s_window_lock);
     NVN_VOID_RETURN();
 }
@@ -510,7 +556,9 @@ int nvn_window_acquire_texture(void *window, void *available_sync, int *texture_
     pthread_mutex_lock(&s_window_lock);
     w = window_find(window, 0);
     count = w ? (w->num_active_textures ? w->num_active_textures : w->num_textures) : 0;
-    if (!w || !w->swapchain || !count || count > w->num_textures ||
+    /* Guest textures remain GPU-owned resources while Android replaces its
+     * Surface. The presentation backend handles the missing platform path. */
+    if (!w || !count || count > w->num_textures ||
         count > NVN_WINDOW_MAX_TEXTURES) {
         pthread_mutex_unlock(&s_window_lock);
         return 1; /* NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR */
@@ -523,10 +571,32 @@ int nvn_window_acquire_texture(void *window, void *available_sync, int *texture_
     uint64_t prev_fence = w->texture_fences[index];
     pthread_mutex_unlock(&s_window_lock);
 
+    static int s_pipelined_sync = -1;
+    if (s_pipelined_sync < 0) {
+        FILE *f = NULL;
+        const char *app_dir = getenv("FFRS_APP_FILES_DIR");
+        if (app_dir && app_dir[0]) {
+            char marker[512];
+            if (snprintf(marker, sizeof(marker), "%s/gfx-pipelined-sync", app_dir) < (int)sizeof(marker))
+                f = fopen(marker, "rb");
+        }
+        if (!f) f = fopen("/storage/emulated/0/Android/data/org.snk.the1st/files/gfx-pipelined-sync", "rb");
+        if (!f) f = fopen("/sdcard/Android/data/org.snk.the1st/files/gfx-pipelined-sync", "rb");
+        if (!f) f = fopen("/storage/emulated/0/Android/data/org.ffrs.gamewindow/files/gfx-pipelined-sync", "rb");
+        s_pipelined_sync = 0;
+        if (f) {
+            s_pipelined_sync = (fgetc(f) != '0');
+            fclose(f);
+        }
+        fprintf(stderr, "[nvn] pipelined acquire sync = %d (marker gfx-pipelined-sync)\n", s_pipelined_sync);
+    }
+
     /* If this texture was previously presented, wait only for that texture's fence;
-     * otherwise wait for any prior submission to ensure initial readiness. */
+     * otherwise wait for any prior submission to ensure initial readiness.
+     * When pipelined sync is enabled and available_sync is provided, do not stall
+     * the CPU thread here; available_sync carries wait_fence for queue synchronization. */
     uint64_t wait_fence = prev_fence > 0 ? prev_fence : nvn_engine_last_fence();
-    if (wait_fence > 0 && !nvn_engine_wait(wait_fence, UINT64_MAX)) return 1;
+    if ((!s_pipelined_sync || !available_sync) && wait_fence > 0 && !nvn_engine_wait(wait_fence, UINT64_MAX)) return 1;
 
     pthread_mutex_lock(&s_window_lock);
     w = window_find(window, 0);
@@ -538,7 +608,13 @@ int nvn_window_acquire_texture(void *window, void *available_sync, int *texture_
     pthread_mutex_unlock(&s_window_lock);
 
     *texture_index = index;
-    if (available_sync) nvn_sync_family_fence(available_sync);
+    if (available_sync) {
+        if (s_pipelined_sync) {
+            nvn_sync_family_set_fence_value(available_sync, wait_fence);
+        } else {
+            nvn_sync_family_fence(available_sync);
+        }
+    }
     static unsigned s_acq_log = 0;
     if (s_acq_log++ < 20) {
         fprintf(stderr, "[nvn] nvnWindowAcquireTexture: window=%p sync=%p -> guest texture %d/%u (fence=%" PRIu64 ")\n",

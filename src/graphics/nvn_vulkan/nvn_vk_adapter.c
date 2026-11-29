@@ -79,7 +79,8 @@ int xbg_vk_initialize(const xbg_vk_config *config, char *error, size_t bytes) {
     if (r) return r;
     r = xbg_game_set_sampler_mirror_clamp_to_edge(config->sampler_mirror_clamp_to_edge);
     if (r) {
-        xbg_game_shutdown();
+        const int cleanup = xbg_game_shutdown();
+        if (cleanup) vk_die("Vulkan initialization failed init=%d cleanup=%d; retained device requires process exit", r, cleanup);
         return r;
     }
     g_config = *config;
