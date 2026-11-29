@@ -157,7 +157,11 @@ static int thread_exit_key_created = 0;
 
 /* The runtime drains guest TLS destructors while guest TLS/OS records are
  * still bound. Native unit-test callbacks keep their ordinary host ABI. */
+#ifdef __APPLE__
+__attribute__((weak)) int guest_process_invoke_thread_exit(nso_cxa_callback fn,void *arg) { (void)fn;(void)arg;return 0; }
+#else
 extern int guest_process_invoke_thread_exit(nso_cxa_callback,void *) __attribute__((weak));
+#endif
 static void thread_exit_destructor(void *data) {
     struct thread_exit_state *st = (struct thread_exit_state *)data;
     if (!st) return;

@@ -1659,3 +1659,18 @@ root已收取T93缓存兼容组件证据，现派原代理按T92冻结发布源�
 ### T93完整内部候选交回
 
 APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-internal-arm64.apk，3761668B，SHAdc98f287f5e0281f16b322643065c1d1bffa7a562245594f9a95583ae567a256。构建退出0，code9/签名/非native条目与T92相同，仅native SO变化。首次组装遗漏stb依赖已从冻结源补齐，原失败日志保留。未操作设备，原发布和共享源码摘要复核保持，完整游戏与原机验收继续开放。用户新报荣耀主库新建严重卡顿，root另有专责代理查KIT启动路径，T93不作为该问题已修复结论。
+
+## 2026-11-29 T94 跨设备兼容性整合与诊断报告（分支 `task/T94-unified-v2`）
+
+- **目标与工作区**：在 `/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2` (`task/T94-unified-v2`) 对齐 FFRS v1.2.1/v1.2.2 已验证修复，补齐《空之轨迹 the 1st》多设备防闪退、画面修复、帧率/内存治理，并新增用户可导出崩溃诊断报告功能（`DiagnosticReport` + `ReportActivity`）。基线仓 `/Users/yuyan9923/GitHub/ff-resonance-honor-gtpro` 保持只读未改。
+- **已集成内容**：
+  1. **Android UI 与诊断报告**：`DiagnosticReport.java`、`ReportActivity.java`、`SaveExporter.java`、`SaveRestorer.java`、`DeviceProfile.java`、`GameActivity.java`、`GameWindowNative.java`、`AndroidManifest.xml` 与 `build_game_window_apk.sh`；支持采集设备型号/SoC/Android 版本、崩溃/退出日志（`guest_boot.log` + `.prev`）、环境与性能开关状态，并在设置菜单/崩溃后一键查看、复制或导出 `.txt` 报告；同时补齐 `assets/snk-cheats.json`（59,164 B）。
+  2. **Runtime P0**：`rb_tree.h`、`heap_owner.{h,c}`、`address_region.{h,c}`、`guest_pages.c`（16KB 子页共享）、`guest_os_tls.c`、`native_window.{h,c}`（反向横屏 + 生命周期）、`nso_boot.c`、`movie_decoder.cpp`（`c2.android.avc.decoder`）、`guest_process.c`（`0x3553b0` 门控 + `heap_owner` + `guest_process_{set,get}_target_fps`）、`nso_host.c`（拓扑亲和/文件引用计数/安全 bucket 退休/120Hz 节拍）、`audio_bridge.c`、`snk_hle.{h,c}`（`nn::swkbd` 软键盘子系统 + `snk_swkbd_{set,get}_custom_text`）、macOS 主机兼容适配（`nso_loader.c`、`mutex.c`、`exit_registry.c`）。
+  3. **Vulkan / NVN 兼容层与性能治理**：集成 `xbg_spirv_{narrow,precise,integer_buffer,typed_storage,vertex_input,linear_sample,sample_usage,depth,indirect_instances}.h`、`third_party/droidplay/`、`xbg_memory_pressure.h`、`xbg_warm_flush.h`、`xbg_readback_retire.h`、`xbg_event_retire.h`、`xbg_surface_lifecycle.h` 与 `nvn_device/` 更新；合入 Mali 管线互斥与 resilient 创建、`VK_ERROR_UNKNOWN` 管线缓存自愈、`acquire_descriptors` 生命周期防 UAF、Push Descriptor 绑定与 Adreno 735 兼容门控、targeted readback 退休、内存压力回收（`reclaim_memory_caches` / `maintain_memory_pressure` / `xbg_request_memory_trim`）、`gfx_aff_*` 工作线程亲和绑核与平滑帧间隔节奏（`xbg_game_set_frame_rate` / `xbg_game_set_focus` / `xbg_frame_pace`）；完整导出全部 22 个 `Java_org_snk_the1st_GameWindowNative_*` JNI 接口。
+- **验证结果（仅陈述本轮实测输出）**：
+  - `python3 scripts/verify_host.py --runtime-contracts`：19 项主机构建与合约检查全部 `passed=True`（`nvn-build`、`nvn-tests`、`nvn-coverage`、`loader-build`、`mutex`、`address-region`、`guest-tls`、`exit-registry`、`probe`）；工作区内无本地 `.local/uncompressed/main.bin` 时 `module-load-info` 报 absent-blocked。
+  - `tests/native`：`Ran 61 tests` (`OK (skipped=1)`)；`tests/extract`：`Ran 4 tests` (`OK`)。
+  - `bash scripts/android/build_game_window_apk.sh`：exit `0`，生成 `/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2/.local/android-apk/snk-the1st-game-window-debug.apk`（SHA-256 `bf95988b93c5b4b3a33a6b2ae7571e4288da27e0a275c212038463915c014dfd`）。
+  - `apksigner verify --verbose`：通过（Scheme v3 `true`）；`aapt2 dump badging`：包名 `org.snk.the1st.gamewindow`，`versionCode='10'`，`versionName='1.0.8-unified'`，`arm64-v8a`；`unzip -l` 确认含 `assets/snk-cheats.json`（59,164 B）、`classes.dex`（199,340 B）、`lib/arm64-v8a/libffrs_game_window.so`（13,335,952 B）；`llvm-readelf -l` 确认全部 `LOAD` 段对齐 `0x4000`（16KB）；`llvm-nm -D` 确认全部 22 个 JNI 导出符号存在。
+  - `NOT_RUN`：真机安装与多设备实机运行验证（本机当前无 ADB 连接设备）。
+  - 下一步：真机连接后使用 `adb -s <serial> install -r .local/unified-v2/.local/android-apk/snk-the1st-game-window-debug.apk` 验证首次启动、画面渲染、帧率稳定性及设置内崩溃诊断报告导出。

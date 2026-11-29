@@ -679,6 +679,11 @@ static size_t safe_read_mem(uintptr_t addr, void *dst, size_t n) {
 }
 extern int xbg_evguard_fault(void *address, int is_write, void *context) __attribute__((weak));
 extern int xbg_dirty_fault(void *address, int is_write) __attribute__((weak));
+#ifdef __APPLE__
+__attribute__((weak)) void snk_hle_dump_allocators(void) {}
+#else
+extern void snk_hle_dump_allocators(void) __attribute__((weak));
+#endif
 
 static void fault_handler(int sig,siginfo_t *si,void *context) {
     ucontext_t *u=context;
@@ -772,7 +777,6 @@ static void fault_handler(int sig,siginfo_t *si,void *context) {
                     regs[8], next, prev);
     }
     {
-        extern void snk_hle_dump_allocators(void) __attribute__((weak));
         if (snk_hle_dump_allocators) snk_hle_dump_allocators();
     }
     for(int depth=0;depth<16 && stack_hi>=16 && !(fp&15) && fp>=stack_lo && fp<=stack_hi-16;depth++) {

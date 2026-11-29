@@ -228,7 +228,9 @@ static struct condition_entry *condition_borrow(void *object, int create) {
         pthread_condattr_t attr;
         int error = pthread_condattr_init(&attr);
         if (error) fatal("condition attributes", error);
+#ifndef __APPLE__
         if (!error) error = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
         if (!error) error = pthread_cond_init(&entry->native, &attr);
         pthread_condattr_destroy(&attr);
         if (error) fatal("condition init", error);
@@ -272,7 +274,11 @@ static bool condition_wait(void *object, void *mutex, int timed, int64_t nanosec
     struct thread_identity *identity = current_identity();
     struct timespec deadline;
     if (timed) {
+#ifdef __APPLE__
+        if (clock_gettime(CLOCK_REALTIME, &deadline)) fatal("condition clock", errno);
+#else
         if (clock_gettime(CLOCK_MONOTONIC, &deadline)) fatal("condition clock", errno);
+#endif
         if (nanoseconds > 0) {
             deadline.tv_sec += nanoseconds / INT64_C(1000000000);
             deadline.tv_nsec += nanoseconds % INT64_C(1000000000);

@@ -2938,7 +2938,7 @@ struct Shader {std::string key;std::string identity;uint32_t stage;VkShaderModul
             }
         }
     }
-    struct IntegerTexSlot{const std::map<int,RegisteredTexture> *table=nullptr;int id=0;const RegisteredTexture *record=nullptr;};
+    struct IntegerTexSlot{const std::unordered_map<int,RegisteredTexture> *table=nullptr;int id=0;const RegisteredTexture *record=nullptr;};
     mutable IntegerTexSlot integer_texture_cache[32]{};
     mutable IntegerTexSlot integer_texture_cache2[32]{};
     struct FloatBufferTarget{uint16_t binding_idx=0;bool integer_candidate=false;};
@@ -3098,7 +3098,7 @@ void validate_capabilities(const std::vector<uint32_t> &w,uint32_t stage){
 // (DM_GFX_QUAD_DERIVATIVES, which the Android app sets to 1; marker gfx-quad-derivatives = 1 / 0).
 bool quad_derivatives=false;std::atomic<uint64_t> quad_rewrites{0};
 void quad_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
-    const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);
+    const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;
     if(!quad_derivatives || stage!=4 || !is_adreno)return;
     std::vector<uint32_t> out;xbg_spirv_quad_stats counts;
     size_t k=xbg_spirv_quad_derivatives(words.data(),words.size(),out,&counts);
@@ -3117,7 +3117,7 @@ void quad_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,co
 // wider than 32 lanes.
 bool warp32=false;std::atomic<uint64_t> warp_rewrites{0};
 void warp_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
-    const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);
+    const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;
     if(!warp32 || stage!=5 || subgroup.subgroupSize<=32 || !is_adreno)return;
     std::vector<uint32_t> out;size_t k=xbg_spirv_warp32(words.data(),words.size(),subgroup.subgroupSize,out);
     if(k){
@@ -3592,12 +3592,12 @@ VkFormat texel_binding_format(const RegisteredTexture &registered,const xbg_shad
     }
     return result;
 }
-VkFormat integer_buffer_binding_format(const Shader &shader,const xbg_shader_binding &binding,const std::map<int,RegisteredTexture> *table_override=nullptr){
+VkFormat integer_buffer_binding_format(const Shader &shader,const xbg_shader_binding &binding,const std::unordered_map<int,RegisteredTexture> *table_override=nullptr){
     if(binding.type!=VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || !binding.count || binding.count>256 ||
        (binding.source!=XBG_SOURCE_TEXTURE && binding.source!=XBG_SOURCE_IMAGE) || !state.texture_pool.pool)return VK_FORMAT_UNDEFINED;
     const unsigned limit=binding.source==XBG_SOURCE_IMAGE?16u:256u;
     if(binding.slot>=limit || binding.count>limit-binding.slot)return VK_FORMAT_UNDEFINED;
-    const std::map<int,RegisteredTexture> *table_ptr=table_override;
+    const std::unordered_map<int,RegisteredTexture> *table_ptr=table_override;
     if(!table_ptr){
         auto pool=textures.find(pool_key(&state.texture_pool));
         table_ptr=&(pool==textures.end()?legacy_textures:pool->second);
@@ -8928,7 +8928,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         // halo in the real scene. Keep the existing end-pass/barrier path.
         const char *tablet=getenv("FFRS_PROFILE_TABLET");
         const bool is_adreno=properties.vendorID==0x5143 ||
-                             (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);
+                             strstr(properties.deviceName,"Adreno")!=nullptr;
         bool honor=tablet && tablet[0]=='1' && properties.vendorID==0x5143 &&
                    !strcmp(properties.deviceName,"Adreno (TM) 735");
         honor_radix_sync=is_adreno;
@@ -8945,7 +8945,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {
         const char *tablet = getenv("FFRS_PROFILE_TABLET");
         const bool is_adreno = properties.vendorID == 0x5143 ||
-                               (properties.deviceName && strstr(properties.deviceName, "Adreno") != nullptr);
+                               strstr(properties.deviceName, "Adreno") != nullptr;
         honor_inline_enabled = tablet && tablet[0] == '1' && is_adreno;
         if (honor_inline_enabled) {
             std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
@@ -8985,7 +8985,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-mode";FILE *m=fopen(marker.c_str(),"rb");sync_mode=false;if(m){sync_mode=fgetc(m)=='1';fclose(m);}}
      {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=rg_profile?2:0;if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *rb=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-readback-retire").c_str(),"rb");readback_retire_targeted=true;if(rb){readback_retire_targeted=fgetc(rb)!='0';fclose(rb);}xbg_logf("NVN readback retirement targeted=%d (marker gfx-readback-retire)",int(readback_retire_targeted));}{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=rg_profile;if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since && nvn_dirty_tracked && nvn_dirty_protect && nvn_dirty_now));}
      {FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-tex-dirty").c_str(),"rb");tex_dirty=rg_profile;if(v){tex_dirty=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_TEX_DIRTY"))tex_dirty=atoi(e)!=0;
-      xbg_logf("NVN texture checks through the dirty tracker=%d (marker gfx-tex-dirty)",int(tex_dirty));}{const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-native-bc").c_str(),"rb");native_bc=false;if(b){native_bc=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NATIVE_BC")){native_bc=is_adreno && atoi(e)!=0;}else if(is_adreno){const VkFormatFeatureFlags need_bc=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;VkFormatProperties bcp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,VK_FORMAT_BC7_UNORM_BLOCK,&bcp);native_bc=(bcp.optimalTilingFeatures&need_bc)==need_bc;}xbg_logf("NVN native BC textures=%d (marker gfx-native-bc)",int(native_bc));}
+      xbg_logf("NVN texture checks through the dirty tracker=%d (marker gfx-tex-dirty)",int(tex_dirty));}{const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-native-bc").c_str(),"rb");native_bc=false;if(b){native_bc=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NATIVE_BC")){native_bc=is_adreno && atoi(e)!=0;}else if(is_adreno){const VkFormatFeatureFlags need_bc=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;VkFormatProperties bcp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,VK_FORMAT_BC7_UNORM_BLOCK,&bcp);native_bc=(bcp.optimalTilingFeatures&need_bc)==need_bc;}xbg_logf("NVN native BC textures=%d (marker gfx-native-bc)",int(native_bc));}
      {FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-noload").c_str(),"rb");noload_enabled=false;if(b){noload_enabled=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NOLOAD"))noload_enabled=atoi(e)!=0;xbg_logf("NVN proven full-overwrite first draws skip the color load=%d (marker gfx-noload; A/B target noload)",int(noload_enabled));}{FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-bright").c_str(),"rb");bright::enabled=true;if(q){bright::enabled=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_BRIGHT"))bright::enabled=atoi(e)!=0;xbg_logf("NVN 3D brightening=%d (marker gfx-bright; A/B target bright)",int(bright::enabled));}{FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-perf-sample").c_str(),"rb");perf_sample=rg_profile?0:32;if(m){if(fscanf(m,"%u",&perf_sample)!=1)perf_sample=32;fclose(m);}else if(const char *e=getenv("DM_GFX_PERF_SAMPLE"))perf_sample=unsigned(atoi(e));perf_frame_timed=perf_sample!=0;perf_timed_frames=0;xbg_logf("NVN perf timing every %u frames (marker gfx-perf-sample; 0 = off)",perf_sample);}}
     draw_base_instance=0;for(auto &row:driver_cache)for(auto &cache:row)cache.key={};
     for(auto &sl:slots)sl=Slot{};slot_index=0;pass_prof_enabled=false;pass_prof_next=300;pass_prof_period=600;pass_prof_until=UINT64_MAX;pass_prof_frame=UINT64_MAX;pass_prof_draws=0;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;perf=Perf{};for(auto &c:perf_timing_before)c=XbgCpuTiming::Counter{};static_arena.cached=false;support_static.clear();format_property_cache.clear();format_property3_cache.clear();for(auto &k:format_flat_known)k=false;for(auto &k:format_flat3_known)k=false;
@@ -9003,9 +9003,9 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      if(q){narrow_subgroups=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_NARROW_SUBGROUPS"))narrow_subgroups=atoi(e)!=0;
      else if(subgroup.subgroupSize<32)narrow_subgroups=true;
      xbg_logf("NVN narrow subgroup shuffles=%d subgroup=%u (marker gfx-narrow-subgroups)",int(narrow_subgroups),subgroup.subgroupSize);}
-    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-quad-derivatives").c_str(),"rb");quad_derivatives=false;
+    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-quad-derivatives").c_str(),"rb");quad_derivatives=false;
      if(q){quad_derivatives=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_QUAD_DERIVATIVES"))quad_derivatives=atoi(e)!=0;else if(is_adreno)quad_derivatives=true;xbg_logf("NVN quad shuffles to fine derivatives=%d (marker gfx-quad-derivatives)",int(quad_derivatives));}
-    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');const bool is_adreno=properties.vendorID==0x5143 || (properties.deviceName && strstr(properties.deviceName,"Adreno")!=nullptr);FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-warp32").c_str(),"rb");warp32=false;
+    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-warp32").c_str(),"rb");warp32=false;
      if(q){warp32=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_WARP32"))warp32=atoi(e)!=0;
      else if(is_adreno && subgroup.subgroupSize>32)warp32=true;
      xbg_logf("NVN 32-lane warps in wider subgroups=%d subgroup=%u (marker gfx-warp32)",int(warp32),subgroup.subgroupSize);}
