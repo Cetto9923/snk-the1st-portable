@@ -33,6 +33,9 @@ public final class DataBundleInstaller implements Runnable {
     public volatile long done, total;
     public volatile File root;
     private volatile boolean cancel;
+    // Main-thread only: a resume while a directory scan is running is replayed once.
+    private boolean pendingDirectoryRescan;
+    private volatile boolean initialized;
     private NativeDataBundle.Contract contract;
     private final ArrayList<File> stores = new ArrayList<File>();
     private int selected;
@@ -62,7 +65,10 @@ public final class DataBundleInstaller implements Runnable {
     }
     public void attach(Listener value) { listener = value; }
     public void detach(Listener value) { if (listener == value) listener = null; }
-    @Override public void run() { if (listener != null) listener.onDataStateChanged(); }
+    @Override public void run() {
+        if (!busy && pendingDirectoryRescan) { rescanDirectory(); return; }
+        if (listener != null) listener.onDataStateChanged();
+    }
     private void changed() { main.removeCallbacks(this); main.post(this); }
 
     private static String hash(InputStream input) throws Exception {
@@ -95,7 +101,7 @@ public final class DataBundleInstaller implements Runnable {
         try (ZipFile apk = new ZipFile(context.getApplicationInfo().sourceDir);
              InputStream in = apk.getInputStream(apk.getEntry("lib/arm64-v8a/libffrs_game_window.so"))) { nativeSha = hash(in); }
         contract = new NativeDataBundle.Contract(nativeSha, spec.getString("index_sha256"), required);
-        if (directoryMode) { scanDirectory(); return; }
+        if (directoryMode) { initialized = true; scanDirectory(); return; }
         for (File ext : context.getExternalFilesDirs(null)) {
             if (ext != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(ext)))
                 stores.add(new File(ext, "hnl-data-v1"));
@@ -108,6 +114,7 @@ public final class DataBundleInstaller implements Runnable {
             if (!store.isDirectory() && !store.mkdirs()) continue;
             if (store.getUsableSpace() > most) { most = store.getUsableSpace(); selected = i; }
         }
+        initialized = true;
         message = "请选择与 APK 同目录的 .hnldata 数据包。导入期间请保持本页在前台。\n可取消；重新选同一包可继续校验导入。";
         for (File store : stores) {
             if (!store.getAbsolutePath().equals(remembered)) continue;
@@ -144,16 +151,31 @@ public final class DataBundleInstaller implements Runnable {
             }
         }
         ArrayList<File> result = new ArrayList<File>();
-        String[] common = {"HandheldNativeLab/data", "Games/HandheldNativeLab/data", "Download/HandheldNativeLab/data"};
+        String[] common = {
+                "HandheldNativeLab/data", "Games/HandheldNativeLab/data", "Download/HandheldNativeLab/data",
+                "SNK", "Games/SNK", "Download/SNK"
+        };
         for (File volume : volumes) for (String child : common) result.add(new File(volume, child));
         for (File ext : context.getExternalFilesDirs(null)) if (ext != null) result.add(new File(ext, "game"));
         return result;
     }
     public void rescanDirectory() {
-        if (!directoryMode || busy || contract == null || root != null) return;
+        if (!directoryMode || root != null) return;
+        if (busy) { pendingDirectoryRescan = true; return; }
+        if (!initialized) { retryInitialization(); return; }
+        pendingDirectoryRescan = false;
         busy = true; cancel = false; done = 0;
         message = "正在查找已拷贝的游戏目录…"; changed();
         new Thread(new Job(this, 3, null), "hnl-directory-check").start();
+    }
+    public boolean needsInitialization() { return managed && !initialized; }
+    public void retryInitialization() {
+        if (!managed || busy || initialized) return;
+        pendingDirectoryRescan = false;
+        contract = null; stores.clear(); selected = 0;
+        busy = true; cancel = false; done = 0;
+        message = "正在重新检查应用数据…"; changed();
+        new Thread(new Job(this, 0, null), "hnl-data-check").start();
     }
     private void scanDirectory() throws Exception {
         ArrayList<File> paths = directoryCandidates();
@@ -234,10 +256,10 @@ public final class DataBundleInstaller implements Runnable {
         runtimeRoot = runtime;
         data = runtime;
         // Match the frozen runtime profile; do not import diagnostic flags from archives.
-        marker(data, "gfx-target-fps", "30\n"); marker(data, "gfx-fence-spin-us", "0\n");
-        marker(data, "gfx-legacy-waitall", "0\n"); marker(data, "gfx-async-pipelines", "0\n");
-        marker(data, "gfx-depth-aspect", "1\n"); marker(data, "gfx-audio-paced-transport", "1\n");
-        marker(data, "gfx-codex-audio-dump", "0\n"); marker(data, "gfx-codex-frame-metrics", "1\n");
+        marker(data, "gfx-target-fps", "0\n"); marker(data, "gfx-fence-spin-us", "0\n");
+        marker(data, "gfx-legacy-waitall", "0\n"); marker(data, "gfx-async-pipelines", "1\n");
+        marker(data, "gfx-depth-aspect", "auto\n"); marker(data, "gfx-audio-paced-transport", "1\n");
+        marker(data, "gfx-codex-audio-dump", "0\n"); marker(data, "gfx-codex-frame-metrics", "0\n");
         // Only an APK contract that names the archive may enable the native fallback.
         marker(data, "gfx-shader-archive", contract.required.containsKey("shaders.hnla") ? "1\n" : "0\n");
     }

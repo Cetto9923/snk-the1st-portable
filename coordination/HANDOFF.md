@@ -1670,7 +1670,8 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - **验证结果（仅陈述本轮实测输出）**：
   - `python3 scripts/verify_host.py --runtime-contracts`：19 项主机构建与合约检查全部 `passed=True`（`nvn-build`、`nvn-tests`、`nvn-coverage`、`loader-build`、`mutex`、`address-region`、`guest-tls`、`exit-registry`、`probe`）；工作区内无本地 `.local/uncompressed/main.bin` 时 `module-load-info` 报 absent-blocked。
   - `tests/native`：`Ran 61 tests` (`OK (skipped=1)`)；`tests/extract`：`Ran 4 tests` (`OK`)。
-  - `bash scripts/android/build_game_window_apk.sh`：exit `0`，生成 `/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2/.local/android-apk/snk-the1st-game-window-debug.apk`（SHA-256 `bf95988b93c5b4b3a33a6b2ae7571e4288da27e0a275c212038463915c014dfd`）。
+  - `bash scripts/android/build_game_window_apk.sh`：exit `0`，生成 `/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2/.local/android-apk/snk-the1st-game-window-debug.apk`（SHA-256 `8ee62f37013a9899809161671510fa816a542464c293824ebeced0d3bc413615`）。
+  - 交互与生命周期对齐 FFRS：`GuestStartState.java`、`GuestWatch` 异常退出监听与诊断报告引导、`CheatMenu.showDialog` 全部弹窗物理手柄导航、`ensureDefaultMarkers()`、`declareSurfaceFrameRate()` 无缝刷新率协商、`DataBundleInstaller` 重扫描补偿与 `"SNK"` 目录搜索、`surfaceOwner` 生命周期防护。
   - `apksigner verify --verbose`：通过（Scheme v3 `true`）；`aapt2 dump badging`：包名 `org.snk.the1st.gamewindow`，`versionCode='10'`，`versionName='1.0.8-unified'`，`arm64-v8a`；`unzip -l` 确认含 `assets/snk-cheats.json`（59,164 B）、`classes.dex`（199,340 B）、`lib/arm64-v8a/libffrs_game_window.so`（13,335,952 B）；`llvm-readelf -l` 确认全部 `LOAD` 段对齐 `0x4000`（16KB）；`llvm-nm -D` 确认全部 22 个 JNI 导出符号存在。
   - `NOT_RUN`：真机安装与多设备实机运行验证（本机当前无 ADB 连接设备）。
   - 下一步：真机连接后使用 `adb -s <serial> install -r .local/unified-v2/.local/android-apk/snk-the1st-game-window-debug.apk` 验证首次启动、画面渲染、帧率稳定性及设置内崩溃诊断报告导出。

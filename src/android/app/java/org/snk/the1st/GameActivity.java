@@ -101,14 +101,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Button importButton, storageButton, recoverButton, cancelButton;
     private static File liveSaveRoot;
     private static final int PICK_DATA_BUNDLE = 4701;
-    private static boolean guestStartedProcess;
+    private static final GuestStartState GUEST_START = new GuestStartState();
     private static int runningRenderHeight;
-    private boolean guestStarted, surfaceReady;
+    private boolean guestStarted, guestStartFailed, surfaceReady;
+    private int guestTerminalState;
     private static WeakReference<GameActivity> currentActivity = new WeakReference<GameActivity>(null);
+    private static WeakReference<GameActivity> surfaceOwner = new WeakReference<GameActivity>(null);
     private DeviceProfile selectedDeviceProfile;
     private AudioManager audioManager;
     private final AudioDeviceCallback audioCallback = new GameAudioDeviceCallback();
     private final Handler guestWatchHandler = new Handler(Looper.getMainLooper());
+    private final Runnable guestWatch = new GuestWatch(this);
     private boolean fpsVisible;
     private boolean reverseLandscape;
     private String fpsLabel = "FPS …";
@@ -745,7 +748,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 names[i] = ctls[i].name;
                 chosen[i] = ctls[i].visible;
             }
-            new AlertDialog.Builder(owner)
+            CheatMenu.showDialog(new AlertDialog.Builder(owner)
                     .setTitle("显示的虚拟按键")
                     .setMultiChoiceItems(names, chosen, (dialog, which, checked) -> chosen[which] = checked)
                     .setNegativeButton("取消", null)
@@ -754,7 +757,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                         for (int i = 0; i < ctls.length; i++) ctls[i].visible = chosen[i];
                         saveConfig();
                         invalidate();
-                    }).show();
+                    }));
         }
 
         private boolean onMenuTouch(MotionEvent e) {
@@ -1081,6 +1084,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         discoverPad();
         if (!guestStarted && dataInstaller != null) dataInstaller.rescanDirectory();
         if (!guestStarted) recheckGame();
+        if (guestStarted) startGuestWatch();
         GameWindowNative.setFocusState(hasWindowFocus() ? 1 : 2);
     }
 
@@ -1088,6 +1092,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         Log.i(TAG, "lifecycle onPause");
         resumed = false;
         guestWatchHandler.removeCallbacks(fpsUpdate);
+        guestWatchHandler.removeCallbacks(guestWatch);
         guestWatchHandler.removeCallbacks(padShortcutDispatch);
         padShortcut.reset();
         clearPhysicalInputs();
@@ -1102,7 +1107,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         currentActivity = new WeakReference<GameActivity>(this);
-        guestStarted = guestStartedProcess;
+        int startState = GUEST_START.get();
+        guestStarted = startState == GuestStartState.STARTING || startState == GuestStartState.STARTED;
+        guestStartFailed = startState == GuestStartState.FAILED;
+        ensureDefaultMarkers();
         restoreScreenOrientation();
         fpsVisible = getPreferences(MODE_PRIVATE).getBoolean("show_fps", false);
         GameWindowNative.setFramePacingActivity(this);
@@ -1211,7 +1219,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 RENDER_HEIGHT_CHOICES, selectedRenderHeight());
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
-        new AlertDialog.Builder(this)
+        CheatMenu.showDialog(new AlertDialog.Builder(this)
                 .setTitle("画质与帧率")
                 .setView(scroll)
                 .setNegativeButton("取消", null)
@@ -1232,26 +1240,86 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                         if (surface_view != null) applySurfaceFrameRate(surface_view.getHolder().getSurface());
                     }
                     if (guestStarted && height != runningRenderHeight) {
-                        new AlertDialog.Builder(this).setTitle("重开游戏后应用画质")
+                        CheatMenu.showDialog(new AlertDialog.Builder(this).setTitle("重开游戏后应用画质")
                                 .setMessage("请先在游戏内保存进度。保存后退出并重新打开应用。")
                                 .setNegativeButton("稍后退出", null)
                                 .setPositiveButton("退出游戏", (confirm, action) -> {
                                     finishAndRemoveTask();
                                     android.os.Process.killProcess(android.os.Process.myPid());
-                                }).show();
+                                }));
                     }
-                }).show();
+                }));
+    }
+
+    private static void writeMarkerIfMissing(File marker, String value) {
+        if (marker == null || marker.exists()) return;
+        File parent = marker.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return;
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write(value.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) { }
+    }
+
+    private void ensureDefaultMarkers() {
+        File dir = getExternalFilesDir(null);
+        if (dir == null) return;
+        writeMarkerIfMissing(new File(dir, "gfx-legacy-waitall"), "0\n");
+        writeMarkerIfMissing(new File(dir, "gfx-readback-cached"), "1\n");
+        writeMarkerIfMissing(new File(dir, "gfx-depth-aspect"), "auto\n");
+        writeMarkerIfMissing(new File(dir, "gfx-async-pipelines"), "0\n");
+        writeMarkerIfMissing(new File(dir, "gfx-fence-spin-us"), "0\n");
+        writeMarkerIfMissing(new File(dir, "gfx-audio-paced-transport"), "1\n");
+        writeMarkerIfMissing(new File(dir, "gfx-codex-audio-dump"), "0\n");
+        writeMarkerIfMissing(new File(dir, "gfx-codex-frame-metrics"), "0\n");
+        writeMarkerIfMissing(new File(dir, "gfx-surface-frame-rate"), "1\n");
+    }
+
+    private int requestedDisplayHzMarker() {
+        File dir = getExternalFilesDir(null);
+        if (dir == null) return 0;
+        try (Scanner input = new Scanner(new File(dir, "gfx-display-hz"))) {
+            if (input.hasNextInt()) {
+                int value = input.nextInt();
+                if (value >= 0 && value <= 240) return value;
+            }
+        } catch (Exception ignored) { }
+        return 0;
+    }
+
+    private boolean surfaceFrameRateDeclarationEnabled() {
+        File dir = getExternalFilesDir(null);
+        if (dir == null) return true;
+        try (FileInputStream marker = new FileInputStream(new File(dir, "gfx-surface-frame-rate"))) {
+            return marker.read() != '0';
+        } catch (IOException ignored) {
+            return true;
+        }
     }
 
     private void applySurfaceFrameRate(Surface surface) {
         if (surface == null || !surface.isValid()) return;
-        if (Build.VERSION.SDK_INT >= 30 && requestedDisplayHz > 0.0f) {
-            try {
-                surface.setFrameRate(requestedDisplayHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
-                Log.i(TAG, "surface_frame_rate_request: hz=" + requestedDisplayHz);
-            } catch (IllegalArgumentException e) {
-                Log.w(TAG, "surface_frame_rate_request rejected", e);
+        if (!surfaceFrameRateDeclarationEnabled()) return;
+        float targetHz = requestedDisplayHzMarker();
+        if (targetHz <= 0.0f) {
+            int targetFps = requestedGameFps();
+            if (targetFps == 30 || targetFps == 40 || targetFps == 60) {
+                targetHz = requestedDisplayHz > 0.0f ? requestedDisplayHz : targetFps;
+            } else if (requestedDisplayHz > 0.0f) {
+                targetHz = requestedDisplayHz;
             }
+        }
+        if (targetHz <= 0.0f) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                surface.setFrameRate(targetHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                        Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+                Log.i(TAG, "surface_frame_rate_request: hz=" + targetHz + " strategy=only_if_seamless");
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                surface.setFrameRate(targetHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+                Log.i(TAG, "surface_frame_rate_request: hz=" + targetHz + " strategy=default");
+            }
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, "surface_frame_rate_request rejected", e);
         }
     }
 
@@ -1359,11 +1427,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
+        if (currentActivity.get() != this) return;
         Surface surface = holder.getSurface();
         if (surface == null || !surface.isValid()) {
             Log.e(TAG, "surface_created without a valid Surface; no window is published");
             return;
         }
+        surfaceOwner = new WeakReference<GameActivity>(this);
         applySurfaceFrameRate(surface);
         display_snapshot = captureDisplaySnapshot();
         long[] window = GameWindowNative.setSurface(surface);
@@ -1663,7 +1733,19 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private void refreshSetup() {
         if (setupView == null) return;
+        if (guestTerminalState == 2 || guestTerminalState == 3) {
+            setupText.setText(guestTerminalState == 3
+                    ? "【游戏运行异常退出】\n\n游戏线程已异常中止。\n请点击下方「导出诊断报告」查看具体错误并发送排查。"
+                    : "【游戏已退出】\n\n如需排查启动或退出问题，可点击下方「导出诊断报告」。");
+            setupView.setVisibility(View.VISIBLE);
+            return;
+        }
         if (guestStarted) { setupView.setVisibility(View.GONE); return; }
+        if (guestStartFailed) {
+            setupText.setText("【游戏启动失败】\n\n本地启动检查未通过（可能是金手指或运行环境异常）。\n请点击下方「导出诊断报告」查看详细原因。");
+            setupView.setVisibility(View.VISIBLE);
+            return;
+        }
         if (dataInstaller != null && dataInstaller.managed) {
             setupText.setText("Handheld Native Lab · Preview\n\n" + dataInstaller.message
                     + "\n\n" + dataInstaller.storageText());
@@ -1754,9 +1836,21 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         boolean managed = dataInstaller != null && dataInstaller.managed && dataInstaller.root != null
                 && dataInstaller.root.getAbsolutePath().equals(game_dir);
         File files = managed ? dataInstaller.runtimeRoot : getExternalFilesDir(null);
-        if (!CheatMenu.prepare(this, new File(image), files)) return;
+        if (!GUEST_START.begin()) {
+            int state = GUEST_START.get();
+            guestStarted = state == GuestStartState.STARTING || state == GuestStartState.STARTED;
+            guestStartFailed = state == GuestStartState.FAILED;
+            refreshSetup();
+            return;
+        }
         guestStarted = true;
-        guestStartedProcess = true;
+        if (!CheatMenu.prepare(this, new File(image), files)) {
+            GUEST_START.finish(false);
+            guestStarted = false;
+            guestStartFailed = true;
+            refreshSetup();
+            return;
+        }
         Log.i(TAG, "guest_start hide_setup_view game_dir=" + game_dir);
         if (setupView != null) setupView.setVisibility(View.GONE);
         String saveRoot = managed ? new File(getFilesDir(), "saves").getAbsolutePath() : null;
@@ -1781,7 +1875,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (current == null || current.isEmpty()) current = "Estelle";
         input.setText(current);
         input.setSelection(current.length());
-        new AlertDialog.Builder(this)
+        CheatMenu.showDialog(new AlertDialog.Builder(this)
                 .setTitle("软件键盘输入 (nn::swkbd)")
                 .setMessage("设置游戏内请求软键盘时的输入内容（如主角名称、存档备注）：")
                 .setView(input)
@@ -1791,7 +1885,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     GameWindowNative.setSwkbdText(text);
                     toast("已设置软键盘文本: " + text);
                     Log.i(TAG, "swkbd custom text set: " + text);
-                }).show();
+                }));
     }
 
     private File resolveLiveSaveRoot(String saveRoot, File files) {
@@ -1866,15 +1960,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         List<String> items = new ArrayList<String>();
         for (File b : backups) items.add(b.getName() + " (" + timeStamp(b.lastModified()) + ")");
-        new AlertDialog.Builder(this)
+        CheatMenu.showDialog(new AlertDialog.Builder(this)
                 .setTitle("选择要恢复的存档")
                 .setItems(items.toArray(new CharSequence[0]), (dialog, which) -> {
                     File chosen = backups.get(which);
                     toast("正在恢复存档…");
                     new Thread(new SaveRestoreTask(GameActivity.this, chosen, saveRoot), "snk-save-restore").start();
                 })
-                .setNegativeButton("取消", null)
-                .show();
+                .setNegativeButton("取消", null));
     }
 
     private static final class SaveRestoreTask implements Runnable {
@@ -2007,11 +2100,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         box.addView(hint);
 
         for (int i = 0; i < snaps.size(); i++) box.addView(saveCard(snaps.get(i), i == 0));
-        saveCardsDialog = new AlertDialog.Builder(this)
+        saveCardsDialog = CheatMenu.showDialog(new AlertDialog.Builder(this)
                 .setTitle("恢复存档备份")
                 .setView(scroll)
-                .setPositiveButton("关闭", null)
-                .show();
+                .setPositiveButton("关闭", null));
     }
 
     private View saveCard(final File snap, boolean isLatest) {
@@ -2141,7 +2233,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static final String RELOAD_STEPS = "请在游戏系统菜单返回标题画面，然后选择读取存档即可生效。";
 
     private void showFlowMessage(String title, String message) {
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("确定", null).show();
+        CheatMenu.showDialog(new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("确定", null));
     }
 
     private void toast(String message) {
@@ -2181,11 +2273,50 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             this.image = image; this.romfs = romfs; this.log_path = log_path; this.saveRoot = saveRoot;
         }
         @Override public void run() {
-            long thread = saveRoot == null ? GameWindowNative.nativeStartGuest(image, romfs, log_path,
-                    GUEST_QUOTA_BYTES, GUEST_STACK_BYTES, GUEST_RESOURCE_BYTES, new String[0])
-                    : GameWindowNative.nativeStartInstalledGuest(image, romfs, log_path,
-                    GUEST_QUOTA_BYTES, GUEST_STACK_BYTES, GUEST_RESOURCE_BYTES, new String[0], saveRoot);
-            Log.i(TAG, "guest_start thread=" + thread + " guest_in_app_process=true transcript=" + log_path);
+            long thread = -1;
+            try {
+                thread = saveRoot == null ? GameWindowNative.nativeStartGuest(image, romfs, log_path,
+                        GUEST_QUOTA_BYTES, GUEST_STACK_BYTES, GUEST_RESOURCE_BYTES, new String[0])
+                        : GameWindowNative.nativeStartInstalledGuest(image, romfs, log_path,
+                        GUEST_QUOTA_BYTES, GUEST_STACK_BYTES, GUEST_RESOURCE_BYTES, new String[0], saveRoot);
+                Log.i(TAG, "guest_start thread=" + thread + " guest_in_app_process=true transcript=" + log_path);
+            } finally {
+                GUEST_START.finish(thread >= 0);
+                new Handler(Looper.getMainLooper()).post(new GuestStartChanged());
+            }
+        }
+    }
+
+    private static final class GuestStartChanged implements Runnable {
+        @Override public void run() {
+            GameActivity activity = currentActivity.get();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            int state = GUEST_START.get();
+            activity.guestStarted = state == GuestStartState.STARTING || state == GuestStartState.STARTED;
+            activity.guestStartFailed = state == GuestStartState.FAILED;
+            activity.refreshSetup();
+            if (state == GuestStartState.STARTED) activity.startGuestWatch();
+        }
+    }
+
+    private void startGuestWatch() {
+        guestWatchHandler.removeCallbacks(guestWatch);
+        guestWatchHandler.post(guestWatch);
+    }
+
+    private static final class GuestWatch implements Runnable {
+        private final WeakReference<GameActivity> activity;
+        GuestWatch(GameActivity owner) { activity = new WeakReference<GameActivity>(owner); }
+        @Override public void run() {
+            GameActivity owner = activity.get();
+            if (owner == null || currentActivity.get() != owner || owner.isFinishing() || owner.isDestroyed()) return;
+            int state = GameWindowNative.nativeGuestThreadState();
+            if (state == 2 || state == 3) {
+                owner.guestTerminalState = state;
+                owner.refreshSetup();
+            } else if (owner.guestStarted) {
+                owner.guestWatchHandler.postDelayed(this, 500);
+            }
         }
     }
 
@@ -2197,6 +2328,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        if (currentActivity.get() != this) return;
         Log.i(TAG, "surface_changed format=" + format + " width_px=" + width + " height_px=" + height);
         long[] window = GameWindowNative.setSurface(holder.getSurface());
         if (window != null) {
@@ -2211,8 +2343,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         Log.i(TAG, "surface_destroyed entering");
         surfaceReady = false;
-        GameWindowNative.clearSurface();
-        Log.i(TAG, "surface_destroyed native_window_cleared");
+        if (surfaceOwner.get() == this) {
+            GameWindowNative.clearSurface();
+            surfaceOwner.clear();
+            Log.i(TAG, "surface_destroyed native_window_cleared");
+        }
     }
 
     private final Handler exitHandler = new Handler(Looper.getMainLooper());
@@ -2264,13 +2399,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         try { unregisterReceiver(padReceiver); } catch (Throwable ignored) {}
         exitHandler.removeCallbacks(this);
         guestWatchHandler.removeCallbacks(fpsUpdate);
+        guestWatchHandler.removeCallbacks(guestWatch);
         guestWatchHandler.removeCallbacks(padShortcutDispatch);
         if (dataInstaller != null) dataInstaller.detach(this);
         if (audioManager != null) audioManager.unregisterAudioDeviceCallback(audioCallback);
-        if (currentActivity.get() == this) {
+        if (surfaceOwner.get() == this) {
             GameWindowNative.clearSurface();
-            currentActivity.clear();
+            surfaceOwner.clear();
         }
+        if (currentActivity.get() == this) currentActivity.clear();
         super.onDestroy();
     }
 
