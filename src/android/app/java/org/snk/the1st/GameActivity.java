@@ -80,6 +80,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private DeviceProfile selectedDeviceProfile;
     private AudioManager audioManager;
     private final AudioDeviceCallback audioCallback = new GameAudioDeviceCallback();
+
+    private void showCheats() {
+        String directory = resolveGameDir();
+        CheatMenu.show(this, directory == null ? null : new File(directory, "main.nso"));
+    }
     private static final class GameAudioDeviceCallback extends AudioDeviceCallback {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] devices) { GameWindowNative.audioDevicesChanged(); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) { GameWindowNative.audioDevicesChanged(); }
@@ -311,7 +316,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private final RectF menuBtn = new RectF();
         private final RectF btnReset = new RectF(), btnDone = new RectF();
         private final RectF menuPanel = new RectF();
-        private final RectF[] menuItems = new RectF[2];
+        private final RectF[] menuItems = new RectF[3];
         private int handleId = -1, lsId = -1, rsId = -1, menuId = -1;
         private float u, vw, vh, lsKx, lsKy, rsKx, rsKy;
         private final Ctl[] ctls = new Ctl[13];
@@ -494,7 +499,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         /**
          * Touch handling while the function menu is open.
          *
-         * The entries edit the layout and toggle the pad. A tap outside the panel closes the menu.
+         * A tap outside the panel closes the menu.
          */
         private boolean onMenuTouch(MotionEvent e) {
             int act = e.getActionMasked();
@@ -509,7 +514,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 if (editing) exitEdit();
                 invalidate();
                 if (i == 0) enterEdit();
-                else owner.userToggleTouchPad();
+                else if (i == 1) owner.userToggleTouchPad();
+                else owner.showCheats();
                 return true;
             }
             return true;
@@ -707,7 +713,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             text.setColor(0xFFFFFFFF); text.setTextSize(0.52f * u);
             String[] labels = {
                     "编辑按键布局",
-                    shown ? "隐藏手柄" : "显示手柄"
+                    shown ? "隐藏手柄" : "显示手柄",
+                    "金手指"
             };
             for (int i = 0; i < menuItems.length; i++) {
                 RectF r = menuItems[i];
@@ -774,6 +781,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        GameWindowNative.setFramePacingActivity(this);
         dataInstaller = DataBundleInstaller.get(this);
         dataInstaller.attach(this);
         audioManager = (AudioManager)getSystemService(AUDIO_SERVICE);
@@ -1457,14 +1465,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             refreshSetup();
             return;
         }
+        boolean managed = dataInstaller != null && dataInstaller.managed && dataInstaller.root != null
+                && dataInstaller.root.getAbsolutePath().equals(game_dir);
+        File files = managed ? dataInstaller.runtimeRoot : getExternalFilesDir(null);
+        if (!CheatMenu.prepare(this, new File(image), files)) return;
         guestStarted = true;
         Log.i(TAG, "guest_start hide_setup_view");
         if (setupView != null) setupView.setVisibility(View.GONE);
         Log.i(TAG, "guest_start setup_view_hidden");
         Log.i(TAG, "game_dir=" + game_dir);
-        boolean managed = dataInstaller != null && dataInstaller.managed && dataInstaller.root != null
-                && dataInstaller.root.getAbsolutePath().equals(game_dir);
-        File files = managed ? dataInstaller.runtimeRoot : getExternalFilesDir(null);
         String saveRoot = managed ? new File(getFilesDir(), "saves").getAbsolutePath() : null;
         GameWindowNative.setProfileTargetFps(selectedDeviceProfile.targetFps,
                 selectedDeviceProfile.id.equals("tablet_sd8s"));

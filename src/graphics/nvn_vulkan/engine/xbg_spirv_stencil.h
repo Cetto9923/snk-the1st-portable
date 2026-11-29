@@ -5,6 +5,97 @@
 #include <unordered_map>
 #include <unordered_set>
 
+// The audited exposure pass reads the first 32 bits of its RG32F history
+// image, then bitcasts that value back to float. Read the native image type
+// and preserve those register bits at the existing result ID.
+inline bool xbg_snk_exposure_float_read(std::vector<uint32_t> &words){
+    if(words.size()<5 || words[0]!=0x07230203u || words[3]==UINT32_MAX)return false;
+    const std::vector<uint32_t> expected[]={
+        {9u<<16|25u,34,1,1,0,0,0,2,33},
+        {4u<<16|59u,35,37,0},
+        {4u<<16|61u,34,4804,37},
+        {6u<<16|98u,4809,4810,4804,4808,0}};
+    size_t sites[4]={};unsigned matched[4]={};
+    for(size_t i=5;i<words.size();){
+        const uint32_t count=words[i]>>16;
+        if(!count || count>words.size()-i)return false;
+        for(unsigned site=0;site<4;++site){
+            const auto &instruction=expected[site];
+            if(count==instruction.size() && !std::memcmp(words.data()+i,instruction.data(),count*4)){
+                sites[site]=i;++matched[site];
+            }
+        }
+        i+=count;
+    }
+    for(unsigned count:matched)if(count!=1)return false;
+    std::vector<uint32_t> result=words;
+    result[sites[0]+2]=4; // OpTypeFloat 32
+    result[sites[0]+8]=6; // Rg32f
+    const uint32_t temporary=result[3]++;
+    result[sites[3]+1]=5; // vec4<float>
+    result[sites[3]+2]=temporary;
+    result.insert(result.begin()+sites[3]+6,{4u<<16|124u,4809,4810,temporary});
+    result.insert(result.begin()+5,{2u<<16|17u,49}); // StorageImageExtendedFormats
+    words.swap(result);
+    return true;
+}
+
+// The audited 1024-invocation sorting kernel reads each shared-memory
+// compare/swap phase in its barrier's entry block, then conditionally writes.
+// Complete all those reads before any invocation starts the writes.
+inline bool xbg_snk_sort_read_barriers(std::vector<uint32_t> &words){
+    if(words.size()<5 || words[0]!=0x07230203u)return false;
+    std::unordered_set<uint32_t> shared_pointers;
+    bool shared_variable=false,workgroup_scope=false,shared_semantics=false;
+    unsigned shared_variables=0;
+    for(size_t i=5;i<words.size();){
+        const uint32_t count=words[i]>>16,op=words[i]&65535u;
+        if(!count || count>words.size()-i)return false;
+        if(op==59 && count>=4 && words[i+3]==4){
+            ++shared_variables;
+            shared_variable=count==4 && words[i+1]==32 && words[i+2]==34;
+        }
+        if(op==43 && count==4 && words[i+1]==1){
+            if(words[i+2]==5436 && words[i+3]==2)workgroup_scope=true;
+            if(words[i+2]==5437 && words[i+3]==264)shared_semantics=true;
+        }
+        if(op==65 && count>=5 && words[i+3]==34){
+            if(count!=5 || words[i+1]!=5348)return false;
+            shared_pointers.insert(words[i+2]);
+        }
+        i+=count;
+    }
+    if(!shared_variable || shared_variables!=1 || !workgroup_scope || !shared_semantics)return false;
+    std::vector<size_t> sites;
+    uint32_t block=0,barrier_block=0;
+    size_t last_read_end=0;
+    bool wrote=false,reads_uniform=true;
+    unsigned barriers=0;
+    for(size_t i=5;i<words.size();){
+        const uint32_t count=words[i]>>16,op=words[i]&65535u;
+        if(op==248 && count==2)block=words[i+1];
+        if(op==224){
+            if(count!=4 || words[i+1]!=5436 || words[i+2]!=5436 || words[i+3]!=5437)return false;
+            ++barriers;barrier_block=block;last_read_end=0;wrote=false;reads_uniform=true;
+        }else if(op==61 && count>=4 && shared_pointers.count(words[i+3])){
+            if(wrote)return false;
+            if(!barrier_block || block!=barrier_block)reads_uniform=false;
+            last_read_end=i+count;
+        }else if(op==62 && count>=3 && shared_pointers.count(words[i+1])){
+            if(last_read_end && !wrote){
+                if(!reads_uniform)return false;
+                sites.push_back(last_read_end);
+            }
+            wrote=true;
+        }
+        i+=count;
+    }
+    if(barriers!=67 || sites.size()!=66)return false;
+    for(auto site=sites.rbegin();site!=sites.rend();++site)
+        words.insert(words.begin()+*site,{4u<<16|224u,5436,5436,5437});
+    return true;
+}
+
 // The Falcom culling kernel already has an atomic increment per invocation
 // for divergent destination rows. Use that path for uniform rows as well.
 // The subgroup aggregation path dropped visible instances on the Honor GPU.
@@ -164,7 +255,14 @@ inline constexpr XbgFfrsIntegerFact xbg_ffrs_integer_facts[]={
 inline constexpr XbgFfrsIntegerFact xbg_snk_deferred_integer_facts[]={
     {"183334461b277951",10,1,false},
     {"183334461b277951",16,1,false},
-    {"183334461b277951",22,1,false}
+    {"183334461b277951",22,1,false},
+    {"d570bb4317514317",10,1,false},
+    {"d570bb4317514317",16,1,false},
+    {"2d7e3573bedf9da7",10,1,false},
+    {"2d7e3573bedf9da7",16,1,false},
+    {"b1f81dd152eeb00d",10,1,false},
+    {"b1f81dd152eeb00d",16,1,false},
+    {"c6a10e2925f6657e",10,1,false}
 };
 inline uint32_t xbg_ffrs_integer_fact(uint32_t stage,const char *key,uint32_t binding){
     if(stage==4 && key)for(const auto &f:xbg_snk_deferred_integer_facts)
@@ -355,15 +453,16 @@ inline int xbg_spirv_sampled_scalar(const std::vector<uint32_t> &words,uint32_t 
     return -1;
 }
 inline int xbg_spirv_ffrs_stencil(std::vector<uint32_t> &words,uint32_t stage,const char *key){
-    if(stage==4 && key && !std::strcmp(key,"183334461b277951")){
+    if(stage==4 && key){
         int changed=0;
         for(const auto &fact:xbg_snk_deferred_integer_facts){
+            if(std::strcmp(key,fact.key))continue;
             int scalar=xbg_spirv_sampled_scalar(words,fact.binding);
             if(scalar==1)continue;
             if(scalar!=0)return -1;
             int fetched=xbg_spirv_integer_fetch(words,fact.binding,1);if(fetched!=1)return -1;changed+=fetched;
         }
-        return changed;
+        if(changed)return changed;
     }
     if((stage==5 || stage==0) && key){
         int changed=0;

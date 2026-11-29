@@ -1555,6 +1555,7 @@ uint64_t snk_audio_performance_info_total_time(const void *self) {
  * sound. */
 
 struct snk_opus_state {
+    struct snk_opus_state *next;
     void *owner;
     int sample_rate;
     int channels;
@@ -1565,20 +1566,21 @@ struct snk_opus_state {
 };
 
 static pthread_mutex_t s_opus_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct snk_opus_state s_opus_states[16];
+static struct snk_opus_state *s_opus_states;
 
 static struct snk_opus_state *snk_opus_slot(void *owner, bool create) {
     /* Caller holds s_opus_lock. */
     if (!owner) return NULL;
-    struct snk_opus_state *free_slot = NULL;
-    for (size_t i = 0; i < sizeof(s_opus_states) / sizeof(s_opus_states[0]); i++) {
-        if (s_opus_states[i].owner == owner) return &s_opus_states[i];
-        if (!free_slot && !s_opus_states[i].owner) free_slot = &s_opus_states[i];
+    for (struct snk_opus_state *state = s_opus_states; state; state = state->next) {
+        if (state->owner == owner) return state;
     }
-    if (!create || !free_slot) return NULL;
-    memset(free_slot, 0, sizeof(*free_slot));
-    free_slot->owner = owner;
-    return free_slot;
+    if (!create) return NULL;
+    struct snk_opus_state *state = calloc(1, sizeof(*state));
+    if (!state) return NULL;
+    state->owner = owner;
+    state->next = s_opus_states;
+    s_opus_states = state;
+    return state;
 }
 
 uint64_t snk_opus_work_buffer_size(int channels, int sample_rate, int extra) {
@@ -1595,35 +1597,45 @@ uint64_t snk_opus_initialize(void *owner, int sample_rate, int channels,
     (void)work_buffer;
     (void)work_size;
     (void)extra;
-    if (!owner) return 0;
+    if (!owner) return 8;
     int rate = sample_rate > 0 ? sample_rate : 48000;
     int ch = (channels == 1 || channels == 2) ? channels : 2;
     int err = OPUS_OK;
     OpusDecoder *decoder = opus_decoder_create(rate, ch, &err);
 
-    pthread_mutex_lock(&s_opus_lock);
-    struct snk_opus_state *state = snk_opus_slot(owner, true);
-    if (state) {
-        if (state->decoder) opus_decoder_destroy(state->decoder);
-        state->decoder = (err == OPUS_OK) ? decoder : NULL;
-        state->sample_rate = rate;
-        state->channels = ch;
+    if (err == OPUS_OK && decoder) {
+        pthread_mutex_lock(&s_opus_lock);
+        struct snk_opus_state *state = snk_opus_slot(owner, true);
+        if (state) {
+            if (state->decoder) opus_decoder_destroy(state->decoder);
+            state->decoder = decoder;
+            state->sample_rate = rate;
+            state->channels = ch;
+            decoder = NULL; /* The owner now holds this decoder. */
+        } else {
+            err = OPUS_ALLOC_FAIL;
+        }
+        pthread_mutex_unlock(&s_opus_lock);
+    } else if (err == OPUS_OK) {
+        err = OPUS_ALLOC_FAIL;
     }
-    pthread_mutex_unlock(&s_opus_lock);
 
     fprintf(stderr, "[opus] InitializeOpusDecoder owner=%p rate=%d channels=%d -> %s%s%s\n",
             owner, rate, ch, err == OPUS_OK ? "ok" : "FAILED",
             err == OPUS_OK ? "" : ": ", err == OPUS_OK ? "" : opus_strerror(err));
-    if (err != OPUS_OK && decoder) opus_decoder_destroy(decoder);
-    return 0;
+    if (decoder) opus_decoder_destroy(decoder);
+    return err == OPUS_OK ? 0 : 8;
 }
 
 uint64_t snk_opus_finalize(void *owner) {
     pthread_mutex_lock(&s_opus_lock);
-    struct snk_opus_state *state = snk_opus_slot(owner, false);
+    struct snk_opus_state **link = &s_opus_states;
+    while (*link && (*link)->owner != owner) link = &(*link)->next;
+    struct snk_opus_state *state = *link;
     if (state) {
+        *link = state->next;
         if (state->decoder) opus_decoder_destroy(state->decoder);
-        memset(state, 0, sizeof(*state));
+        free(state);
     }
     pthread_mutex_unlock(&s_opus_lock);
     return 0;

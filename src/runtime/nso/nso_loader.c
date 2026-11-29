@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,11 +61,20 @@ struct nso_module {
     uint64_t rela_offset, rela_size, jmprel_offset, jmprel_size;
     uint64_t relr_offset, relr_size, reloc_count, relr_count;
     uint64_t init_offset, init_array_offset, init_array_size;
-    uint64_t text_lo, text_hi;
+    uint64_t text_lo, text_hi, text_patch_hi;
     uint8_t build_id[16];
+    _Atomic uint32_t live_cheat_mask;
+    uint32_t live_cheat_valid,live_cheat_exclusive;
     void (*unload_observer)(void *);
     void *unload_user;
 };
+/* UI updates and module release serialize ownership, while guest gate code
+ * performs an LDAR of live_cheat_mask without taking a host lock. */
+static pthread_mutex_t live_cheat_mutex=PTHREAD_MUTEX_INITIALIZER;
+static nso_module *live_cheat_owner;
+static char pending_cheat_build[33];
+static uint32_t pending_cheat_mask;
+static int pending_cheat_request;
 /* Diagnostic state belongs to the thread that explicitly installed it. The
  * signal disposition itself is process-wide; this remains an opt-in fatal
  * experiment facility, not a recoverable multi-thread exception mechanism. */
@@ -149,6 +159,7 @@ static struct nso_load_result load_file(const char *path,nso_import_fn resolve,
 #define CHECK_SYS(cond,msg) do { if(!(cond)) {status.native_error=errno;FAIL(msg);} } while(0)
     CHECK(path,"missing path");
     m=calloc(1,sizeof(*m)); CHECK(m,"module allocation failed");
+    atomic_init(&m->live_cheat_mask,0);
     if(ops) {m->owner_ops=*ops;m->owner=owner;}
     fd=open(path,O_RDONLY);
     CHECK_SYS(fd>=0,"cannot open file");
@@ -176,6 +187,8 @@ static struct nso_load_result load_file(const char *path,nso_import_fn resolve,
     CHECK(end && end<=SIZE_MAX-pagesize(),"invalid image extent");
     m->image_size=(size_t)up(end);
     m->text_lo=s[0].mem; m->text_hi=(uint64_t)s[0].mem+s[0].size;
+    m->text_patch_hi=up(m->text_hi);
+    if(m->text_patch_hi>s[1].mem)m->text_patch_hi=s[1].mem;
     memcpy(m->build_id,file+0x40,16);
     if(ops) {
         status=ops->reserve(owner,m->image_size,&m->ticket);
@@ -374,7 +387,10 @@ struct nso_result nso_release(nso_module **module) {
         int e=nso_fault_scope_end(m);
         if(e)return load_status(NSO_RETAINED,0,e);
     }
+    pthread_mutex_lock(&live_cheat_mutex);
+    if(live_cheat_owner==m)live_cheat_owner=NULL;
     m->ready=0;m->closing=1;
+    pthread_mutex_unlock(&live_cheat_mutex);
     if(m->unload_observer) {
         void (*observer)(void*)=m->unload_observer;
         m->unload_observer=NULL;
@@ -408,6 +424,135 @@ void nso_set_unload_observer(nso_module *m,void (*observer)(void*),void *user) {
 }
 uint64_t nso_base(const nso_module *m) {return (uint64_t)(uintptr_t)m->image;}
 size_t nso_image_size(const nso_module *m) {return m->image_size;}
+
+static int live_cheat_mask_valid(uint32_t mask,uint32_t valid,uint32_t exclusive) {
+    uint32_t selected=mask&exclusive;
+    return !(mask&~valid) && !(selected&(selected-1));
+}
+struct nso_result nso_set_live_cheats(const char *build_id,uint32_t mask,int *applied) {
+    if(!applied || !build_id || strlen(build_id)!=32 ||
+       strspn(build_id,"0123456789abcdef")!=32)return load_status(NSO_INVALID,EINVAL,0);
+    *applied=0;
+    pthread_mutex_lock(&live_cheat_mutex);
+    nso_module *owner=live_cheat_owner;
+    struct nso_result result=load_status(NSO_OK,0,0);
+    if(owner) {
+        char actual_id[33];nso_build_id(owner,actual_id);
+        if(strcmp(build_id,actual_id) ||
+           !live_cheat_mask_valid(mask,owner->live_cheat_valid,owner->live_cheat_exclusive)) {
+            result=load_status(NSO_INVALID,EINVAL,0);
+        } else {
+            atomic_store_explicit(&owner->live_cheat_mask,mask,memory_order_release);
+            *applied=1;
+            fprintf(stderr,"[nso-cheats] live mask=0x%08x build=%s\n",mask,build_id);
+        }
+    } else {
+        memcpy(pending_cheat_build,build_id,33);
+        pending_cheat_mask=mask;pending_cheat_request=1;
+    }
+    pthread_mutex_unlock(&live_cheat_mutex);
+    return result;
+}
+
+struct nso_result nso_apply_startup_patch_file(nso_module *m,const char *path) {
+    struct patch_word {uint64_t offset;uint32_t expected,value;} patches[1024];
+    if(!m || !m->ready || m->closing || m->executor_required || !path)
+        return load_status(NSO_INVALID,EINVAL,0);
+    FILE *file=fopen(path,"r");
+    if(!file)return load_status(errno==ENOENT?NSO_OK:NSO_LOAD_ERROR,
+                               errno==ENOENT?0:errno,0);
+    char line[128],build_id[33],expected_id[33],extra;
+    uint64_t expected_size=0,pointer_offset=0;
+    uint32_t valid_mask=0,exclusive_mask=0,initial_mask=0;
+    size_t count=0,changed=0,pointer_words=0;
+    int live_format=0,live_locked=0;
+    struct nso_result result=load_status(NSO_INVALID,EINVAL,0);
+    if(!fgets(line,sizeof(line),file))goto done;
+    if(!strcmp(line,"NSO-TEXT-PATCHES-2\n"))live_format=1;
+    else if(strcmp(line,"NSO-TEXT-PATCHES-1\n"))goto done;
+    if(!fgets(line,sizeof(line),file) ||
+       sscanf(line,"%32[0123456789abcdef] %c",expected_id,&extra)!=1 ||
+       strlen(expected_id)!=32)goto done;
+    nso_build_id(m,build_id);
+    if(strcmp(expected_id,build_id))goto done;
+    if(!fgets(line,sizeof(line),file) || strspn(line,"0123456789abcdefABCDEF\r\n")!=strlen(line))goto done;
+    char *end=NULL;
+    errno=0;
+    expected_size=strtoull(line,&end,16);
+    if(errno || end==line || (*end!='\r' && *end!='\n' && *end!='\0') ||
+       expected_size!=m->text_hi-m->text_lo)goto done;
+    if(live_format) {
+        unsigned long long offset;
+        unsigned valid,exclusive,initial;
+        if(!fgets(line,sizeof(line),file) ||
+           strspn(line,"0123456789abcdefABCDEF \t\r\n")!=strlen(line) ||
+           sscanf(line,"%16llx %8x %8x %8x %c",&offset,&valid,&exclusive,&initial,&extra)!=4 ||
+           (offset&7) || offset<m->text_hi || !range(offset,8,m->text_patch_hi) ||
+           !valid || (exclusive&~valid) || !live_cheat_mask_valid(initial,valid,exclusive))goto done;
+        pointer_offset=offset;valid_mask=valid;exclusive_mask=exclusive;initial_mask=initial;
+    }
+    while(fgets(line,sizeof(line),file)) {
+        unsigned long long offset;
+        unsigned expected,value;
+        if(count==sizeof(patches)/sizeof(patches[0]) ||
+           strspn(line,"0123456789abcdefABCDEF \t\r\n")!=strlen(line) ||
+           sscanf(line,"%16llx %8x %8x %c",&offset,&expected,&value,&extra)!=3 ||
+           (offset&3) || offset<m->text_lo ||
+           !range(offset,4,m->text_patch_hi) ||
+           (count && offset<=patches[count-1].offset))goto done;
+        if(rd32(m->image+offset)!=expected) {
+            fprintf(stderr,"[nso-patches] expected word mismatch offset=0x%llx\n",offset);
+            goto done;
+        }
+        if(live_format && (offset==pointer_offset || offset==pointer_offset+4)) {
+            if(expected || value)goto done;
+            pointer_words++;
+        }
+        patches[count++]=(struct patch_word){offset,expected,value};
+        if(expected!=value)changed++;
+    }
+    if(ferror(file)) {result=load_status(NSO_LOAD_ERROR,EIO,0);goto done;}
+    if(live_format) {
+        if(pointer_words!=2 || !changed)goto done;
+        pthread_mutex_lock(&live_cheat_mutex);live_locked=1;
+        if(live_cheat_owner) {result=load_status(NSO_INVALID,EBUSY,0);goto done;}
+        if(pending_cheat_request && !strcmp(pending_cheat_build,build_id)) {
+            if(!live_cheat_mask_valid(pending_cheat_mask,valid_mask,exclusive_mask)) {
+                pending_cheat_request=0;goto done;
+            }
+            initial_mask=pending_cheat_mask;
+        }
+    }
+    if(!changed) {result=load_status(NSO_OK,0,0);goto done;}
+    uint8_t *start=m->image+down(m->text_lo);
+    size_t bytes=(size_t)(up(m->text_hi)-down(m->text_lo));
+    if(loader_protect(start,bytes,PROT_READ|PROT_WRITE)) {
+        result=load_status(NSO_LOAD_ERROR,errno,0);goto done;
+    }
+    for(size_t i=0;i<count;i++)memcpy(m->image+patches[i].offset,&patches[i].value,4);
+    if(live_format)wr64(m->image+pointer_offset,(uintptr_t)&m->live_cheat_mask);
+    __builtin___clear_cache((char *)start,(char *)start+bytes);
+    if(loader_protect(start,bytes,PROT_READ|PROT_EXEC)) {
+        int protection_error=errno;
+        /* The caller must release this image. No guest may execute it. */
+        m->ready=0;
+        result=load_status(NSO_LOAD_ERROR,protection_error,0);goto done;
+    }
+    if(live_format) {
+        m->live_cheat_valid=valid_mask;m->live_cheat_exclusive=exclusive_mask;
+        atomic_store_explicit(&m->live_cheat_mask,initial_mask,memory_order_release);
+        live_cheat_owner=m;
+        if(pending_cheat_request && !strcmp(pending_cheat_build,build_id))pending_cheat_request=0;
+        fprintf(stderr,"[nso-cheats] initialized mask=0x%08x valid=0x%08x pointer=0x%llx\n",
+                initial_mask,valid_mask,(unsigned long long)pointer_offset);
+    }
+    fprintf(stderr,"[nso-patches] applied build=%s words=%zu guards=%zu\n",build_id,changed,count-changed);
+    result=load_status(NSO_OK,0,0);
+done:
+    if(live_locked)pthread_mutex_unlock(&live_cheat_mutex);
+    fclose(file);
+    return result;
+}
 size_t nso_bound_import_count(const nso_module *m) {return m?m->bound_import_count:0;}
 struct nso_result nso_bound_import_at(const nso_module *m,size_t ordinal,struct nso_import_target *out) {
     if(!m || !out || !m->ready || m->closing)return load_status(NSO_INVALID,EINVAL,0);

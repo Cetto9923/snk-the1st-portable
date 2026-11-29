@@ -136,6 +136,19 @@ typedef struct nso_result (*nso_executor_fn)(void *,nso_module *,uint64_t,
 /* Build id as 32 hex characters (big-endian display order). */
 void nso_build_id(const nso_module *m, char out[33]);
 
+/* Before any guest execution only. Validate the entire versioned patch file
+ * and every expected word before changing executable text. The file contains
+ * a build id, exact text size, and sorted offset/expected/replacement words.
+ * Text-end padding is bounded by the next segment and executable host page.
+ * A protection-restoration failure invalidates the module for execution. */
+struct nso_result nso_apply_startup_patch_file(nso_module *, const char *path);
+/* Updates the one live-cheat owner's aligned atomic mask. Executable text is
+ * immutable after startup. The registry pins the owner through each update
+ * and removes it before release. Before initialization, cache the request for
+ * the matching build. *applied is 1 for a live update, 0 for a queued request.
+ * Enabled bits and the mutually exclusive group are checked by the owner. */
+struct nso_result nso_set_live_cheats(const char *build_id,uint32_t mask,int *applied);
+
 /* Module text segment inspection and pre-exec filter */
 typedef void (*nso_text_filter_fn)(void *text, size_t bytes, void *opaque);
 void nso_set_text_filter(nso_text_filter_fn fn, void *opaque);

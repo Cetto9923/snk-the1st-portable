@@ -128,6 +128,29 @@ int main(int argc, char **argv) {
             self.assertEqual(bitcasts[400 + index][0], 5)
             self.assertEqual(bitcasts[400 + index][2], fetches[index][1])
 
+    def test_observed_city_passes_preserve_other_float_bindings(self):
+        cases = {
+            'd570bb4317514317': (10, 16),
+            '2d7e3573bedf9da7': (10, 16),
+            'b1f81dd152eeb00d': (10, 16),
+            'c6a10e2925f6657e': (10,),
+        }
+        for key, bindings in cases.items():
+            with self.subTest(key=key):
+                result, after = self.rewrite(fragment(), key)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                facts = ''.join('1' if b in bindings else '0' for b in (10, 16, 22))
+                self.assertEqual(result.stderr, f'changed={len(bindings)} facts={facts}'.encode())
+                fetches = [args for op, args in instructions(after) if op == 95]
+                self.assertEqual([args[0] for args in fetches],
+                                 [6 if b in bindings else 5 for b in (10, 16, 22)])
+                result, twice = self.rewrite(after, key)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(twice, after)
+                self.assertTrue(result.stderr.startswith(b'changed=0 '))
+                result, _ = self.rewrite(fragment(signed=True), key)
+                self.assertEqual(result.returncode, 3)
+
     def test_accepts_already_typed_diagnostic_bundle_without_changes(self):
         before = fragment((10, 16, 22))
         result, after = self.rewrite(before)

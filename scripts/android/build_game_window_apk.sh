@@ -82,7 +82,8 @@ step cmake-configure "${FFRS_CMAKE}" -S "${FFRS_ROOT}/src/android/native" -B "${
     -G 'Unix Makefiles' -DCMAKE_TOOLCHAIN_FILE="${FFRS_NDK}/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
     -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    -DFFRS_SPIRV_TOOLS_SOURCE="${FFRS_SPIRV_TOOLS_SOURCE:-}"
+    -DFFRS_SPIRV_TOOLS_SOURCE="${FFRS_SPIRV_TOOLS_SOURCE:-}" \
+    -DFFRS_SWAPPY_ROOT="${FFRS_SWAPPY_ROOT:-}"
 step cmake-build-game-window \
     "${FFRS_CMAKE}" --build "${FFRS_BUILD}" --target ffrs_game_window -j "${FFRS_BUILD_JOBS:-4}"
 step android-elf-header \
@@ -100,6 +101,7 @@ mkdir -p "${FFRS_PACKAGE_DIR}/classes" "${FFRS_PACKAGE_DIR}/dex" \
     "${FFRS_PACKAGE_DIR}/payload/lib/arm64-v8a" "${FFRS_PACKAGE_DIR}/res"
 step javac javac --release 8 -classpath "${FFRS_ANDROID_JAR}" -g -d "${FFRS_PACKAGE_DIR}/classes" \
     "${FFRS_APP_JAVA}/GameActivity.java" \
+    "${FFRS_APP_JAVA}/CheatMenu.java" \
     "${FFRS_APP_JAVA}/DeviceProfile.java" \
     "${FFRS_APP_JAVA}/GameWindowNative.java" \
     "${FFRS_APP_JAVA}/DisplaySnapshot.java" \
@@ -119,6 +121,10 @@ cp "${FFRS_ROOT}/NOTICE.md" "${FFRS_RUNTIME_ASSETS}/licenses/NOTICE.md"
 sed -n '1,21p' "${FFRS_ROOT}/src/graphics/nvn/include/nvn/nvn.h" > "${FFRS_RUNTIME_ASSETS}/licenses/nvn-headers-MIT.txt"
 sed -n '1,21p' "${FFRS_ROOT}/src/graphics/nvn_vulkan/xbg_dirty.c" > "${FFRS_RUNTIME_ASSETS}/licenses/nxnative-dirty-MIT.txt"
 cp "${FFRS_ROOT}/third_party/opus/LICENSE" "${FFRS_RUNTIME_ASSETS}/licenses/opus.txt"
+if [[ -n "${FFRS_SWAPPY_ROOT:-}" ]]; then
+    cp "${FFRS_SWAPPY_ROOT}/LICENSE.txt" "${FFRS_RUNTIME_ASSETS}/licenses/swappy-Apache-2.0.txt"
+    cp "${FFRS_SWAPPY_ROOT}/ORIGIN.txt" "${FFRS_RUNTIME_ASSETS}/licenses/swappy-origin.txt"
+fi
 cp "${FFRS_ROOT}/third_party/lasrecomp/LICENSE" "${FFRS_RUNTIME_ASSETS}/licenses/lasrecomp.txt"
 cp "${FFRS_ROOT}/src/graphics/nvn_vulkan/engine/third_party/bcdec/LICENSE" "${FFRS_RUNTIME_ASSETS}/licenses/bcdec.txt"
 FFRS_APP_ASSETS="${FFRS_RUNTIME_ASSETS}"

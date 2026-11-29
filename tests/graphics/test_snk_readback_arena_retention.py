@@ -1,0 +1,157 @@
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+class ReadbackArenaRetentionTests(unittest.TestCase):
+    def test_actual_slot_keeps_large_readback_chunks_reusable(self):
+        source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
+        start = source.index('struct Arena {')
+        fields = source[start:source.index('    ArenaChunk make(', start)]
+        start = source.index('    Buffer alloc(size_t n){', start)
+        allocate = source[start:source.index('    // reset() keeps', start)]
+        slot_arenas = re.search(r'Arena stream,readback(?:\{[^}]+\})?;', source).group()
+        program = r'''
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <vector>
+using VkDeviceSize=uint64_t;
+constexpr VkDeviceSize arena_chunk_bytes=4ull<<20,arena_alignment=256;
+static void need(bool p,const char*) {assert(p);}
+struct ArenaChunk {
+    uint64_t size=0,used=0,buffer=0,memory=0,allocation_size=0,generation=0;
+    uint8_t *mapped=nullptr;bool coherent=true;
+};
+struct Buffer {
+    uint64_t buffer=0,memory=0,offset=0,size=0,allocation_size=0,generation=0;
+    uint8_t *mapped=nullptr;bool coherent=true;
+};
+std::vector<std::unique_ptr<uint8_t[]>> allocations;
+''' + fields + r'''
+    ArenaChunk make(VkDeviceSize bytes) {
+        allocations.push_back(std::make_unique<uint8_t[]>(bytes));
+        ArenaChunk chunk;chunk.size=chunk.allocation_size=bytes;
+        chunk.buffer=chunk.memory=chunk.generation=allocations.size();
+        chunk.mapped=allocations.back().get();return chunk;
+    }
+''' + allocate + r'''
+};
+struct Slot {''' + slot_arenas + r'''};
+int main() {
+    Slot slot;
+    assert(slot.stream.chunk_bytes==4ull<<20);
+    assert(slot.readback.chunk_bytes==32ull<<20);
+    auto stream=slot.stream.alloc(1024),readback=slot.readback.alloc(1024);
+    assert(stream.allocation_size==4ull<<20 && readback.allocation_size==32ull<<20);
+    auto next=slot.readback.alloc(16ull<<20);
+    assert(next.buffer==readback.buffer && next.offset==1024);
+    assert(next.generation==readback.generation);
+    auto large=slot.stream.alloc((33ull<<20)+1);
+    assert(large.allocation_size==((33ull<<20)+256));
+    assert(large.generation!=stream.generation && large.offset==0);
+    slot=Slot{};
+    assert(slot.stream.chunk_bytes==4ull<<20 && slot.readback.chunk_bytes==32ull<<20);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            code = path / 'chunks.cpp'
+            code.write_text(program)
+            executable = path / 'chunks'
+            subprocess.run(['clang++', '-std=c++17', '-fsanitize=address,undefined',
+                            str(code), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
+    def test_actual_trim_preserves_guarded_oversized_chunks(self):
+        source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
+        start = source.index('    template<class Protected> void trim(Protected protect){')
+        end = source.index('    static void destroy(ArenaChunk', start)
+        trim = source[start:end]
+        start_constant = source.index('#ifdef __ANDROID__\nconstexpr VkDeviceSize arena_chunk_bytes=')
+        end_constant = source.index('#endif', start_constant) + len('#endif')
+        constants = source[start_constant:end_constant]
+        start = source.index('        s.stream.trim();')
+        end = source.index('        if(texel_memo_enabled', start)
+        recording_trim = source[start:end]
+        program = r'''
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <vector>
+using VkDeviceSize=uint64_t;
+''' + constants + r'''
+#ifdef __ANDROID__
+static_assert(arena_chunk_bytes==4ull<<20);
+#else
+static_assert(arena_chunk_bytes==32ull<<20);
+#endif
+using VkBuffer=unsigned;
+struct ArenaChunk {uint64_t size;unsigned buffer;};
+std::vector<unsigned> destroyed;
+struct Arena {
+    VkDeviceSize chunk_bytes=arena_chunk_bytes;
+    std::vector<ArenaChunk> chunks;
+    size_t current=0,keep_chunks=3;
+    static void destroy(ArenaChunk &chunk){destroyed.push_back(chunk.buffer);}
+''' + trim + r'''
+};
+struct Slot {struct XRange {VkBuffer buffer;};Arena stream,readback;std::vector<XRange> guard;};
+unsigned readback_keep_chunks=1;
+void begin_recording(Slot &s){
+''' + recording_trim + r'''
+}
+int main(){
+    Slot slot;
+    slot.readback.chunks={{arena_chunk_bytes,1},{arena_chunk_bytes+4096,2},
+                         {arena_chunk_bytes,3},{arena_chunk_bytes+8192,4}};
+    slot.guard={{2}};
+    begin_recording(slot);
+    assert((destroyed==std::vector<unsigned>{3,4}));
+    assert(slot.readback.chunks.size()==2 && slot.readback.chunks[1].buffer==2);
+    for(unsigned i=0;i<1000;++i)begin_recording(slot);
+    assert(destroyed.size()==2 && slot.readback.chunks.size()==2);
+    slot.guard.clear();begin_recording(slot);
+    assert(destroyed.back()==2 && slot.readback.chunks.size()==1);
+    slot.readback.chunks.insert(slot.readback.chunks.end(),{
+        {arena_chunk_bytes,5},{arena_chunk_bytes,6},{arena_chunk_bytes+4096,7}});
+    slot.guard={{1},{7}};readback_keep_chunks=2;
+    begin_recording(slot);
+    assert(slot.readback.chunks.size()==4 && destroyed.size()==3);
+    slot.guard.clear();begin_recording(slot);
+    assert((destroyed==std::vector<unsigned>{3,4,2,6,7}));
+    assert(slot.readback.chunks.size()==2);
+    readback_keep_chunks=1;begin_recording(slot);
+    assert(destroyed.back()==5 && slot.readback.chunks.size()==1);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            code = path / 'readback_retention.cpp'
+            code.write_text(program)
+            executable = path / 'readback_retention'
+            result = subprocess.run([
+                shutil.which('clang++') or 'c++', '-std=c++17',
+                '-fsanitize=address,undefined', str(code), '-o', str(executable),
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(executable)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            subprocess.run(['clang++', '-std=c++17', '-D__ANDROID__',
+                            '-fsanitize=address,undefined', str(code), '-o', str(executable)], check=True)
+            result = subprocess.run([str(executable)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            code.write_text(program.replace('return range.buffer==buffer;', 'return false;'))
+            subprocess.run(['clang++', '-std=c++17', str(code), '-o', str(executable)], check=True)
+            negative = subprocess.run([str(executable)], capture_output=True, text=True)
+            self.assertNotEqual(negative.returncode, 0, 'unprotected GPU buffer was released')
+
+
+if __name__ == '__main__':
+    unittest.main()

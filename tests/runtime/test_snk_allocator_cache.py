@@ -34,9 +34,11 @@ class AllocatorCacheTests(unittest.TestCase):
 #include "native_boundary.h"
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 ''' + source[enum_start:enum_end] + r'''
 struct nso_module {
@@ -55,6 +57,7 @@ static _Thread_local guest_process *current_process;
 static nso_module *next_module;
 static enum nso_status load_result = NSO_OK;
 static int scope_failure, boundary_failure;
+static int patch_failure, release_failure, patch_calls;
 static atomic_uint searches, validations, calls;
 static const struct nso_owner_ops module_ops;
 static struct nso_result status(enum nso_status s, int e, int c) {
@@ -76,6 +79,12 @@ struct nso_load_result nso_load_file_owned(const char *path,nso_import_fn resolv
     return (struct nso_load_result){status(load_result,0,0),next_module};
 }
 void nso_require_executor(nso_module *module) { module->required++; }
+struct nso_result nso_apply_startup_patch_file(nso_module *module,const char *path) {
+    assert(module && !module->required && !module->observed);
+    assert(!strcmp(path,"/fixture/runtime/snk-cheats.plan"));
+    patch_calls++;
+    return status(patch_failure?NSO_INVALID:NSO_OK,patch_failure?EINVAL:0,0);
+}
 static int nso_host_exit_scope_begin(nso_module *module) {
     assert(module); return scope_failure;
 }
@@ -84,6 +93,7 @@ void nso_set_unload_observer(nso_module *module,void (*observer)(void *),void *u
     assert(observer == nso_host_exit_scope_end && user == module); module->observed++;
 }
 struct nso_result nso_release(nso_module **module) {
+    if(release_failure)return status(NSO_RETAINED,EIO,EIO);
     *module = NULL; return status(NSO_OK,0,0);
 }
 uint32_t nso_find_symbol(const nso_module *module,const char *name) {
@@ -133,6 +143,7 @@ static void *worker(void *owner) {
     return NULL;
 }
 int main(void) {
+    unsetenv("FFRS_APP_FILES_DIR");
     guest_process a={.mutex=PTHREAD_MUTEX_INITIALIZER};
     guest_process b={.mutex=PTHREAD_MUTEX_INITIALIZER};
     nso_module first={.base=0x10000,.valid=1}, second={.base=0x20000,.valid=1};
@@ -180,6 +191,26 @@ int main(void) {
     scope_failure=0; next_module=&first; load_result=NSO_RETAINED;
     assert(guest_process_load(&failed,"fixture",NULL,0).status==NSO_RETAINED);
     assert(failed.quarantined && !failed.module_ready && atomic_load(&searches)==12);
+    assert(patch_calls==0);
+    assert(!setenv("FFRS_APP_FILES_DIR","/fixture/runtime",1));
+    scope_failure=0; load_result=NSO_OK;
+    guest_process patched={.mutex=PTHREAD_MUTEX_INITIALIZER};
+    nso_module patch_module={.base=0x40000,.valid=1};
+    patch_failure=1; next_module=&patch_module;
+    char error[128];
+    assert(guest_process_load(&patched,"fixture",error,sizeof(error)).status==NSO_INVALID);
+    assert(!patched.module && !patched.module_ready && !patch_module.required);
+    assert(strstr(error,"startup cheats rejected") && patch_calls==1);
+    release_failure=1;
+    assert(guest_process_load(&patched,"fixture",error,sizeof(error)).status==NSO_RETAINED);
+    assert(patched.quarantined && patched.module==&patch_module && !patched.module_ready);
+    assert(!patch_module.required && patch_calls==2);
+    release_failure=0; patch_failure=0;
+    guest_process accepted={.mutex=PTHREAD_MUTEX_INITIALIZER};
+    nso_module accepted_module={.base=0x50000,.valid=1};
+    load(&accepted,&accepted_module);
+    assert(patch_calls==3);
+    unsetenv("FFRS_APP_FILES_DIR");
     puts("allocator_cache calls=64002 validation_and_owner_checks=passed");
 }
 '''

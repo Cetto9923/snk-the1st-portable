@@ -13,6 +13,7 @@
 #include <jni.h>
 
 #include <fcntl.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,7 @@
 
 extern "C" {
 #include "nso_boot.h"
+#include "nso_loader.h"
 #include "nso_host.h"
 #include "sdk_component.h"
 #include "movie_decoder.h"
@@ -392,4 +394,17 @@ Java_org_snk_the1st_GameWindowNative_nativeStartInstalledGuest(JNIEnv* env, jcla
         jlong stack, jlong resources, jobjectArray guest_args, jstring save_root) {
     if (save_root == nullptr || ToStdString(env, save_root).empty()) return -1;
     return StartGuest(env, image, romfs, log_path, quota, stack, resources, guest_args, save_root);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_snk_the1st_GameWindowNative_setCheatMask(JNIEnv* env, jclass,
+        jstring build_id, jint mask) {
+    if (build_id == nullptr) return -EINVAL;
+    const char *build = env->GetStringUTFChars(build_id, nullptr);
+    if (build == nullptr) return -ENOMEM;
+    int applied = 0;
+    struct nso_result result = nso_set_live_cheats(build, static_cast<uint32_t>(mask), &applied);
+    env->ReleaseStringUTFChars(build_id, build);
+    if (result.status != NSO_OK) return -(result.native_error ? result.native_error : EINVAL);
+    return applied ? 0 : 1;
 }

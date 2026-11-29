@@ -20,6 +20,8 @@ static uint64_t s_target_frame_ns=33333333,s_next_present_ns,fake_now=1000000000
 static uint32_t s_pace_check_counter;
 static unsigned refreshes,sleeps;
 static bool interrupt_next;
+static bool platform_pacing;
+extern "C" int ffrs_frame_pacing_active(){return platform_pacing;}
 static void xbg_refresh_target_fps(){++refreshes;}
 static int clock_read(clockid_t,struct timespec *time){time->tv_sec=fake_now/1000000000;time->tv_nsec=fake_now%1000000000;return 0;}
 static int sleep_for(const struct timespec *request,struct timespec *remaining){
@@ -41,6 +43,29 @@ int main(){
     uint64_t stall=fake_now;assert(xbg_frame_pace()==0);
     assert(s_next_present_ns==stall+s_target_frame_ns);
     fake_now+=1000000;assert(xbg_frame_pace()==s_target_frame_ns-1000000);
+    // A 40 ms frame at a 60 FPS target used to produce three 8 ms recovery
+    // frames. Keep a full interval after the stall instead.
+    s_target_frame_ns=16666666;s_next_present_ns=2016666666;
+    fake_now=2040000000;
+    assert(xbg_frame_pace()==0 && s_next_present_ns==2056666666);
+    for(unsigned i=0;i<3;++i){
+        uint64_t previous=fake_now;fake_now+=8000000;
+        assert(xbg_frame_pace()==8666666);
+        assert(fake_now-previous==s_target_frame_ns);
+    }
+    uint64_t deadline=s_next_present_ns;
+    fake_now=deadline+250000;assert(xbg_frame_pace()==0);
+    assert(s_next_present_ns==deadline+s_target_frame_ns);
+    deadline=s_next_present_ns;fake_now=deadline+1000000;
+    assert(xbg_frame_pace()==0);
+    assert(s_next_present_ns==deadline+s_target_frame_ns);
+    deadline=s_next_present_ns;fake_now=deadline+s_target_frame_ns;
+    assert(xbg_frame_pace()==0);
+    assert(s_next_present_ns==fake_now+s_target_frame_ns);
+    platform_pacing=true;unsigned paced_sleeps=sleeps;
+    assert(xbg_frame_pace()==0 && sleeps==paced_sleeps);
+    assert(xbg_desired_present_time_ns()==0);
+    platform_pacing=false;
     s_target_frame_ns=0;unsigned before=sleeps;assert(xbg_frame_pace()==0 && sleeps==before);
     for(unsigned i=0;i<60;++i)xbg_frame_pace();
     assert(refreshes==2);

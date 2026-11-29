@@ -143,11 +143,12 @@ void test_budget(){
     assert(storage_cache::allocated_bytes==storage_cache::budget);
     reset();
     backings.clear();
-    for(unsigned i=0;i<9;++i){
+    for(unsigned i=0;i<17;++i){
         backings.emplace_back((1u<<20)+page_size,0x41);register_source(backings.back(),1u<<20);Buffer output;
-        assert(storage_cache::snapshot(tracked_address,1u<<20,output)==(i<8));
+        assert(storage_cache::snapshot(tracked_address,1u<<20,output)==(i<16));
     }
-    assert(storage_cache::live()==8);reset();
+    assert(storage_cache::live()==16);
+    assert(storage_cache::allocated_bytes==(16u<<20));reset();
 }
 int main(){test_pages(4096);test_pages(16384);test_budget();}
 '''

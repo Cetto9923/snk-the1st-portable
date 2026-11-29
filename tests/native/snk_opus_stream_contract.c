@@ -2,7 +2,15 @@
  * clang -std=c11 -D_DARWIN_C_SOURCE -Wno-unused-function -ffunction-sections
  *   tests/native/snk_opus_stream_contract.c /opt/homebrew/lib/libopus.a
  *   -Wl,-dead_strip -lm -lpthread -o snk_opus_stream_contract */
+#include <stdlib.h>
+static int fail_state_allocation;
+static void *contract_calloc(size_t count, size_t size) {
+    if (fail_state_allocation) return NULL;
+    return calloc(count, size);
+}
+#define calloc contract_calloc
 #include "../../src/runtime/hle/snk_hle_media.c"
+#undef calloc
 #include <math.h>
 
 static unsigned failures;
@@ -14,6 +22,9 @@ uint64_t ffrs_audio_lookup(const char *name, unsigned *arguments, unsigned *retu
     (void)name; (void)arguments; (void)returns; return 0;
 }
 const char *ffrs_audio_platform_directory(void) { return NULL; }
+int ffrs_audio_set_output_volume(const void *key, float volume) {
+    (void)key; (void)volume; return 0;
+}
 uint64_t ffrs_sdk_component_lookup(const char *name, unsigned *arguments, unsigned *returns) {
     (void)name; (void)arguments; (void)returns; return 0;
 }
@@ -77,6 +88,76 @@ static void check_decoder_stream(void) {
                           stream, offsets[8]) == 8);
     CHECK(consumed == 0 && frames == 0);
     printf("framed_stream packets=8 nonzero_samples=%u byte_capacity_and_guards=checked\n", nonzero);
+}
+
+static void check_decoder_owners(void) {
+    int owners[48] = {0};
+    /* A valid 20 ms silence packet with the SDK's eight-byte header. */
+    const uint8_t packet[] = {0, 0, 0, 3, 0, 0, 0, 0, 0xf8, 0xff, 0xfe};
+    struct { int16_t pcm[960 * 2]; uint32_t guard; } decoded;
+    for (unsigned i = 0; i < 48; ++i)
+        CHECK(snk_opus_initialize(&owners[i], 48000, 2, NULL, 0, 0) == 0);
+    for (unsigned i = 0; i < 48; ++i) {
+        size_t consumed = 0;
+        int frames = 0;
+        memset(&decoded, 0x55, sizeof decoded);
+        CHECK(snk_opus_decode(&owners[i], &consumed, &frames, decoded.pcm,
+                              sizeof decoded.pcm, packet, sizeof packet) == 0);
+        CHECK(consumed == sizeof packet && frames == 960);
+        CHECK(decoded.guard == 0x55555555u);
+    }
+    struct snk_opus_state *original = snk_opus_slot(&owners[17], false);
+    OpusDecoder *original_decoder = original->decoder;
+    CHECK(snk_opus_initialize(&owners[17], 12345, 1, NULL, 0, 0) != 0);
+    CHECK(original->decoder == original_decoder && original->channels == 2);
+    CHECK(snk_opus_initialize(&owners[17], 24000, 1, NULL, 0, 0) == 0);
+    CHECK(snk_opus_sample_rate(&owners[17]) == 24000);
+    CHECK(snk_opus_channel_count(&owners[17]) == 1);
+    CHECK(snk_opus_reset(&owners[17]) == 0);
+    int extra_owner;
+    fail_state_allocation = 1;
+    CHECK(snk_opus_initialize(&extra_owner, 48000, 2, NULL, 0, 0) != 0);
+    CHECK(snk_opus_slot(&extra_owner, false) == NULL);
+    fail_state_allocation = 0;
+    CHECK(snk_opus_initialize(&extra_owner, 48000, 2, NULL, 0, 0) == 0);
+    CHECK(snk_opus_finalize(&extra_owner) == 0);
+    CHECK(snk_opus_initialize(NULL, 48000, 2, NULL, 0, 0) != 0);
+    /* Interleaved release exercises the head, interior and tail links. */
+    for (unsigned parity = 0; parity < 2; ++parity)
+        for (unsigned i = parity; i < 48; i += 2) {
+            CHECK(snk_opus_finalize(&owners[i]) == 0);
+            CHECK(snk_opus_finalize(&owners[i]) == 0);
+        }
+    CHECK(s_opus_states == NULL);
+    printf("decoder_owners simultaneous=48 reinit/failure/retry/unlink/guards=checked\n");
+}
+
+static void *decoder_owner_thread(void *owner) {
+    for (unsigned i = 0; i < 100; ++i) {
+        if (snk_opus_initialize(owner, 48000, 2, NULL, 0, 0) != 0)
+            return (void *)1;
+        snk_opus_reset(owner);
+        snk_opus_finalize(owner);
+    }
+    return NULL;
+}
+
+static void check_decoder_concurrency(void) {
+    pthread_t threads[8];
+    int owners[8];
+    unsigned started = 0;
+    for (; started < 8; ++started) {
+        int result = pthread_create(&threads[started], NULL, decoder_owner_thread,
+                                    &owners[started]);
+        CHECK(result == 0);
+        if (result) break;
+    }
+    for (unsigned i = 0; i < started; ++i) {
+        void *result = NULL;
+        CHECK(pthread_join(threads[i], &result) == 0 && result == NULL);
+    }
+    CHECK(s_opus_states == NULL);
+    printf("decoder_concurrency workers=%u initialize/reset/finalize=checked\n", started);
 }
 
 static int16_t output[32];
@@ -524,6 +605,8 @@ static void check_game_stream(const char *path) {
 
 int main(int argc, char **argv) {
     check_decoder_stream();
+    check_decoder_owners();
+    check_decoder_concurrency();
     check_float_mixer();
     check_pool_copy_and_queue();
     check_pause_and_loop();

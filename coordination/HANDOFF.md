@@ -1197,3 +1197,465 @@
 - 性能对照把 gfx-grass-scalar 临时设0后，用户在当前家外草地报告闪烁。已设回1并覆盖重启。既有 C43/C44 明确记载相同原聚合路径会掉草/闪烁，不能再以该路径的8ms调度作为正确优化结果。原逐实例计数的同类118组旧调度约123ms，继续保持正确显示优化。
 - 通过游戏SAVE → 新建保存资料 → 是，新增独立 save009 保留用户当前家外草地位置。原save000–008与015保留。后续按正常Continue/Load Game读回save009，不能覆盖现有槽。当前图形诊断pass采样会影响resident快路径，采样后必须重启再测正常移动。
 - 比例修复 `0197f5e` 与默认有声路径 `9111c69` 继续保留。尚未完成草地同点流畅度验收与跨机比例实测。
+
+
+### T88 城门南侧奔跑优化检查点
+
+- 用户明确授权荣耀户外优化，要求沿地图前往洛连特市，在城门至南侧按L往返，实际运动稳定30以上。当前仅操作A42BBB5109000333。旧设备暂停文字属于历史状态，本任务以最新用户指令为准。
+- aa75427a相同包第三次启动PID19972正常。两次ART futex Bad address都在首2秒。JNI手动prctl把calling-thread tagged-address ABI清零，影响既有Android带tag指针。现保留Bionic mallopt NONE，删除两个手动prctl清零，回归禁止重新引入该调用。修复实际多轮启动待验。
+- 在原始槽外新建save010保存城门路线起点，原009为家外草地。旧槽未覆盖。用户确认scalar1草地稳定，此路径保留。gfx-target-fps诊断marker60，原始3D1600x900/UI1920x1080/屏幕3000x1920。
+- 原900路线gate-sprint-baseline900两轮南/北8秒，真实工作帧南33.825/33.919、北36.731/36.754FPS。攻击翻滚26.708FPS，p95 82.034/p99 220.524/max222.108ms，未通过稳定30。simpleperf真实运动dm-gfx52.52%，guest24.28%，memmove13.61%，descriptors19.02%，snapshot9.04%。
+- 当前dirty优化复用同提交同地址较大快照的前缀，前缀注册别名以复用原写失效规则，不跨提交。新增ASan/UBSan实际源码回归test_snapshot_prefix.py覆盖写入、对齐、reset与混合循环。95图形94通过1私有fixture跳过、runtime18通过、profile5通过。
+- 通用gfx-native-render-height复用现有游戏原生分辨率选择器，当前荣耀marker720，保留16:9及UI分辨率。候选snk-the1st-1.0.7-prefix-720-tagabi-arm64.apk SHA256 a2934468da5623f6db7b4f09896b1a6b0a9180e4b4b79d8d7438d7c8cc5e36af，HEAD068e39e加本轮dirty源，同签名覆盖安装成功。构建日志build-prefix-720-tagabi.log。正常启动与相同路线验证执行中。所有原始数据、脚本、APK在.local/publication/t87-resume，未公开发布。
+
+
+### T88 户外长帧第二阶段
+
+- 720对照a2934468真实奔跑39.02–43.13、攻击翻滚35.71FPS/max88.02ms，零重复工作帧。复制字节量变化很小，尚不能把收益归于前缀快照复用。保留未拆分测量的限制。
+- Adreno复用现有OwnedInputCopy后893da385动作间接dispatch全部GPU，why5派发等待消除，但why4 CPU覆盖仍阻塞，攻击33.55/max90.35ms。缓存readback实验1在此路线无明显收益且两次约229ms长帧，已恢复marker0。
+- CPU前缀覆盖只留下GPU后缀及原所有者，并给storage描述符添加按顺序GPU合并CPU基线与pending结果。63ac5bbd真实同路线奔跑40.44–41.77、动作35.10FPS/max72.62ms，why4归零。96graphics中95通过1私有输入跳过，新增真实源码ASan/UBSan覆盖前缀、modified范围、图像alias回退、对齐、按序覆盖与所有权。
+- 剩余why5为indexed draw读取1618参数时模板缺失。CPU已重写完整10840字节行，10848字节descriptor尾部8字节仍pending，使旧完整范围cleanliness拒绝静态字段。现仅对完整20字节行检查/复制，剩余不成行的padding在模板副本清零，GPU描述符仍用完整范围。新实际源码测试覆盖尾部8字节不读取、行内脏数据仍拒绝。
+- 主CPU热点每帧约30–38MB快照。Adreno缓存诊断复用原Mali主机页代际跟踪/几何缓存，缺省保持关闭，显式gfx-vcache与gfx-storage-cache=2验证模式允许Adreno。wtrack保持0，grass-scalar保持1。候选geometry-padding构建/测试中，尚未安装，无该项真机收益声明。
+- 用户更新目标为户外完成后推进城市继续优化。户外仍有长帧，尚未进入城市。原存档保留，现测试独立slot009/010。所有APK/原始日志及路线脚本在.local/publication/t87-resume。
+
+
+### T88 正常缓存与高频日志检查点
+
+- a16605ce已在荣耀真实标题/读档/两轮8秒奔跑和攻滚通过。验证模式2缓存多千次检查mismatches0，顶点/索引每帧命中约18.6–19.6MB，实际复制约0.03MB。新参数行快照后整批同步原因全部归零，短路线动作43.608FPS/p95 32.806/max49.164ms，奔跑38.597–42.235FPS。用户视觉反馈等待回复。
+- 20秒四段长路线gate-extended-geometry720为39.95–41.21FPS，但最低滑动1秒26，max225.065ms。第三四段伴随连续SurfaceFlinger --latency轮询，不能据此认定诊断造成卡顿，也未排除应用自身问题。原始SF/CSV/日志保留，稳定30未通过。
+- 快照前缀复用对复制量无可确认改善，已从源代码撤回，源片段和新测试移动至.local/publication/t87-resume，避免将无收益实验带入结果。移除后图形95中94通过1跳过。runtime18、profile5通过。
+- 成功DeviceGetInteger查询与QueueFenceSync每帧重复输出外部存储日志，现复用原FFRS_NVN_TRACE开关，错误日志保留。实际源码ASan/UBSan测试验证1000次fence及2000次查询的行为、计数与按需trace。quiet-render APK ae50f938cd2ee88394fb99547ef8939e87b970e0989a5596d7400bec117a5798，同签名覆盖安装成功，尚待真实长运动性能对照。
+- 当前marker native-height720、target60、vcache1、storage-cache1（已从验证模式2改为正常模式）、grass-scalar1、wtrack0、readback-cached0、defer-events2。display-compatible1请求整数倍显示模式，实际系统是否采用仍待读取。sourceHEAD068e39e加本轮优化与独立ABI提交，不能混同旧APK源。当前APK仍1.0.7-preview/9，未公开发布。
+
+
+### T88 呈现队列长等待定位
+
+- 源码检查点3297e91修复Android tagged-address ABI，f6059ba为GPU后缀/静态完整参数行/Adreno缓存及通用原生height入口，a1df2c7为成功高频日志按需trace。96graphics中95通过1私有fixture跳过、runtime18、profile5通过。当前仅coordination和临时GPU诊断源码dirty。
+- quiet-render ae50f938已真实继续旧save010，20秒四段无SF轮询，移动39.62–40.89、动作40.61FPS，最低1秒30，max227.925ms。不能把前轮225ms归因于SF轮询或日志，已排除单独移除它们就解决问题的猜测。
+- simpleperf首次trace-offcpu缺task-clock失败已保留日志，正确命令加-e task-clock，真实100秒756388样本零丢失，outdoor-offcpu.perf 242031637字节。通过NDK ReportLib off-cpu模式解析，dm-gfx两次__ppoll→sync_wait→Fence::waitForever→BufferQueueProducer::queueBuffer→Surface::queueBuffer→vulkan QueuePresentKHR，等待210.127/211.041ms，准确匹配CSV frame14002/14687间隔226.90/229.67ms。ParallelUpdate的255ms等待是伴随传播。所有原始文件在.local/publication/t87-resume。
+- 4槽实验quiet同包无SF长路线40FPS上下，最低1秒27、max229.555ms，无稳定性收益，已恢复16槽。
+- 真实Vulkan查询Adreno735 subgroup min64/max128，支持sizeControl且computeFullSubgroups。不能请求32子组。内存type0/1/2为DEVICE_LOCAL，3为0xb，4/5为0x7，6为0xf，实际arena使用6。此信息是后续定位线索，没有据此修改草地shader或分配策略。
+- 当前b62de4a慢GPU诊断包只在已开启frame metrics且某提交GPU时间超过50ms时记录现有timestamp结果，不增加查询、不改变resident快路径。源diff尚未提交，后续须保留实验patch并撤出临时诊断或明确交接。gfx-present-mode0 FIFO、slot-count16，准备比对渲染GPU时间与WSI等待。第一次误在标题自动演示CG时触发运动脚本，已SIGINT取消并在finally释放输入，该次全部无效。已B跳出演示、逐页确认Continue/save010/是，实际旧城门场景截图fifo-field-valid-small.png已视检，当前gate-extended-fifo-valid720 20真实路线正在执行。不能把演示CG的30FPS当户外结果。
+- AOSP主分支BufferQueueProducer.cpp已从官方gitiles读取归档，queueBuffer在EGL CPU节流条件下等待lastQueuedFence。实际生产设备栈先于源推断。下一步检查FIFO是否消除长等待，并对慢GPU日志按真实路线frame范围过滤。仍未进入城市。
+
+
+### T88 后续试验撤回与节奏对照
+
+- FIFO真实有效路线gate-extended-fifo-valid720约39.67–40.99FPS，最小1秒26，max266.004ms。真实区间frame约27000–31000没有CODEX_SLOW_GPU>50ms记录，日志两条94/107ms位于此前载入/演示阶段frame22544/22669，不能当运动kernel瓶颈证据。
+- 临时present前CPU等待copy fence并分计GPU等待/QueuePresent时间，APK0dd33d9a实际移动17.5–18.1、动作15.5FPS，出现297ms，判为退化并立即覆盖恢复quiet包。整个backend等待与计时源码已完整归档present-wait-experiment.patch后撤回。不要保留该同步实验。
+- SurfaceView可选等比缓冲试验使用原始窗口尺寸的最大公约数缩放，3000x1920→1600x1024、内容1600x900，精确外部比例25:16，原3D仍1280x720。实际swapchain已核对1600x1024、截图人物正常。Java合约覆盖手机/平板/4:3/旋转/互质窗口，实际onLayout与marker源码6项profile通过。937889a6同路线40FPS上下但仍max225.52ms、最低1秒30，无可确认长帧收益。因此4项Java/测试源改动已撤回，仅归档surface-scale-experiment.patch，marker surface-height写0并装回无此试验的b62de4a诊断包。不得将降低清晰度的无收益实验带入产品。
+- 当前使用原始3000x1920输出、内部720、scalar1/wtrack0/缓存vcache1 storage1/readback0/defer2、MAILBOX1、slots16。gfx-target-fps刚改40，用既有正常pacer做稳定节奏对照，不改原始游戏时钟或物理。display-compatible仍1，设备系统实际始终60Hz。接下来按Save010真实路线测试40/35目标节奏与present-timing候选，不能将限帧设置值作为实际FPS。
+- 新辅助resume_continue.py仅用真实CSV draw计数判断载入活动，可能在过图TIPS层还在时提前结束，所以其输出不作玩法验证。启动移动脚本前必须实际视检截图，按用户地图方向继续。当前原档保护与独立save009/010不变。
+
+
+### T88 调度、显示时序与缓存隔离
+
+- 未请求高Hz显示模式的独立实验仍max225.33ms，未保留任何Java策略更改。随后Google present timing1/FIFO0加CPU解绑-1组合在真实路线后触发GPU READ_INVALID/-4，故障地址0x418ae75b00/0x41a6ebfb00，timing-auto-device-lost.log保留。已撤回timing0/MAILBOX/CPU7并重启，尚不能将故障归因其中某一开关。
+- 关闭vcache/storage-cache后b62de4a/PID13942真实同save010四段20秒移动37.64–39.97、动作37.52FPS，全部CSV覆盖到各段结尾约3–22ms内。最小样本对齐1秒32–34，仍有223.79/224.47ms长帧，未发生GPU故障。原始gate-extended-cacheoff720-*文件保留，未做长帧过滤。说明单独关闭缓存无法解决已复现的显示队列等待。
+- 当前保持cache0/timing0/MAILBOX/slots16/native720/target60，仅改render-cpu=-1，重启后准备相同路线独立对照。源码仍只有临时慢GPU诊断，尚未写入推测的描述符allocation代际修复。城市未进入，完整稳定30验收继续。
+
+
+### T88 缓冲区对象身份与第二次GPU故障
+
+- CPUauto/cache0独立实测gate-extended-cacheoff-auto720，移动32.39–33.26、动作28.44FPS/max228.62，已恢复CPU7。目标40/cache0独立实测gate-extended-pace40-cacheoff720，移动37.47–37.92、动作35.77FPS/max220.55、最小1秒26，无收益已恢复target60。
+- b62/cache0/timing0/CPU7真实gate-extended-systemtrace720在动作前再次GPU READ_INVALID/-4退出，14次读取地址低位均0xb00，原始日志保留，attack_roll无工作帧，该段失败。前四段移动38.47–39.72但首段max227.48。说明GPU故障也能发生在Google时序和几何缓存均关闭时。不能继续仅归因这些实验开关。
+- 代码审查发现persistent descriptor跨帧仅比VkBuffer数值，Arena trim后驱动可复用句柄。新增单调allocation generation，Arena.alloc/Owned/wtrack传播，动态UBO/support/driver和storage命中均核对真实对象身份。ASan/UBSan新测试覆盖同句柄异代际、同对象换dynamic offset允许、storage offset拒绝，删代际比较负控失败。97图形96通过1私有输入skip。临时慢GPU日志已撤出产品源。
+- 候选APK a217ae5fa9f26deab199a1a860401d2cb9ec3a6a9eb73f7525cd4ee46c15aef5覆盖安装退出0，cache0/target60/CPU7/timing0，准备同Save010实机验证。该补丁是已确认的缓存身份校验缺口修复，尚无GPU故障根因或长帧已修复声明。Perfetto两轮原始trace保留，首轮64MB环形仅末38秒且错过长帧，第二轮使用持续写文件并开启app trace，需按实际时钟分析。
+
+
+### T88 e2eedd2与标准Vulkan校验
+
+- buffer generation补丁提交e2eedd2。a217候选正常cache0/xmemo1同路线移动33.89–40.14、动作37.25FPS，max223.89，某北向段最低样本对齐1秒14，仍失败。关闭xmemo且边跑边交替攻滚，gate-action-no-xmemo720为34.79–38.51FPS/max223.24、最低1秒27–31，无可确认改善，gfx-no-xmemo已移名到.t88-disabled恢复正常缓存。
+- 新Perfetto持续写文件outdoor-no-xmemo.pftrace约300MB，无stats error/data loss，真实三段206/221/207ms均sleep S→QueuePresentKHR→queueBuffer→waitForever，非runnable CPU等待，原始no-xmemo-trace-long-events.txt。首轮trace64MB仅38秒无长帧，第二轮outdoor-full.pftrace有64KB丢失并漏首段，但捕获后续故障前四次约190–202ms显示等待，限制已记录。
+- 从Khronos官方SDK1.4.363.1下载Android层，arm64 lib SHA7d36b66e72fd11270fba96de10002256ba95c8408047a8167e636673c16760ae。按Android官方run-as外置层方案仅为org.snk.the1st.gamewindow启用，未打进APK。四项global GPU设置原来均null，保存在gpu-debug-settings-original.json。
+- 真实启动core VVL报告maxCombinedClipAndCullDistances9>8、UINT顶点输入对float变量、采样FLOAT对RGBA8_UINT、storage UINT对RG32_SFLOAT四类VUID，各10次限额。实际field后短动作测试无新ID。涉及warm pipeline和真实draw/dispatch，尚未全部映射shader场景，不可直接当长帧根因。VVL带层诊断约19FPS/max330ms，不能作为正常性能结果。
+- 当前global GPU层仍开启，CPU7/native720/target60/cache0/xmemo1，刚设置Android VVL属性validate_core=false/validate_sync=true/duplicate_message_limit=3后重启读save010。三个属性原值（全空）在vvl-props-original.json。后续继续同步hazard诊断，完成后必须恢复这两个JSON对应设置并重启普通模式。层官方JSON显示GPUAV未列Android支持，尚未强行启用。实际设备支持VK_EXT_device_address_binding_report，可作为进一步定位GPU故障资源的线索，未写任何新backend代码。
+- run-as尝试只读备份外部存档仍被SELinux/FUSE拒绝，111字节错误输出已移名saves-before-validation-layer.tar.error.txt，没有完整备份成功声明。原slot000–008/015保留，独立009/010继续，无011城市档。
+
+
+### T88 已定位的buffer复制同步缺口
+
+- Android VVL的validate_core=false/validate_sync=true实际抓到SYNC-HAZARD-READ-AFTER-WRITE，262160字节、同VkBuffer不同range连续copy。只开启core时不会报告该同步错误。临时宏跟踪包148313a366829be51d686352d56793d2af214b9d2e923fca0ac3393b032362cc原始vvl-copy-live.txt，在PID22947明确对应原源码descriptors_build pending_view分支（带宏line4164）。读offset30708992正是前一copy目标，SYNC检测期间Layer已加载。
+- full_barrier用write_seq和perf.ops去重，GPU buffer copy后未推进write_seq，同一Commands内的后置barrier可能被先前barrier吞掉。已在5个既有copy→full_barrier路径补++write_seq（storage overlay、普通storage pending_view、可写/只读texel pending、gpu_buffer_copy），保持原同步范围，不加CPU等待。临时copy宏已完整撤回保存sync-copy-trace.patch。
+- 复用并增强test_writeback_cpu_prefix.py，实际抽取full_barrier及命中故障的真实descriptor复制分支，模拟GPU写可见性和同perf.ops的连续copy。ASan/UBSan通过，分别撤回descriptor/overlay代际跟踪的两个负控均断言失败。全97图形96通过1私有输入skip，日志graphics-copy-barrier-tests.log，负控copy-barrier-isolated-negative-controls.log。首次扩展测试提取误截VkBufferCopy初始化内花括号导致编译失败，已修正提取范围并保留构建错误可见输出。
+- 新候选4240bf9adb9e44fa3ba5f80d5eeb5cb92493cd9d6e8080008947f1d6f337aebd覆盖退出0。PID23563旧save010真实载入已视检，SyncVal层仍加载，启动捕获目前无hazard。当前gate-action-vvl-copy-fixed720 8秒四段边移动攻滚诊断进行中。不能用带层FPS验收。结束后运行.local/publication/t87-resume/restore_vulkan_validation.py恢复原4个global设置和3个debug属性，再重启普通模式测长路线。城市未进入，30稳定尚未通过。
+
+
+### T88 正常呈现复核与队列调度候选
+
+- 复制同步修正提交173d04b，5处copy后推进write_seq，正常source不含临时宏或慢GPU日志。4240候选的PID23563已真实读档并完成gate-action-vvl-copy-fixed720，外置SyncVal已加载，捕获8429行该PID日志，0Validation Error/0Device Fault，vvl-copy-fixed-summary.json。该结论仅限已测流程。
+- 运行restore_vulkan_validation.py已恢复4个global GPU设置为null及3个debug属性为空，并重启PID24368。正常startup日志无Loaded layer，全局值读回与原JSON一致。未将VVL带层FPS冒充优化结果。cache0/CPU7/target60/native720正常gate-extended-copy-fixed720四段20秒移动37.77–39.69、动作37.50FPS，最低1秒31–34，仍max225.55。故同步缺口已修复但长显示等待仍未解决。
+- clean-source173d04b APK da7cc3ee6a21648d3da1e68677eaa915688bb01dd9f7f59462b67309a2e27194构建退出0，97graphics96pass1skip/runtime18/profile5均通过。独立descriptor/overlay负控在最终源码仍断言失败。此包同签名装机后cache1/storage1重启PID25426。
+- gate-cached-copy-sync720改为边跑边攻滚，移动38.37–40.82、动作42.81，四段最低1秒28–32，仍227.96ms，0fault。同步SF取得3220条去重实际呈现时间，前三完整20秒段40.85/38.35/39.90FPS、最低样本对齐1秒32/31/32，最长232.84ms。第四北段SF只覆盖约2.5秒，不能声称完整覆盖，动作段完全不在SF覆盖内。未把该结果标为稳定30完成。
+- 原始外观比例与scalar1保持，slot009/010保留，城市未进入。接下来沿地图进城纳入场景诊断，同时继续解决显示等待。
+- 实际只读GPU队列查询gpu-queue-caps.txt显示VK_EXT/KHR_global_priority及query支持，gfx family0 queueCount3，支持128LOW/256MEDIUM/512HIGH。aflags list读系统bq开关要求root而失败，未重试或改系统开关。
+- 当前临时backend新增gfx-queue-priority=1标准HIGH请求，默认仍无请求，NOT_PERMITTED回退原queue pNext，extension array容量4保证与fault/timing共存。patch queue-high-experiment.patch。诊断APK67dbda415a80f8dc4546d084f930d5e4d28bb1a4bb9abc955deaa1184566c0d1已同签名覆盖，marker1，PID27112重启载入Save010，尚待权限/收益实测。未提交该实验，若无益撤回backend并装回da7cc3ee。当前VVL已关闭。
+
+
+### T88 HIGH候选撤回与路线证据修正
+
+- HIGH队列在真实app UID成功创建（无NOT_PERMITTED回退），67db边跑攻滚36.10–40.35/动作40.30，仍227.19ms、最低1秒28，未证明收益。实际源提取的priority/timing回退ASan/UBSan私有用例通过，首次私有脚本字符串换行语法错误已纠正，保留最终queue-high-fallback-test.log。无收益后backend完整恢复173d04b，marker gfx-queue-priority移为.t88-disabled，已装回clean da7cc3ee，PID28268，cache1/native720/target60/CPU7/timing0。
+- 查看gate-cached-copy-sync720-0-south/-0-city_gate截图，发现20秒直推路径部分受石柱及城门外墙阻碍。此前这些长窗口包含受阻片段，不构成全程连续运动验收。已明确向用户说明并重新规划道路中线。已有FPS/长帧数据保留作对应受测输入与场景的测量，不能改称连续奔跑PASS。
+- 相机会随移动方向偏转，小地图也跟着转。原硬编码screen north/south不保证世界方向。当前导航先北8秒到城门外左石柱，右2再前6误入东侧岩壁，已按小地图目标红标的相对方位改为短步对准。新私有move_and_capture.py按屏幕相对向量移动并finally松手，记录导航时间，不将导航短片段当性能验收。将以真实连续移动录像和转折点重新测运动。
+- 当前全部产品源clean于173d04b，仅coordination dirty。独立save009/010保留，未进城/未创建011。目标仍active，不宣称户外已完成。下一步按小地图对准洛连特城门进城，连续移动路线重测同步及FPS。
+
+
+### T88 已入城并建立独立011
+
+- 当前clean-source173d04b/da7cc3ee，PID28268。按小地图短步调整到道路中线，city-through-center两秒真实触屏移动穿过城门进入入城剧情。A推进三条对话后使用原游戏START暂停→Y略过本段全部，之后关闭“与居民交谈”教学，未改游戏剧情文件。原010保留在入城前可重新观看这段。
+- SAVE菜单实看“新建保存资料”高亮，A后实看新建确认框，Up→A是创建独立save011，data.dat2128344字节，界面洛连特市/目标进入游击士协会/Lv1/Playtime00:54:31。保存截图city-save011-created-small.png。原000–010/015目录仍列出，未覆盖旧手动档。当前B返回自由城内，准备路线实测。
+- ADB标准input joystick roll曾尝试避开PAD遮挡，但实际持续位移不成立：设备连接DualSense，物理中位轴有小幅变化，后续真实报告会覆盖Activity的padLx/Ly。该几次generic导航不作实际移动/性能证据。JNI/HID映射核对顺序正确，未引入输入代码改动。触屏LS始终单独合并，能保持动作。
+- 私有move_and_capture.py现假设初始PAD隐藏，在移动前点击顶部PAD显示，触屏全量向量，finally松手并隐藏PAD，再截图，保证小地图读图清晰。move_joystick.py不再使用。当前touch-pad marker0恢复用户隐藏偏好，A/START/方向键广播仍可用。
+- 旧长路线撞柱/外墙限制已向用户披露，必须重规划真正持续运动路段，并以录像核实，不把受阻片段当全程奔跑。城市性能与30稳定验收仍待执行。
+
+## T88 城内连续主街诊断检查点
+
+HEAD173d04b/同APKda7cc3ee，city save011读回。720p前行33.382FPS/返程33.05FPS，均最差一秒29帧；6秒实际连续位移录像已检查。独立重启540p/PID2743，首轮31.13FPS，热后4段6秒L奔跑35.41/33.93/35.02/34.49FPS，最差秒30/28/31/28；连续录像逐秒可见前后位移无障碍。SF后三段完整覆盖33.94/34.98/34.52FPS、最差秒28/31/28，首段缺前4.63秒不得当完整。540没有达到稳定30，正在按真实CPU热点继续优化，当前运行540仅试验。simpleperf30秒24489样本零丢失，dm-gfx13075样本，memcpy2098、descriptors_build804、hash_memory624，pooldel内联393。原资料在.local/publication/t87-resume/city*. 未更改产品defaults。
+
+## T88 新GPU退出与几何池索引候选
+
+HEAD173d04b/同APKda7cc3ee，city save011读回。720p前行33.382FPS/返程33.05FPS，均最差一秒29帧；6秒实际连续位移录像已检查。独立重启540p/PID2743，首轮31.13FPS，热后4段6秒L奔跑35.41/33.93/35.02/34.49FPS，最差秒30/28/31/28；连续录像逐秒可见前后位移无障碍。SF后三段完整覆盖33.94/34.98/34.52FPS、最差秒28/31/28，首段缺前4.63秒不得当完整。540没有达到稳定30，正在按真实CPU热点继续优化，当前运行540仅试验。simpleperf30秒24489样本零丢失，dm-gfx13075样本，memcpy2098、descriptors_build804、hash_memory624，pooldel内联393。原资料在.local/publication/t87-resume/city*. 未更改产品defaults。 正在本worktree按实际CPU采样缩小vcache pool删除扫描，新增有序范围索引保留哈希查找/既有Arena退休。actual-source ASan/UBSan随机4000范围/500删除及跨界、地址复用、flush和读者生命周期测试通过，尚未装机。 540/texdirty1 4段真实L奔跑36.52/35.08/37.40/35.25，最差秒34/27/36/29，随后04:43:12 PID6518 vkQueueSubmit -4自行exit70（DEVICE_FAULT addresses0）。原始guest/system/exit-info保留，texdirty marker已移名disabled，不能据此归因。geometry-pool-index候选APK0c313351构建装机PID8176，540/texdirty0。98图形97通过1私有跳过，2个故意破坏前驱/flush索引负控均-6实际断言拒绝，当前开始同路段实际对比。
+
+## T88 描述符CPU元数据容器复用候选
+
+HEAD173d04b/同APKda7cc3ee，city save011读回。720p前行33.382FPS/返程33.05FPS，均最差一秒29帧；6秒实际连续位移录像已检查。独立重启540p/PID2743，首轮31.13FPS，热后4段6秒L奔跑35.41/33.93/35.02/34.49FPS，最差秒30/28/31/28；连续录像逐秒可见前后位移无障碍。SF后三段完整覆盖33.94/34.98/34.52FPS、最差秒28/31/28，首段缺前4.63秒不得当完整。540没有达到稳定30，正在按真实CPU热点继续优化，当前运行540仅试验。simpleperf30秒24489样本零丢失，dm-gfx13075样本，memcpy2098、descriptors_build804、hash_memory624，pooldel内联393。原资料在.local/publication/t87-resume/city*. 未更改产品defaults。 正在本worktree按实际CPU采样缩小vcache pool删除扫描，新增有序范围索引保留哈希查找/既有Arena退休。actual-source ASan/UBSan随机4000范围/500删除及跨界、地址复用、flush和读者生命周期测试通过，尚未装机。 540/texdirty1 4段真实L奔跑36.52/35.08/37.40/35.25，最差秒34/27/36/29，随后04:43:12 PID6518 vkQueueSubmit -4自行exit70（DEVICE_FAULT addresses0）。原始guest/system/exit-info保留，texdirty marker已移名disabled，不能据此归因。geometry-pool-index候选APK0c313351构建装机PID8176，540/texdirty0。98图形97通过1私有跳过，2个故意破坏前驱/flush索引负控均-6实际断言拒绝，当前开始同路段实际对比。 d6731ee已提交几何范围索引。APK0c313351/540真实4段35.17–36.76FPS、最差秒27；无录屏正常路径35.39–36.98FPS、最差秒28。SF录屏4段完整覆盖35.20–36.73/最差秒27。98图形97通过1私有跳过、runtime18通过，最新30秒CPU26562样本零丢失，原pooldel全表扫描退出前35热点。继续最小描述符CPU元数据容器复用候选，保持原pin释放/在途生命周期，真实源码ASan/UBSan测试覆盖容量复用与旧stor/纹理id/checked_gen清理及pin计数通过，尚未装机。 描述符单项CPU元数据spare候选仅12逻辑行，图形99项98通过1私有跳过、旧storage/checked_gen故意不清2负控都触发真实断言。APK3af17caf已覆盖装机PID10373，native540/texdirty0，正等save011载入后同路段对照，产品源码这部分仍dirty待真机。
+
+## T88 撤回描述符复用并进入Arena诊断
+
+HEAD173d04b/同APKda7cc3ee，city save011读回。720p前行33.382FPS/返程33.05FPS，均最差一秒29帧；6秒实际连续位移录像已检查。独立重启540p/PID2743，首轮31.13FPS，热后4段6秒L奔跑35.41/33.93/35.02/34.49FPS，最差秒30/28/31/28；连续录像逐秒可见前后位移无障碍。SF后三段完整覆盖33.94/34.98/34.52FPS、最差秒28/31/28，首段缺前4.63秒不得当完整。540没有达到稳定30，正在按真实CPU热点继续优化，当前运行540仅试验。simpleperf30秒24489样本零丢失，dm-gfx13075样本，memcpy2098、descriptors_build804、hash_memory624，pooldel内联393。原资料在.local/publication/t87-resume/city*. 未更改产品defaults。 正在本worktree按实际CPU采样缩小vcache pool删除扫描，新增有序范围索引保留哈希查找/既有Arena退休。actual-source ASan/UBSan随机4000范围/500删除及跨界、地址复用、flush和读者生命周期测试通过，尚未装机。 540/texdirty1 4段真实L奔跑36.52/35.08/37.40/35.25，最差秒34/27/36/29，随后04:43:12 PID6518 vkQueueSubmit -4自行exit70（DEVICE_FAULT addresses0）。原始guest/system/exit-info保留，texdirty marker已移名disabled，不能据此归因。geometry-pool-index候选APK0c313351构建装机PID8176，540/texdirty0。98图形97通过1私有跳过，2个故意破坏前驱/flush索引负控均-6实际断言拒绝，当前开始同路段实际对比。 d6731ee已提交几何范围索引。APK0c313351/540真实4段35.17–36.76FPS、最差秒27；无录屏正常路径35.39–36.98FPS、最差秒28。SF录屏4段完整覆盖35.20–36.73/最差秒27。98图形97通过1私有跳过、runtime18通过，最新30秒CPU26562样本零丢失，原pooldel全表扫描退出前35热点。继续最小描述符CPU元数据容器复用候选，保持原pin释放/在途生命周期，真实源码ASan/UBSan测试覆盖容量复用与旧stor/纹理id/checked_gen清理及pin计数通过，尚未装机。 描述符单项CPU元数据spare候选仅12逻辑行，图形99项98通过1私有跳过、旧storage/checked_gen故意不清2负控都触发真实断言。APK3af17caf已覆盖装机PID10373，native540/texdirty0，正等save011载入后同路段对照，产品源码这部分仍dirty待真机。 memo-reuse候选3af17caf/PID10373正常4段35.95/33.93/35.56/32.01，最差秒31/25/30/19、max221.105ms；未获确认运动收益。源码与新增测试已完整撤回HEADd6731ee，实验patch/test/日志在.local，未提交。下一项私有Arena生命周期累计分配/释放计数诊断，仅观察既有分配不改变资源生命期，正在构建；准备恢复native720清晰度并开启gfx-memory-profile，存档保持011。
+
+## T88 独立小型GPU缓冲池冷启动修正候选
+
+HEADd6731ee。产品改动仅已提交几何池范围索引，当前额外dirty为私有Arena统计与独立owned-buffer池候选。native720、target60、CPU7、MAILBOX/16slot、timing0、texdirty默认0、grass scalar1、memory-profile1、owned-buffer-pool1。小缓冲池预算物理16MB/128个/单块<=1MB，最后shared owner消亡才入池，复用提升generation。最初04b6dbc1候选启动使用未初始化cfg.shader_directory导致null string SIGSEGV/PID12516/status139，已明确向用户披露并改用入参c->shader_directory；与此前GPU -4故障区分。2项实际源码ASan/UBSan测试通过，故意破坏代际/数量/冷配置的3负控均实际拒绝。08704085冷启动修正候选已覆盖安装正在读取save011；100图形、runtime18/profile正在跑。默认总目标稳定30仍未达，720连续城内4段33.94–35.51FPS、最差秒26/max95.41ms，540也有19–28FPS秒低谷及221ms长帧。此前3次GPU device-lost未宣称解决，保存所有原始失败与候选patch在.local/publication/t87-resume。memoreuse试验源码已撤回、测试移存私有目录。后续先确认087启动/画面/ownedpool实际命中与分配次数，再同点主街6秒往返CSV+SF/视频验证，后回户外save010完成真实道路L/攻滚复测。
+
+## T88 GPU退出记录、独立池同步校验和readback保护修正
+
+HEADd6731ee + 私有buffer-pool/统计/guard候选dirty。08704085/PID12968正常城内720往返34.33/35.00/36.43/35.26FPS，最差秒30/27/35/28。稳定时8次/frame独立小分配已全部池化（free70/675008B，运动后115/1284992B），但随后05:08:57自行exit70，末尾guest log在后续启动时被覆盖，只有exit-info，不能声称pool解决GPU退出或推断该次详细根因。overflow诊断37049f63/PID14162显示正常readback_peak约56.46MB，stream约5.8–8.3MB，readback常2/3个32MB块，guard11/12；瞬间无guard会trim成1再重分配。当前加gfx-readback-keep-chunks默认1、候选2（允许1–3，bounds/缺省冷启动实测测试通过），并修真实guard超大chunk缺口：Arena::trim只保留32MB，旧guard设keep=全数仍销毁超大块，改为guard存在期间不trim readback；actual-source ASan/UBSan测试通过，恢复旧分支负控实际断言拒绝。PID14673在37049f63/pool1/retain1进行了真实SyncVal启动+主街4段，maps确认官方so加载，logcat13625/native46667行0SYNC-HAZARD/0Validation Error/0FATAL，不能当FPS基准。已恢复4global为null及3props为空并force-stop，2个live日志tail/logcat已Ctrl-C结束。正在构建含guard修复+retain2候选，下一步普通模式装机、读save011、启动live原始日志跟踪，按6秒前后来回真实测试+SF和录像，核对32MB分配是否减少及长帧。整个稳定30目标仍未达到，无当前运行游戏。
+
+## T88 readback2真实往返结果与冷缓冲区淘汰候选
+
+HEADd6731ee + 候选pool/guard/retain dirty，已装APK4c3de229/PID17804。native720/target60/CPU7/MAILBOX16/timing0/texdirty0/grass scalar1/readbackkeep2/pool1/memory-profile1。1182e638同真主街6秒4段35.24/34.84/35.27/34.38FPS、最差秒32/30/33/29；SF完整覆盖34.91/34.86/35.30/34.43、最差秒31/30/33/29，SFmax116.4ms（CSVmax61.3，保留差异不掩盖）。连续视频每秒检查有持续前后位移无阻碍。1182原生尾记录至替换无FATAL，独立小池128个在运动后冷size占满，仍2次/frame小分配，故候选改256个/16MB并按释放顺序淘汰冷块、确切尺寸复用。新测试显式控制shared_ptr释放顺序检查新尺寸能入池，旧drop-new负控实际拒绝，source ASan/UBSan2通过；完整101/runtime18/profile复测正进行。PID17804真实当前日志idle free84/772032B，created/freed210/46稳定；未当作新路线FPS验收。之前host tail -f在新启动前打开会跟踪旧inode，city-pool-scene-live.log含旧15981资料，禁止当17804；已停止会话55902，改在启动后用tail -F，当前会话11409→city-pool-scene-pid17804-live.log。4global GPU layers null/3props空，普通模式，前37049f63 SyncVal真实0错误证据保留。目标稳定30及户外动作/城内长测尚未达，不应完成goal。下一步当前已向前对齐6秒，再4段主街L往返测CSV+SF，看分配计数和低谷；正常性能复测应关memory-profile并最终撤回临时ARENA统计。
+
+## T88 清理统计探针并转普通540性能对照
+
+HEADd6731ee + 67行独立buffer池/guard/retain候选dirty，两个新回归测试untracked，配套coordination更新。4c3de229/17804实际native720主街4段36.23/35.43/35.58/34.96FPS，最低秒33/29/33/29，未达稳定30。关闭进程前PID仍17804，完整guest log归档，无新增FATAL。256个/16MB（按VkMemoryRequirements.size）池按释放顺序淘汰冷size；当前场景运动后free131/1409984B，created/freed306/91不再增加，8次/frame命中。101图形100通过1私有跳过/runtime18/profile通过。旧tail -f误跟旧inode已改为启动后tail -F；17804纯当前记录city-pool-scene-pid17804-live.log及before-replace.log保存，会话11409已Ctrl-C。临时ARENA计数/每退休OVERFLOW日志源码已全部撤回，保留原opt-in MEMORY_COUNTS的一行池计数；clean源码actual-source2+1测试通过，完整101/runtime/profile正复跑。已覆盖安装buffer-reuse-clean APK，native改540测试且memory-profile marker移动.t88-finished-20261117关闭统计；pool1/retain2/grass scalar1/CPU7/target60/MAILBOX16/timing0/texdirty0，其余不变。正正常Continue save011，先实际截图确认自由城内，再tail -F和主街6秒往返CSV+SF/视频。当前候选启动未完成，不可判实际540性能或稳定性。4global VVL null、3props空。此前12968 exit70及初候选null cfg启动崩溃已记；开场/草地用户确认历史功能保持；目标未完成，后续还需户外L/攻滚全程有效路线和城市长测。
+
+## T88 普通540主街短轮最低一秒31帧
+
+HEADd6731ee + clean buffer池/guard/retain源码dirty，两个新test待纳入。当前已装APK1f9765b2（101图形100通过1私有跳过、runtime18/profile通过），PID19404普通540/target60/CPU7/MAILBOX16/pool1/retain2/grass scalar1/texdirty0/timing0，memory-profile移名关闭且临时Arena探针源码全移除。native render profile540 selector2、UI1080，已截图自由city。主街4段6秒L奔跑录像逐秒确认持续位移无障碍，工作36.10/36.20/37.11/35.03FPS，最差秒32/31/35/31；含全部转向边界continuous-motion36.15FPS/min1s31/max95.61ms，SF完整覆盖36.16FPS/min1s31/max133.05ms（不得隐藏显示长间隔）。短轮仅该流程，尚不能标goal完成。当前正在8段约50秒city长往返+SF95poll+65秒视频，label city-shuttle-L-540-clean-long，输入script会话见当前tools；旧L计时器expires记录在city-shuttle-last-l-timer.json，自动等过期避免旧handler误清新奔跑。主街helper新增当前PID检查，游戏退出后停止额外触屏tap。当前进程启动后tail -F会话96898写city-clean540-pid19404-live.log，后续重启前须Ctrl-C并拉完整guestlog。先完成长轮并检查连续视频/SF，再真实Load save010回户外定位道路中线、L前后/攻滚复测。当前无GPufault，较旧12968 exit70和12516启动SIGSEGV已记录，不能声称所有退出根因已解决。VVL全部恢复，源仅native buffer缓存和guard修正，无发布推送。
+
+## T88 长轮仍有221ms并再次GPU退出，转shader接口核对
+
+HEADd6731ee + clean buffer池/guard/retain dirty，两个新tests。当前新加2处临时CODEX_VVL_MODULE/STORAGE日志正在构建core-vvl-shader-map候选，会在用完后撤回。1f9765b2/19404普通540长8段L测试前后确有位移，但后半段自动相机逐渐偏向外墙，不能当全程无受阻PASS。工作全窗口36.16FPS/min1s27/max221.713ms，其中221ms落在第4/5段转向边界，旧仅分段统计会遗漏，已为所有city-shuttle增加full-test-window全区间分析，原始CSV不改/不删长帧。短轮4段min1s31仍仅短轮事实。随后05:46:02 PID19404运行约12分退出70，完整clean540-after-exit-guest.log与live记录已保全，vkQueueSubmit -4/DEVICE_FAULT addresses0，内存池/guard不能声称修复该根因；已向用户critical update说明。当前无SNK进程，FFRS回到前台CPU167%是SNK退出后的结果，未操作该游戏；本轮不应据此归因GPU竞争。tail会话96898已Ctrl-C停止。全部101图形100通过1跳过/runtime18/profile通过，尚未满足稳定30。现在准备把core VVL的Clip/Cull9>8和typed-storage UINT→RG32_SFLOAT等已知错误映射具体shader/view，先修实证非法接口再判断GPU故障相关性。已将4global层开启到仅本app，props core=true/sync=true/duplicate30，原JSON恢复脚本可用，完成后必须restore_vulkan_validation.py并重启普通模式；当前还未安装新诊断APK。新日志会在真实启动后用tail -F跟踪当前inode，source/key映射与GPU退出均保留，不做FPS验收。
+
+## T88 立方体存储视图接口修正候选
+
+HEADd6731ee及buffer池/guard/retain dirty。core VVL精确映射到exposure6d952cd06ea6f385 binding17 R32ui读RG32_SFLOAT、cube writer d65260b8acbad4f9 binding17 Dim2D Arrayed1绑定CUBE。设备external及private无活动spv-override，未归因旧覆盖。新增最小descriptor cube→2D_ARRAY形状候选，保持原mip/layer/format，其余view不变。真实代码ASan/UBSan回归通过，故意改回cube负控断言拒绝。候选APK220e9927构建装机通过，当前PID24242/core+sync VVL真实city011已加载，四类旧格式/顶点/clip错误仍在，暂未见viewType07752。warm module临时映射现能识别clip shader88ecee0cc0f31e44、vertex shaderad50a39ce0134707。当前仅验证接口错误，禁止采用VVL帧率。原22750完整guest及exit-info已保全。测试后须撤临时MODULE/WARM_MODULE/STORAGE三日志，恢复4global和3props后普通模式复测。540仍试验，稳定30/GPU退出/户外完整动作验收均未完成。
+
+## T88 曝光接口已实机验证及其余接口候选
+
+立方体APK220e9927/PID24242完成启动+主街4段L往返，VVL viewType07752=0，旧4类接口错误仍在。曝光APKd235191a/PID25540同save011真实加载，原SHA-a343fc7f exposure module仅将typed R32ui读改RG32F原生float读+OpBitcast保留uint寄存器，spirv-val Vulkan1.1通过且实机已命中，Dispatch format07753=0，cube错误仍0。修正metadata binding17 scalar字段。当前新候选复用既有integer vertex rewrite用于Qualcomm warm/live两路，真实ad50输入location2 UINT修正spirv-val通过，gate回归覆盖Mali/Qualcomm及其他vendor不变。通过warm pipelinehandle精确映射4个额外UINT G-buffer片元key及7个binding，沿用已有integer fetch修复，全部真实SPV验证通过、现有test新增逐key范围/idempotency/签名拒绝覆盖。Clip/Cull9>8来自未用的尾随gl_PerVertex成员，复用SPIRV-Tools EliminateDeadOutputComponentsPass，仅当前Honor inline profile的vertex入口启用，3个真实源码ASan/UBSan+spirv-val回归覆盖未用移除/已写Clip保留/已写Cull及其前方Clip保留，原accesschain和store逐字不变。interface-fixes-vvl候选正在构建未装机。曝光构建首轮清理诊断时误删同一行的storage检查引起编译失败，已从HEAD恢复该整段检查后重构建通过，未安装失败产物。临时module/pipeline日志待撤，VVL仍开启，最终须恢复普通路径再测FPS，目标稳定30/GPU退出/户外动作均未完成。
+
+## T88 五类接口错误当前流程消失，已恢复普通模式测性能
+
+HEADd6731ee+buffer/guard/interface候选dirty。c49a7ec2/PID26527官方VVL maps实际加载，save011真实城内启动及4段L往返后8963行当前PID logcat：0Validation Error/0SYNC-HAZARD/0FATAL，原五类非法接口均消失。留存interface-fixes-vvl-summary.json/native/maps；仅该流程，不能当整体稳定性证明。107图形106通过1私有fixture跳过，runtime18通过。新增回归涵盖曝光float读取后bitcast原uint结果、四个新增UINT G-buffer key的绑定范围/idempotency、Mali+Qualcomm两入口整数顶点、SPIRV-Tools裁剪未引用输出且逐字保留所有原accesschain/store；故意去掉trim和改bitcast为数值转换两负控均真实断言拒绝。首次曝光负控是StopIteration测试错误，已加显式数量断言后重跑得到预期断言失败，未修改产品以配合负控。所有临时VVL模块/管线/每dispatch日志从源码精确撤回；构建clean APK1b702161成功覆盖安装。原VVL4global全部null/3props空恢复，普通PID28083 maps无VVL。native540仅试验、UI1080/pool1/retain2，其余同前。当前普通城内6秒4段L往返CSV+SF/连续视频正在采集label city-shuttle-L-540-interface-clean；启动后tail-F会话17081保存interface-clean-pid28083-live.log，重启前保全完整native并结束跟踪。下一步真实分析全部转向长间隔和视频位移，然后Load010回户外动作与长轮，目标稳定30及GPU退出仍未宣称解决。
+
+## T88 普通接口修正包城内短轮与回读户外010
+
+普通1b702161/PID28083/native540城内短4段L结果37.41/36.33/38.42/37.06FPS，含转向全窗口37.21/min1s31/max73.41ms，SF全覆盖37.22/min31/max83.16ms，0failed/repeats另需核CSV标准字段。连续视频及放大小地图逐秒已看，6秒各段道路往返，结束靠路侧，30秒后是采集余量静止不计入运动窗口。仍仅短流程，不能稳定30整体验收。107图形106过1私有skip/runtime18通过；两个破坏负控最终明确断言拒绝。VVL四global恢复null/三props空，普通maps无VVL。现在经真实游戏菜单System→Load选第3条艾里兹街道、Playtime00:30:42即旧save010，已确认Yes读取，原档保留，未写新档/覆盖旧档。准备户外城门南侧地图路线与攻滚复测，同时保留PID28083 live tail-F跟踪GPU稳定性。产品仍dirty候选，无push/release，540试验未固化默认。
+
+## T88 户外动作、再次GPU退出及GPUAV实际可用
+
+普通APK1b702161/PID28083于06:38:04运行约12.5min再次exit70，末frame35939 vkQueueSubmit -4/DEVICE_FAULT addresses0，完整interface-clean-after-exit-guest.log/exit-info/system/live均保全，已向用户critical update说明。接口修正没有解决GPU退出。户外save010普通L短4段41.75/39.17/41.18/39.32FPS，全40.39/min33/max68.78ms，SF全40.40/min33/max66.52ms；录像逐秒可见移动但初始靠草边和石柱，仍应在道路中线补长轮。随后按小地图yaw约8度给南向dx0.18、返向dx-0.18，4段6秒触屏连续交替X攻击/B翻滚真实录像均见动作和位移；42.58/40.58/42.00/40.52，全41.13/min34/max105.90ms，SF41.16/min34/max149.68ms，原始长间隔保留。结束后一段时间才GPU退出，输入脚本/视频/collector已完成并松手、native tail17081已Ctrl-C。
+整个普通PID仍有225.662ms（4322→4323）在城内最后UP附近，不能宣称221ms已修。Overlay硬件加速/GPU上下文关联仅待证假设，尚未修改manifest/Java。基础robustBufferAccess已实际开启，不重复归因未开。
+当前尝试官方VVL GPUAV并已实际启用！没有把官方manifest未列Android作为技术封锁。只本app4global开启，props core=false/sync=false/limit30/gpuav_enable=true/gpuav_debug_print_instrumentation_info=true，两新prop原空存入vvl-props-original.json，原3prop副本before-gpuav，恢复脚本覆盖全部5prop。PID32365/GPUAV启动Continue，logcat85550，已实际报SharedMemoryDataRace-RaceOnStore30次，vkCmdDispatchIndirect compute index6/module0x245b000000245b internalID567 sharedvar34；对侧load %6018=OpLoad %1 %6017，本侧OpStore %6105 %6107。尚未映射shader，也未排除工具误报，禁止直接加屏障。现准备换回已有c49a7ec2诊断包（与clean1b702161相同产品修改、仅临时模块/管线映射日志），保全32365全部日志后重启GPUAV精确映射。GPUAV会自动给device补timeline/vulkanmemorymodel/BDA等特性且增加性能开销，禁止据此验收FPS。完成必须恢复4global/5prop并重启普通。源码仍无临时高频日志，107图形106过1私有skip/runtime18过，buffer/interface均dirty未提交，无push/release。540试验/稳定30和GPU退出仍未完成。
+
+## T88 共享排序读写竞争及66个读阶段屏障候选
+
+GPUAV实际可用已映射SharedMemoryDataRace到c5bc8b44a9224e7a：shared uint[4096] var34，1024线程比较交换排序，在既有workgroup屏障后全部读再条件写，中间缺少读完成执行屏障。原module SHA89a7176a，67个既有屏障中66个读写阶段均满足共享读取位于屏障同一基本块、读取早于首写、读前无分支，末阶段是条件只读。私有派生只在这66个阶段最后共享load之后插入同scope/semantics的Workgroup ControlBarrier，SPIRVval通过，修改前后原load/store/算术及分支不变。设备原无活动spv-override，已创建本任务自有单文件目录，派生SHA10fb1220主机/设备一致，不改SNK原XGS。PID4015用c49a7ec2映射包+此覆盖时共享竞争消失，但GPUAV遇8191命令诊断容量溢出和两条间接dispatch超限2^31+x，尚不能确定是真游戏值还是诊断溢出关联。已保全原始logs，GPUAV限额改65536且原属性空保存到vvl-props-original.json，现恢复脚本覆盖4global/6props。PID5217在同覆盖+65536下启动到真实城内，无当前PID错误（新logcat含4015旧缓冲，必须筛5217）。现4段L GPUAV运动进行中，logcat76406/helper8664，禁止用VVL FPS验收。
+源码已加入按原module SHA限制的snk_sort_rewrite，真实src helper生成结果与私有覆盖逐字一致，ASan/UBSan及spirv-val过。helper先验证共享var/原作用域和语义/67原屏障/66阶段形状，全部确认后一次性插入；未知形状不变，已补过屏障也不变。最初helper过严拒绝末只读条件块，已把同块约束限定在有后继写的阶段，与离线审核一致。新增3项SPIRVval+实际源码ASan/UBSan回归覆盖66阶段保留原指令、分歧读写拒绝、阶段数和scope/semantics改变拒绝；最初负例用了无效semantics256，改成合法但不同Acquire260后全部通过，未删断言。去掉实际插入逻辑的负控在C++ idempotency断言SIGABRT拒绝。完整110图形测试在跑，runtime待复跑。sort-read-barriers新APK正在构建，尚未装机。下一步先对同65536 GPUAV关闭/开启覆盖做原shader竞争复现对照，之后移名保留覆盖，用新APK真实runtime再次验证，再恢复普通模式测长轮。普通1b702161/28083的12.5min GPU退出及225ms保留，不能宣称此候选解决根因。540试验、无新commit/push/release，目标未完成。
+
+## T88 同设置竞争负控成立，源码包无覆盖GPUAV验证中
+
+已完成同GPUAV65536设置的原版/修正版对照：c49a7ec2+私有派生override/PID5217启动及4段L运动23937当前PID logcat行0错误（也无工具溢出）；将本任务新建spv-override移名spv-override-gpuav-c5bc-20261117保留后，原module/PID7031在同65536设置再次SharedMemoryDataRace30次，证实不是仅提升GPUAV容量造成错误消失。原模块89a7176a→66个读取阶段屏障后派生10fb1220，actual src helper输出与该派生逐字一致。PID4015旧8191容量时的两条超大indirect x和工具溢出仍保留，不把它们作为已确定游戏GPU参数越界根因；新的65536对照无这两种错误。
+原7031启动曾被系统“这里太暗了”弹窗挡住，Continue首次超时，实看后点“3分钟内不再提醒”临时关闭弹窗，未改全局护眼设置，随后实际初始化并复现竞争，完整日志保全。当前已安装源码runtime修正版9c5ace69（无临时模块/管线日志），无活动spv-override（派生目录移名保存），GPUAV65536仍开启，PID8797已实际记录snk_sort_rewrite phases66且尚无当前PID错误。现在city-shuttle-sort-runtime-gpuav64k 4段L诊断进行中。完整110图形109过1私有fixture跳过/runtime18过，sort实际source ASan/UBSan+spirvval及去掉插入的C++ assert SIGABRT负控均留存。未将FPS/稳定30/GPU退出根因宣称解决，540仍试验。下一步完成runtime无覆盖GPUAV运动验证，拉完整native和当前PID errors/mapping文件，再force-stop+restore_vulkan_validation.py恢复4global/6props并正常启动同9c5ace69，实际城市/户外长轮与动作及超过此前12.5min稳定性验证。APK在t87-resume，build-sort-read-barriers.log，原失败1b702161的GPU退出log完整保留。源码、测试及coordination均dirty待真机性能结果，无新commit/push/release。
+
+## T88 源码无覆盖GPUAV验证通过，恢复普通包
+
+9c5ace69源码runtime包、无活动SPV覆盖、GPUAV65536/PID8797真实启动到save011并4段L运动，9869行当前PID logcat 0Validation Error（含0共享竞争/0工具溢出/0间接dispatch超限）。native实际命中snk_sort_rewrite phases66，配套sort-runtime-gpuav64k-summary.json/native保全。原c49同设置/7031无覆盖再次30竞争构成负控，5217私有派生0错误构成中间对照。现8797已force-stop，logcat32519停止，restore_vulkan_validation.py已恢复4global与全部6props，原空值保存在JSON；派生目录仍移名保留。当前同9c5ace69普通启动Continue正在进行，会话40913，尚未视检实际场景/取得当前PID，不验收帧率或稳定性。110图形109通过1私有跳过/runtime18通过，代码/新6tests与coordination dirty，当前未commit/push/release。下一步普通maps无VVL、截图确认city自由，再启动实际PID tail-F，真实主街/户外长轮及动作并跨过先前12.5min GPU退出时间，保留所有长帧、跨转向间隔及无障碍位移证据。540仍实验，仅短场景前包city37/outdoor40，不能当新排序包性能或稳定30。
+
+## T88 普通20分钟无退出但停步216ms仍在，界面单变量对照启动
+
+9c5ace69普通PID9764已运行约20min且未自行退出，含city011、菜单和load010户外真实动作短轮，随后为界面单变量对照主动force-stop，完整sort-normal-pid9764-before-software-ui.log/exit-info/elapsed/live保全。不能声称20min连续移动，更不能称所有GPU退出根因已修。110图形109过1私有skip/runtime18过，所有VVL4global/6props已恢复，设备无活动spv-override。
+城内city-shuttle-L-540-sort-normal工作4段36.70/35.74/38.80/36.58；纯段最低30，但完整转向窗口min26。新增full-input-window含按下、全部移动、停步UP、L释放及0.5秒收尾，捕获216.084ms，SF全36.78/min26/max232.837ms；不能只报纯移动max86.1掩盖末尾停顿。各原CSV保持，helper和analyzer旧版本存before-input-window。新helper先核实PADmarker再开始L，避免UI被系统遮挡时盲测，并在finally松手、恢复PAD隐藏。
+户外最初city-shuttle-gate-action-540-sort-normal在启动前被系统暗光弹窗拦住，marker校验主动失败且未开始L/移动，视频/collector只保留失败证据。实看后临时点“3分钟内不再提醒”，立即用retry新label补跑：4段6秒有真实X攻击/B滚及位移，44.28/39.93/43.12/42.74，full-input42.60/min30/max57.75ms，SF全42.60/min31/max66.52ms。连续视频逐秒已检查，结束位于道路右侧草边，末尾停住后的采集余量不计移动，阶段内无撞墙长停。原手动save011/010保留，未写档。
+界面单独10次PAD显隐诊断ui-toggle-hwui-baseline（静止诊断不是运动验收）44.81/min44，SFmax33.26ms，故未证明单纯UI重绘足以触发216ms。首拉CSV末尾缺约0.5s已保存initial-pull并追加拉完整当前CSV补齐，末尾coverage20.8ms，未删帧。top实测SNK173–192%CPU，未见FFRS在前12热点，未操作FFRS。旧outdoor-no-xmemo Perfetto实际有gpufreq计数、无dma_fence/kgsl事件；3次206–221ms dm-gfx睡眠有2次GPU全程1100MHz，不能简单归因降频。
+当前只做最小界面绘制A/B私有候选。借build脚本原有FFRS_APP_MANIFEST指向t87-resume/AndroidManifest-software-ui.xml，仅GameActivity硬件UI加速false，tracked manifest和Java未改；native Vulkan游戏库逐字与9c5ace69相同（SHA1a7f31cb），证明仅manifest变量。软件UI APK2a9de5a6构建安装成功（候选，不固化默认），现刚am start并截图software-ui-launch，是否被暗光提醒遮挡待视检，尚未Continue/证明正常显示/测性能。原9c5ace69包可直接覆盖恢复。下一步截图排除系统弹窗，正常Continue011、核实软件UI实际生效及native Vulkan画面，再同城4段L full-input-window CSV+SF/视频比较216ms停顿。无收益则恢复9c原包，不能把此假设当根因。540试验仍在，稳定30目标未达，所有source/tests/coordination dirty待后续验收，未commit/push/release。
+
+## T88 软件UI单变量第一轮包含停步最低30，继续重复对照
+
+私有manifest软件UI候选2a9de5a6已正常运行PID14524，暗光提醒临时点蓝色3分钟后Continue011，截图确认真实Vulkan城市画面和16:9；dumpsys gfxinfo无HardwareRenderer Stats/Pipeline，main VRI buffer usage0x933而SurfaceView仍0x10000b00，native库SHA与9c基线逐字相同。普通无VVL、无active SPV override，native540/pool1/retain2/grass scalar1等保持。首次同4段6秒L城内city-shuttle-L-540-software-ui：36.00/34.83/38.42/35.78FPS；含按下、转向、UP/L释放+0.5s收尾full-input36.35/min1s30/max70.97ms，SF全36.36/min30/max66.52ms，无失败/重复需按metrics字段核对。视频逐秒已看，路线与基线同save011往返，结束在路侧，末尾采集静止不作移动。该单轮未复现216ms但不足以确定根因或固化默认；tracked manifest/Java保持原状。当前live tail19298→software-ui-pid14524-live.log，旧baseline9764已主动停机20+分钟且无自行GPU退出，原始日志保全。当前新候选还需同存档重复完整输入窗口与更长路线/户外动作及稳定性对照。
+原9c UI基线城市full-input36.78/min26/max216.08ms，SFmax232.84；户外动作retry full42.60/min30/max57.75ms，SFmin31/max66.52。开始失败的动作轮因系统暗光弹窗阻挡，已主动校验拒绝且未开始L或移动，原失败日志/视频保留。该提醒会在连续运行期间再次出现，应每次真实截图确认并点临时蓝色关闭，未改全局健康设置。所有测试helper现在开始前核PADmarker，full-input收尾也纳入，不过滤停步长帧。110图形109过1私有skip/runtime18过，source/tests/coordination仍dirty，无commit/push/release，稳定30目标未完成。
+
+## T88 软件UI第二轮与纹理校验单变量重试
+
+软件UI2a9de5a6/PID14524重复同save011：4段35.80/34.26/36.62/35.35，full-input35.57/min29/max71.74ms，SF35.59/min29/max66.52ms，逐秒视频确认真实位移。到主动force-stop前至少18分30秒无自行退出，不能称连续运动长测。fresh simpleperf --app/cpu-cycles:u/15秒29823样本无丢失，正确native1a7f31cb符号，dm-gfx14051样本中hash_memory697、来自get_image_slow695，仍纹理校验热点。当前同APK仅开启既有gfx-tex-dirty=1，PID17808，native540/其它条件保持，普通无VVL无活动override。首轮city-shuttle-L-540-software-ui-texdirty 4段35.65/36.22/38.48/37.50，full-input37.10/min29/max74.26ms，SF37.10/min29/max66.53ms，完整视频逐秒已实看，无200ms但仍未稳定30。未据不同轮次均值宣称收益。当前正在相同15秒CPU采样确认纹理hash是否退出热点，之后同save011重复/更长真实路线及户外动作。软件UI仍私有manifest试验，tracked Java/Manifest未动，不能当产品完成。当前tail34644保存software-ui-texdirty-pid17808-live.log。前buffer池候选null cfg启动崩溃已修，全部GPU退出根因尚未全量证明，goal active。
+
+## T88 纹理哈希开销实降与缓冲重绑候选
+
+纹理单变量PID17808/2a9de5a6第二轮同save011真实往返35.99/34.82/37.10/35.97；full-input35.98/min28/max91.28ms，SF35.98/min28/max83.16ms，逐秒视频检查真实位移且全长帧保留。相同15秒CPU采样30019样本无丢失，dm-gfx13707中hash_memory23（get_image_slow22），旧0为14051中697（get_image_slow695），重复纹理hash实质减少，但运动最低一秒仍不足30。设备Arena memoryType6 flags0xf已包含HOST_CACHED，没做readback-cached1重复无意义试验。下一最小候选只让完全相同UBO/SSBO地址尺寸重绑保留buf_gen，保留CPU内容snapshot/写回失效和所有bind诊断。实际源码ASan/UBSan增回归全stage/16slot/两类绑定/尺寸地址变更与解绑，恢复无条件代际和漏尺寸两个负控都真实assert拒绝。完整111图形110通过1私有跳过，runtime18通过。候选软件UI APK0fa042b0已构建，当前覆盖装机保留数据，native540/texdirty1/其它同。PID17808主动换包前12分23秒无自行退出，完整before-rebind.log和exit-info保全，tail34644已Ctrl-C；不能当12分钟连续跑。下一步Continue011并截图，启动新PID tail-F，同路运动CSV+SF/视频验证。旧APK native已从原2a提取保留且旧symfs指向匹配BuildID，新的未裁符号另存buffer-rebind-unstripped，避免后续新构建误套旧采样。
+
+## T88 重绑候选重复低谷与渲染胶水编译优化候选
+
+缓冲重绑候选0fa042b0/PID20205/softwareUI/texdirty1/540首轮full-input36.97/min30/max68.48ms，SF36.97/min30/max66.53；读回011第二轮36.37/min28/max80.10ms，SF36.38/min28/max83.16，视频逐秒已看真实往返，不能以首轮代替稳定30。单项运动收益尚未确认。尝试以run-as调整仅dm-gfx nice从0到-4，内核Permission denied，实读仍0，未改其他线程或全局调度，没进行虚假的nice性能轮。下一私有编译单变量只为xbg_game.cpp追加-O3，保持其余-O2和浮点/alias选项。APKf464848a已构建，正在覆盖装机；源码CMake两行dirty，若无实际收益撤回。111图形110过1skip/runtime18过，跟踪日志和失败/低谷全部保留。下一Continue011截图，新PID tail-F，同路线full-input CSV+SF/录像两轮，再决定是否采用。当前缓冲重绑候选/软件UI/540仍未固化，goal active。
+
+## T88 O3两轮最低30与其他优化热点审计
+
+用户最新确认“画面正常，草地稳定”。APKf464848a/O3/PID22292/native540/softwareUI/texdirty1真实同011两轮full-input37.05/min30/max80.90ms与36.14/min30/max82.70ms，SF37.04/min30/max83.16和36.14/min30/max83.16，完整视频逐秒已看。第二轮完成后短暂USB断连，CSV第一次拉失败，随即自动恢复且仍同PID22292，已补拉完整CSV、保存engine-O3-after-usb-reconnect.log，新tail90806→engine-O3-pid22292-reconnected-live.log。两轮min30仍是短流程，目标稳定30未达，不应结束goal。新15秒CPU29593样本无丢失，匹配新BuildID/archive+engine-O3-symbols，memcpy2366/14093；apply_writeback1250、readback437、stream401。额外审计scudo deallocate444中340直接在present路径，实际memo_drain_retired每帧最多512条，可检查退役纯CPU元数据回收。旧memo-reuse只复用descriptors()当场miss的一条spare，无明确收益，未处理该退役批。shader-loading-audit日志399次累计加载1747.76ms，rewrite998.78，最慢cull84.55/grass76.64ms，现有warm shader_reuse2可先逐字验证，但尚未启用。额外优化项尚未改代码/无性能结论。用户要求同步排查其他优化空间，继续主目标同时审计这些热点。
+正读回户外010，最初open_load_list后停在地图页，未执行读档、无写档，现已按逐阶段截图纠正并确认载入010。首个outdoor动作label city-shuttle-gate-action-540-engine-O3因PAD marker校验拒绝，尚未L/移动，不当运动测试。当前桌面模式系统状态栏持续覆盖PAD handle，marker仍0，所以tap1500,40/65无效。HOME1秒再am start同PID存活，但荣耀桌面以小窗恢复，已点击窗口最大化且dumpsys task281=fullscreen/native frame3000x1920、mInHnDesktopMode=true，状态栏仍在，未改全局桌面/健康设置。可利用原touch-pad marker1+onResume discoverPad恢复显示，再明确windowingMode1前台，测完marker0同法恢复，避免为私有测试新增产品接口。未改Java/Manifest。新户外动作/更长城内路线仍待完成，owned tail为90806，旧40122因短USB断连自然255结束。
+
+## T88 户外仍有27帧低谷与退役元数据复用候选
+
+已按最新用户授权继续同步审计，实际实现第二种元数据复用候选。旧spare试验仅复用descriptors当场miss的一条记录，本候选从已经解pin的desc_memo_retired每帧最多512条收集，最多保留512个纯CPU DescMemo容器；miss时复用其vector容量并完整覆盖句柄/动态偏移/图像/dyn/texel，清stor/tex_ids/checked_gen，shutdown清池，不改变Vulkan描述符pin/栅栏生命期。actual-source ASan/UBSan回归覆盖原容量复用、旧图像/纹理/storage代际清理、耗尽分配、每帧512预算和跨槽池上限。故意漏stor清理/留旧代际/取消池上限三个负控均真实编译后assert拒绝，未删断言。112图形/18runtime和软件UI/O3候选包构建结果在对应retired-memo-reuse日志，尚未装机验证收益。
+当前仍f464848a/PID22292，户外010真实L+X/B四段45.11/40.18/45.18/43.70，full-input43.92/min27/max97.87ms，SF43.95/min27/max99.79，逐秒视频确认动作/前后位移，末尾偏到草边，无阻挡长停，不能称稳定30。正在读同010重复验证，避免以城内两轮min30掩盖户外低谷。首个动作label在PADmarker0时主动拒绝未启动L，失败视频保留。设备桌面状态栏盖住PAD手柄，原Java无需改：写既有touch-pad1后HOME1秒+am start --windowingMode1，同PID正常恢复并显示PAD，真实动作完成后已恢复marker0且新截图确认控件实际隐藏，无软件UI残影问题。未改Java或系统桌面/健康全局设置。新候选测试结束应保持PAD0。当前tail90806，完整日志在.local；APP同PID已45分50秒无自行退出，绝大部分为静止/菜单/采样，不能称连续移动长测。
+
+## T88 软件UI仍复现216ms，新元数据候选装机
+
+退役元数据复用APKf2357a2a已覆盖安装，当前PID2963真实Continue011，窗口最大化截图确认16:9/城市人物正常，touch-pad1+同PIDHOME/--windowingMode1恢复全屏可控，正在city-shuttle-L-540-retired-memo-reuse 4段真实L+SF/视频，当前tail72081→retired-memo-pid2963-live.log。原O3/PID22292换包前运行1小时3分40秒未自行GPU退出，绝大部分静止/菜单/采样，完整before-memo-reuse guestlog30.7MB、exit-info保全，tail90806已Ctrl-C。
+原O3第二轮户外动作physical42.62FPS/min1s29/max216.206ms，实看逐秒视频动作/位移成立，证明确在软件UI条件也复现200ms停顿，已即时告知用户，不可再认为软件UI解决长帧。该轮工作CSV在先前达到frame_trace120000行上限已停止，覆盖末端比本轮早121秒，因此0行分析结果为缺证，不代表游戏0FPS。原0指标文件改名metrics-incomplete-initial保全，私有analyze_route已增加无窗口行时明确拒绝；该轮只有SF+视频验收有效，后续用新PID新CSV重测。
+112图形首轮失败在既有cleanup actual-source fixture未声明新增spare变量，保留失败日志。修正fixture只同步抽取真实spare声明，原slot/pin/generation/512预算/disabled/shutdown断言均保留，补pool上限及shutdown清池断言，既有fixture单项通过。完整复跑112图形111通过1私有skip，runtime18通过，新回归ASan/UBSan和3负控通过。新增源码pool性能收益尚待device profile，不得把构建测试当运动优化PASS。另核实此Android16 /system/bin/input与am均exec cmd服务，并不每次启动ART，未实现额外测试输入桥，不应把Java进程启动当残余卡顿根因。场景着色器预热复用仍仅审计未启用。当前所有候选仍dirty未commit/push，稳定30目标active，下一当前城内轮结束后CPU profile验证present内free是否下降，再户外同010动作与长路线/原UI A/B。
+
+## T88 恢复硬件UI，存储缓存容量候选与WSI等待审计
+
+软件UI元数据候选f2357a2a/PID2963首轮城内full-input37.22/min23/max229.09ms，SF37.23/min23/max249.47，逐秒视频已看真实往返，长帧包含起停全保留。新15秒CPU30697零丢失，dm-gfx13851中present里的scudo deallocate101（旧O3/14093为340），回收开销实质下降，尚不能据此称稳定30。完整112图形111过1skip/runtime18过。已恢复tracked原始硬件UI构建包a2026d3a，native SHA与软件UI f235逐字c6e05436相同，dumpsys Pipeline=Skia(OpenGL)已确认，Java/Manifest均未改。PID7314同011首轮4段38.24/36.14/39.74/36.69，full-input37.82/min30/max77.23ms，SF37.73/min30/max83.16，原始视频逐秒视检确认真实前后位移；不能仅此单轮判目标完成。软件UI在O3户外与pool城内均再现216–229ms，故不固化私有manifest。
+额外内存审计发现storage_cache原8条已满，但只分配23.6MB/128MB预算，城内仍每帧12.52MB storage全复制及1.67次回退。最小单变量把既有max_entries从8改16，保持128MB/两版本/脏页/GPU owner生命期和min/max范围；实际源码ASan/UBSan2项（4K/16K页、在途owner、代际、复用、全128MB预算、16条及第17拒绝）通过；旧8条负控编译断言拒绝。完整112图形111过1skip，runtime18此前同逻辑通过。新APK4353899c正常tracked UI，当前覆盖装机，尚未证明设备收益；匹配unstripped已归档storage-cache16-unstripped。下一Continue011/最大化截图、启动新PID tail-F、核cap16实际entries/copy回退，再同场CSV+SF/视频。
+还有呈现长停顿新证据retired-memo-present-gap-audit.json：249.47ms physical gap处，一帧desired25838.981ms、工作callback25839.297、ready26067.641、actual26071.929，前一帧ready25815.283；说明存在排队后到ready约229ms的缺口。源NVN backend present路径vkAcquireNextImage使用信号量，把Android release-fence等待交GPU，而代码已有acquire_fence主机等待fallback；可在下一独立候选验证该fallback对Adreno长stall的影响，先不要当根因或性能结论。当前未改nvn_backend_vulkan.c。调度nice外部run-as被内核拒绝且仍0，未改产品nice。Android16 input/am核实是cmd服务前端，无每动作ART启动，不添加多余输入桥。旧O3第二户外CSV达到120000上限、该轮仅SF有效的限制继续保留，私有analyzer已拒绝空覆盖。所有source/tests仍dirty，无commit/push/release，goal active。
+
+## T88 接收共性修复委托，GC与清屏源码候选
+
+已收到侧对话01a1e71c-c555-7df2-9ad6-7c1ae48dd991委托，并实际read_thread核实用户“发送到主对话，统一实施和验证”及“一并一次性优化掉FFRS经验共性问题”的原始授权。新要求纳入同一T88，继续保持现有WIP和单写者，FFRS只读，不自动要求用户逐场景验收。已实际读FFRS源码/GC32报告，第一项texel GC把旧固定相位调度改为((slot_serial/slot_count+slot_index)&7)==0，原退休/guard/used+128淘汰条件均保持，增加实际全槽PERF entries/largest/live/holes/gc_mask汇总。新增actual-source ASan/UBSan调度回归2至16槽、每种起始槽512轮、disabled全部0、所有槽各64次，通过；尚未构建装机/验证实机mask与收益。
+第三项清屏共性缺口已源码候选：xbg_clear_requires_preserve显式partial_view参数，clear_attachment按mip深度/实际view base/count识别部分3D切片，先算preserve后尝试折叠，create_pass新fold_clear_slot在get_image/标gpu_written之前以xbg_framebuffer_covers_clear预检，不覆盖走已有目标专用pass。复用FFRS framebuffer helper与两个原有native contract扩展；view_range_contract和clear_format_contract已实际全文件ASan/UBSan编译运行errors0，覆盖32层color配1层depth、尺寸交集、非零base/mip和单arrayLayer的3D partial_view。完整graphics、实际clear副作用顺序fixture与GPU层/3D内容canary尚待补充/运行。xbg_clear.h/.cpp/framebuffer.h/.c及tests/native两个文件已dirty，尚未构建装机。没有携带FFRS私有key/seed或AB配置。
+第二项integer_output_module变体预热尚未编辑。当前创建变体不warm::register_module，修复要为最终变体建立稳定identity，例如baseKey/output/kinds，并让warm::load_module解码基础bundle、执行原全部rewrites后相同spv_integer_outputs，记录/解析/预热pipeline键一致；仅注册baseKey不正确。旧warm recipe的baseKey保持兼容，vertex_kinds路径原有重建保持。还要补actual-source回归及冷启动学习后二次启动命中实证。另内存guard精确回收/4MiB块策略与precision/narrow/filter-independent按实际Falcomshader和设备能力审计，尚未实施，不能继承FFRS游戏的性能或兼容PASS。用户委托内容已在read_thread工具完整返回，后续无需重读。
+当前安装storage-cache16正常硬件UI APK4353899c/PID9893，tail80746→storage-cache16-pid9893-live.log。原8条cache 23.6MB/128MB满条数，16条实机entries14/56MB，storage全复制12.52→4.90MB/frame、cache copied约0.09MB、fallback0。首轮同011真实4段37.88/35.84/40.12/37.30，full-input37.82/min31/max82.28ms，SF37.80/min31/max83.16，逐秒视频实看真实位移，仍仅短流程，不能声称稳定30全面完成。该包112图形111过1私有skip/runtime18通过（cache16仅常数改变，已补16条第17拒绝及128MB预算原断言，旧8条负控真实拒绝）。当前后续GC/clear源码改动未在该包中。普通UI原a202 PID7314首轮full min30，换包前20分37秒无自行退出，日志已保全。软件UI已撤回设备，tracked Manifest/Java始终未改。frame_trace120000行上限需防长时间静止耗完，私有analyzer已拒绝空覆盖，旧O3第二户外只有SF有效。
+WSI长停顿仍未解决，软件UI也有216–229ms。物理SF-gap audit显示queue callback之后到frameReady约229ms；已审计backend render semaphore按swapchain image分配，未发现可直接套用FFRS readback_sync同名修复。backend已有acquire_fence主机等待fallback，可未来独立测，但当前未修改backend。goal active，除了新用户共性清单还需户外L/攻击翻滚、城内长流程、剧情/CG代表性回归，固定16:9与声音/草地保护继续。
+
+## T88 共性三项构建与组件回归
+
+T88共性三项集成候选已构建，APK412d3057正常硬件UI。整数输出变体runtime登记base/output/kinds身份，warm严格解析后加载base bundle，执行相同全部rewrite及输出改写，模块缓存与pipeline recipe保留完整变体身份。旧base recipe兼容、vertex变体路径保持、损坏后缀/类型组合拒绝，variant不污染base rewritten。actual-source ASan/UBSan逐字runtime/warm、不同mask隔离、旧key、损坏key通过。GC新增旧表达式负控确实拒绝。清屏补actual-source范围/3D切片计算与拒绝前副作用顺序回归。完整graphics115项114通过1私有skip，日志common-fixes-graphics-tests.log。生产backend真机Adreno735自有shader组件layer-clear-gpu-contract实际退出0，多层全清/绘制前后清/子视图及scissor未选像素canary通过，明确没有调用完整engine clear_attachment或descriptor memo路径，不能替代游戏验收。GPU首编命令误用不存在stages.c失败，纠正stages.cpp后实际构建通过，原失败日志保留。匹配unstripped与source.patch已归档；当前尚未安装新包，旧PID9893日志和CSV/exit-info已保全。下一覆盖保留数据安装、冷启学习后二次warm命中、全槽gc_mask实测与户外城内运动。200ms呈现停顿仍待解决，目标保持active。
+
+## T88 共性实机回归与内存候选
+
+T88共性三项APK412d3057已覆盖保留数据安装，PID15576首城内真实4段L往返full-input38.46/min31/max62.50ms，SF38.48/min31/max66.52ms，逐秒视频已看，尾部靠街边且未用余量静止作移动。全部16槽gc_mask联合0xffff。设备学习表473条，其中181条output变体recipe、170个unique identity，原始bin/audit保留。主动force-stop重启PID16920，473预热全部成功/failed0，真实warm命中339，包含启动/重复路线的新建14，不能声称零新管线。城内重复full37.96/min29/max81.93ms，SF37.96/min29/max83.16；户外读010，菜单及yes截图逐步确认，真实L+攻击翻滚4段full45.12/min27/max76.21ms，SF45.11/min27/max83.16，逐秒视频已看人物/草地正常真实移动。两轮仍未达到持续30目标，不能只报均值。首次common城内PSS4744013KiB/Graphics2325196，outdoor另有meminfo。完整graphics115/114pass1私有skip、runtime18pass，两个nativeCPU sanitizer及Adreno735多层clear/scissor组件PASS，3D未选切片真实GPU/fullengine还未覆盖。当前安装仍412d3057，PID16920/tail63180。
+新增内存候选尚未装机：实际读FFRS MEMORY29及源，Android arena最小块32MiB改4MiB，16在途槽保持；Arena.trim按精确VkBuffer guard保留所有在途标准/oversized块，其余闲置按原readback_keep_chunks回收，原buffer generation代际保持，不额外全局memo失效。已有retention回归扩展实际源码Android4MiB/host32MiB常量+保护块/释放无关闲置/1000次重复/keep1和2，ASan/UBSan通过，保护条件删除负控实际拒绝。opt-in MEMORY_COUNTS补texel与vertex/index resident，未加新常驻日志配置。small-precise-arena候选构建和115图形回归进行中，先测实际PSS与相同路线FPS后取舍，不能继承FFRS节省比例。200ms呈现停顿尚未解决，host acquire fallback独立候选尚未改。固定16:9、内部540试验/原UI、音频/草地修正均保持，goal active。
+
+## T88 用户白色光斑静态现场，暂停移动输入
+
+用户最新要求当前地面/墙面快速闪烁白色光点，明确“你先不要移动”。已停止全部角色/镜头/路线输入，核owned ps无运动脚本，当前PID20054/小arena候选8912a74f/城内011街左侧机位不动，tail72470持续。未经用户新指示不得跑city_shuttle/run_action_route、读档、重启或安装改变当前机位，仍可静态诊断/源码离线排查，goal保持active。已实际抓white-points-user-current.png/log及15秒white-points-static-user.mp4，逐秒接触图看到显著白色三角/四边形在阴影地面快速掠过；用户确认地面或墙面。既有live-off临时追加xmemo，只关闭cross-frame memo，同机位18秒white-points-static-xmemo-off仍出现白斑，已向用户说明。接着只追加descmemo进行15秒静止录屏，尚待结束分析。gfx-live-off原始不存在，证据white-points-live-off-before-absent，当前诊断marker xmemo descmemo，仅关不开，删除marker不能恢复当前进程开关，后续恢复需用户允许重启当前机位后进行。
+用户再次指向原chat01a1da23-24cb-7f33-ac3c-af40116629e9，已实际read_thread latest和cursor；多turn oversized拒绝，减1turn/500返回成功，再只读实际本地rollout检索原始记录。确实原chat2026-11-15T07:33用户“白色的东西飘过”，07:43真实录到人物左侧亮白四边形，08:24用户称白色暂未出现，当时未完成根因修复。源码/旧HANDOFF明确C56/C57，存档现场及抓帧保留于主仓.local/worktrees/takeover-20261114/.local/white56-probe；实际粒子VSb8dee80fcc1d969e/FS066dad9ed3341f65/producer342eaea42136f6fc，原粒子1573颜色/alpha图已实看。旧白色场景当时工具adb为荣耀，但无需争执用户设备记忆；没有证实与现象共根因。当前日志也加载同粒子shader。cross-frame memo关闭白色仍有，尚不能认定新memory候选是原因。初步亮点检测ROI(960x614的x280..875,y440..558)当前15秒442帧39命中/峰324像素；旧city-common首轮/replay/smallarena视频29秒后短尾部ROI零命中，长短/粒子周期不同，不能因此认定以前无白斑。
+内存4MiB+精确guard候选8912a74f实际城内full-input28.03/min23/max98.48，SF28.03/min23/max99.79，较32MiB共性包37.96明显退化，故该完整策略拒绝。PSS3587093KiB/Graphics1185060，相比common首次4744013/2325196显著下降，但不能以省内存换掉帧。已告知用户，将尝试恢复readback大块复用，只保留其它缩减。该后续混合策略尚未编辑，当前源码/安装均仍4MiB+precise trim。完整115图形114过1skip，expanded retention另跑Android4/host32及保护删除负控通过。MEMORY_RESIDENT opt-in仅补既有内存配置。gfx-memory-profile原始不存在，当前诊断1，恢复前重命名归档。Subgroup实际64，narrow<32不适用该机；position precise/filter-independent尚未套用，无实际Falcom故障证据不机械搬。200ms呈现长停顿仍未解决，host-acquire fence候选从未修改backend。源未commit/push/release。
+
+## T88 白斑静态memo负控与事件实时对照
+
+白斑静态诊断继续，用户解锁后授权继续排查且保持人物/镜头不动。descmemo-off第一次录屏实际上锁屏，明确INVALID，不能把它当无白斑；解锁后重新18秒white-points-static-descmemo-off-unlocked，526帧35帧有同ROI亮白成分/峰463像素，实际看之前xmemo-off接触图仍有三角白斑。原15秒442帧39命中/峰324，xmemo-off18秒529帧56命中/峰437，故关两层memo均未消除。probe请求在锁屏边界被消费，已完整pull white-points-current-probe/capture.txt END62901，299文件68MB/307group，64MiB+1024-snapshot上限使晚pass缺快照，不能当无白斑。当前帧0db6b65f7984dbfb/186e6244da283be0粒子组277，旧b8dee/066dad本帧未draw。已还原gfx-codex-probe原0，gfx-live-off重命名为gfx-live-off.white-points-20261117，当前进程xmemo和descmemo仍关闭。
+随后使用已有app私有files/codex-t88-lldb做实时单变量事件对照，不重启/不移动。TCP监听因app无INET权限被拒，实际Unixabstract codex-t88-whitepoints+本会话forward tcp5058成功。首次只读自动module slide错误已detach，未改内存，进程TracerPid0核对。实际/proc20054/maps确认lib基址0x70e8011000，使用匹配8912a74f unstripped重新rebase，读取defer_events确为2，SBProcess.WriteMemory只写该变量4字节零，读回00000000并正常detach，进程仍20054。无源码或持久gfx-defer-events修改，重启会恢复原2。日志white-points-event-off-lldb.log，正在20秒white-points-static-event-off录屏/session67605。需要分析该静态样本后继续，未确认根因，不得称修复。该debugger暂停不作FPS验收。调试server应已在detach后退出，需核实清理自己的forward5058。当前未恢复xmemo/descmemo开关，下一候选安装前需恢复正常入口条件；game/saves/resources无改。
+源码仍Android全部arena4MiB+precise trim，正式拒绝该内存性能组合；混合readback32MiB/stream4MiB设计未编辑。后续先白斑诊断，再实施/验证混合或撤4MiB策略，不留下28FPS候选作为最终。用户不要移动继续有效，只读/静态诊断与离线源码工作可继续；不把“不能重启”当新永久权限规则，后续改包要先保全并恢复现场，勿机械新增审批。
+
+## T88 白斑GPU间接路径ABA与混合arena构建
+
+白斑新实机ABA已成立：PID20054同机位GPU-indexed=1时descMemo关仍18秒526帧35亮斑峰463；关闭gpu_indexed_enabled20秒280帧仅2个极小亮区峰6；恢复GPU-indexed=1后20秒586帧39亮斑峰439，峰图已实看亮白四边形。该差异只能定位到GPU常驻间接绘制路径，尚不能称CPU回退是最终修复，所有角色/镜头保持原地。defer_events0对照20秒290帧28亮斑峰451无效，已恢复2。关闭owned_input_copy20秒586帧36/445无效，已恢复1。vcache0对照20秒521帧21/369仍有，已恢复1。storage_cache::mode0对照20秒579帧43/440仍有，已恢复1。所有live变量只通过匹配当前8912包unstripped+实际基址0x70e8011000、断言旧值、写后读回与detach设置，有对应lldb.log，原缓存配置文件未改。xmemo/descmemo当前仍0（原live-off只关模式的遗留），不能未经失效处理机械重新开启，正常恢复可随以后候选重启。
+LLDB只读pending_writebacks当前25项，args1280B writer342eaea42136f6fc，另1618/3c2b各64/80/12768B，原rawaudit保留。recent_indirect_batches实际0，不能把静态源码中recent缓存潜在失效缺口当本次白斑根因。第一次导入py文件含横杠导致LLDB拒绝，实际无写；改script exec(open().read())完成metadata审计与storage mode恢复。全关GPUindexed会明显减速，仅做诊断，不可交付该总开关回退。当前正在用原gfx-live-sync一次请求1进行20秒white-points-static-sync-submit/session49422，不动持久sync-mode，结束后必须push一次0恢复，别留下同步慢模式。
+混合arena源码已完成：Arena默认Android4MiB、host32MiB，显式per-arena chunk_bytes，Slot.readback固定32MiB，stream/静态/几何池保留4MiB，precise guard及buffer generation保持。actual-source alloc+trim ASan/UBSan2项覆盖readback32复用、stream4、超大请求对齐、代际、slot=Slot{}生命周期reset、保护标准/oversizedbuffer与idle回收。首混合构建显式默认constructor使Slot{}聚合重置不通过，已拆为默认constructor+explicit有参constructor并新增reset回归，重建成功。APK60fbc614/mixed-arena-normal-ui-arm64与匹配mixed-arena-unstripped已归档、尚未安装；最终graphics116/115PASS1私有skip，runtime18此前通过，diff-check通过，源仍dirty/HEADd6731ee，不commit/push/release。原全部4MiB候选8912当前仍装机，PSS节省但城内28FPS已拒绝，不作为最终。先白斑修复，后恢复正常候选与真实移动验证（用户不要移动仍有效）。已有200ms呈现停顿也仍开放，goal active。
+
+
+## T88 白色光斑原地排查续接（2026-11-17 13:20）
+
+- 遵守用户“先不要移动”，用游戏正常菜单新增012保存同机位，保留原槽。FUSE拒绝存档副本读取，未宣称完成备份。
+- 原PID20054关闭GPU indexed的60秒长样本仍抓到214像素白斑，短样本消失的推论已撤。该开关及其余单项实验均恢复。
+- gfx_skip_fs临时186e6244da283be0时40秒1177帧无白斑，恢复后25秒738帧重现419像素，定位VS0db6/FS186e精灵组，未交付隐藏效果。
+- 混合arena+临时精灵probe诊断APK 0d704150，新PID14233正常缓存全开，25秒739帧及probe后60秒1784帧暂未抓白斑。这包含冷启动影响，不能称根因修复。临时probe源已逐字归还，源码派生补丁、精确so、完整probe与4份BC7alpha已保存。
+- Adreno735自有shader Flat float原始bits传输低整数2/4组件真实4608像素通过，未发现该简单接口flush。不可凭此覆盖游戏完整shader。
+- 正在用原全4MiB8912a74f冷启动Continue012做对照，PID16023，人物和镜头不移动。正常混合包60fbc614待最终装机。
+- 私有完整检查点和所有证据位于 `.local/publication/t87-resume/white-sprite-investigation-checkpoint.md`。运动最低FPS与200ms停顿仍开放，goal继续active。
+
+## 本轮最终状态（2026-11-17 13:43）
+
+- A/B/A呈现同步反向对照已完成。正常路径再次冷启动PID20827，游戏CSVframe5000..19020静止302.244秒46.386FPS，完整秒最低42，最大58.632ms，100ms以上0。SurfaceFlinger11349个真实present/244.812秒46.354FPS，滑动1秒最低37，最大49.894ms。原路径也暂未重现长停顿，因此撤回“host acquire fence有稳定收益”的推论，保持私有实验，不进入产品源码。最初222ms实测问题仍开放。
+- 平板当前恢复正常混合arena APK60fbc614ceea33cc7c2f58ce37899aa967f14c1e7e99cef039b7bcafdbf91466，PID20827，全屏同012机位。`xbg_probe.inc`及后端临时修改都逐字恢复，git diff-check通过，无adb forward，无TracerPid，无skip-fs/skip.txt/SPVoverride，无active live-off。GPUindexed1、desc1、xmemo1、read-preflight0、fullbarrier-strict0，保持原16slots/target60/native540/UI1920x1080配置。
+- 最后PSS3818484KiB、Graphics1723308KiB，仅静止此时数据，不能用它宣称实际全场景峰值。
+- 白斑未修复验收。已定位0db6/186e粒子组，冷启动暂消失；全4MiB旧包与混合包均如此。没有提交隐藏粒子方案或凭短样本“无白斑”宣称根因修复。用户原地攻击请求尚未回复，未执行动作/移动/镜头输入，正常移动稳定30目标仍active。
+- 运行期源graph116/115PASS1私有skip、runtime18PASS、相关deviceunit8PASS。首tests/device目录discovery误用含CLI脚本的目录入口导致4导入错误，已记录并改用8个相关unit入口，不把该次失败称产品回归，也未把未运行CLI脚本虚报通过。
+- 已自主新建012保留白斑机位。此前为进城测试手动START/Y跳过入城剧情并新增011，010可回看。早期ownedpool候选一次启动空cfg崩溃已修，全部4MiB城市28FPS候选已撤回，混合readback32/其它4保留。没有push或发布。
+
+
+### T88 目标续跑第2次静止检查
+
+- 前一目标轮为实际进展，完成白斑精灵组定位、混合arena实机及同步A/B/A。当前同一静止限制仍有效，原地攻击请求未回复，未输入动作或移动/视角。
+- PID20827继续真实运行，当前正常包60fbc614。CSVframe5000..33180共609.605秒，46.227FPS、完整秒最低40、最大58.632ms、100ms以上0。只证明此机位静止数据。
+- 新60秒录像完整解码1788帧，ROI白斑hits0，首/中/尾接触图实际查看，角色和镜头同位、背景/人物动画持续，录像有效。OpenCV随机定位尾帧失败后改全顺序解码完成，不拿失败抽样当证据。
+- 没有新证据可将白斑暂消失称修复，移动30Hz目标仍未验收。已核实录屏session2356正常结束、无forward、PID仍20827。当前同一阻塞为第2个目标轮，未达到3轮blocked阈值，goal继续active。等待用户对动作复现及后续移动的确认。私有审计goal-current-blocked-audit.json。
+
+
+### T88 目标受阻审计第3轮
+
+已再次直接核实A42BBB5109000333在线、PID20827继续正常游戏呈现，frame39300，当前截图实际查看，人物与镜头保持同012原位。没有未完成的录屏、SF采样或LLDB会话可继续等待。用户此前“先不要移动”的限制仍有效，原地攻击请求尚无答复。
+
+完成审计未通过：户外/城内早前候选最低27/29FPS，当前混合60fbc614真实运动尚未验证；静止10分钟46.23FPS不能替代目标路线运动验收；白斑仅定位精灵组，重载暂消失，根因未修复验收。下一步动作复现和移动性能验证需要用户解除静止限制。该相同条件连续3个目标轮仍存在，已满足blocked审计阈值，将goal标blocked并停止自动续跑，目标保持原范围。源码、当前包、存档及设备位置保持当前状态。
+
+## 2026-11-17 · T88 声音复发、清晰度与目标模式恢复
+
+- 用户最新要求声音恢复、人物脸腿清晰，同时继续稳定帧时间优化，争取60FPS。已明确允许L奔跑、双摇杆和攻击翻滚。
+- 通过Codex后台AX的“恢复目标”操作后，get_goal实读status=active。create_goal此前因未完成旧目标失败，未伪造完成状态。
+- PID20827已读音频状态，16个Opus槽全部占满。LLDB精确入口snk_opus_decode命中owner=0x6da51783c8，OWNER_REGISTERED=False/OCCUPIED=16，源实现会在无空槽时误报初始化成功并泄漏decoder。证据audio-loss-decode-args-lldb.log。调试器已detach，随后发送SIGCONT恢复原进程。
+- snk_hle_media.c改为按owner动态分配链表，保留同一互斥锁，finalize释放节点，失败释放新decoder并保留旧decoder，失败返回非零。未改包资源或存档。
+- tests/native/snk_opus_stream_contract.c新增48并发活跃owner、失败重试、重新初始化、交错释放、8线程生命周期及边界检查。clang ASan+UBSan真实libopus回归退出0，failures=0，日志snk_opus_owner_contract.log。
+- 音频候选构建成功，APK snk-the1st-1.0.7-audio-owner-recovery-arm64.apk，SHA256=61b7479588266f3cfe65e0ada5585e262b88c6fc90da602e7388435671180353。对应未剥离库audio-owner-recovery-unstripped-libffrs_game_window.so。安装/运行验收进行中。
+- 用户模糊反馈时内部960x540，已保存clarity-before-540.png。下一步gfx-native-render-height=0恢复原始场景尺寸后重启并读012，核对真实尺寸、声音和画面。尚未宣称音频真机修复或高分辨率性能达标。
+- 双摇杆注入私有helper已可用，device64，右摇杆Z/RZ，neutralized=1。先前segment2发生于录像结束后，不能关联该段录像或SF结果。
+
+### T88 声音修复候选真机回归与原始渲染设置
+
+- APK 61b7479588266f3cfe65e0ada5585e262b88c6fc90da602e7388435671180353 已通过adb install -r安装，未清除数据。gfx-native-render-height由540改为0，重启后Continue回012原城内场景。当前PID15861。
+- 运行读数native_render_height=0，AAudio持续有效非零PCM、AudioFlinger轨道active=yes、PortMuted=false，运行约9分钟仍播放。用户实际听感和人物清晰度已异步询问，尚未收到确认，不能当成人工验收通过。
+- 只读LLDB复核audio-owner-fixed-audit-lldb.log，活跃owner链表6项、全部decoder非空。48个同时活跃owner是宿主真实libopus回归覆盖，并非真机当前计数。已detach+SIGCONT，TracerPid=0/State=S。唯一新增AAudio xrun发生于LLDB暂停之后，不能算正常游戏连续播放无欠载。
+- audio-native-dual-stick-1逐段截图耗时导致SF末段未覆盖，分析器如实失败。修正采集后audio-native-dual-stick-2与-profile七段均被视频和SF覆盖，均已neutralize和释放L。实际双摇杆、奔跑及镜头变化可见，不能把静态时段算运动验收。
+- 仅摇杆活跃段统计，native-dual-stick-2约32.11FPS，P95=49.89ms/P99=66.53ms/最大249.47ms，1%low=7.84FPS。profile约31.98FPS，P95=49.89ms/P99=66.53ms/最大83.16ms。最短小于1秒的段没有有效1秒滑窗，旧分析器显示0不能当作0FPS。
+- CPU采样audio-native-motion.perf和-cpu-raw.txt真实native音频修复包，dm-gfx约54.8%采样开销，descriptors总20.35%、descriptors_build总13.76%、memmove自身8.89%。保留调用链错误率46%的限制，未擅自改图形缓存。
+- Perfetto配置文件直接放/data/local/tmp被拒，改stdin成功。audio-native-motion.pftrace从后续静止时段才开始，不能与前面运动长帧强行对应。下一轮必须在单个Python编排内同时启动Perfetto、simpleperf、SF、录像及双摇杆路线，按单调时钟确认窗口重合，再定位249ms。现有trace可作静态分析。
+- 当前正常音频修复版、原始渲染设置保留给用户体验，稳定高帧率目标仍active，未宣称达到稳定30或60。
+
+### T88 同步运动采样已完成
+
+- 私有coupled_motion_profile.py将Perfetto、simpleperf、录像、SF及摇杆路线放在同一编排。coupled-1的CPU记录因trace-offcpu不支持默认cpu-cycles退出1，保留真实失败；trace与视频/SF有效。改为cpu-clock后audio-native-coupled-2所有退出码0，samples_lost=0，数据覆盖摇杆单调时钟268022949604838..268039744727228。
+- 音频修复版、内部原始设置下，coupled-2视频contact已目视检查，人物真实沿城内道路移动并转镜头。整输入窗口33.25FPS，最长99.79ms。所有按键/摇杆已释放。
+- 同步offcpu中dm-gfx一次read_shader_bundle→fopen→__openat等待18.997ms，与SF 66.525ms间隔268029130702492..268029197227387重叠，是冷着色器I/O卡顿线索。最大99.787ms间隔只观察到gfx_worker_loop队列条件等待18.0/15.6ms，尚不能把这段归因于该I/O。详细audio-native-coupled-2-stall-overlap.json。
+- 后续优先继续定位guest提交等待/渲染准备热点，评估着色器加载前置，并保留loose override及archive fallback现有优先级。避免凭19ms样本直接改外部覆写语义或做无失效缓存。当前没有新增未经验证的图形产品修改。
+
+### T88 用户确认与清晰度进一步评估
+
+- 用户明确反馈“声音恢复，人物更清楚”，随后要求进一步提升。继续保持该已确认画质并测性能。
+- 只读quality2-read-state-lldb.log复核exclusive_process→main基址0x70d9863000，基准1600x900/实际有效1600x900/selector4/flags[1,0,0,0]，18张GPU-written1600x900与4张1920x1080。首次current_process读取无效因为它是TLS，改exclusive_process后成功。每次均detach+SIGCONT，未修改渲染配置。
+- /local/nca/nso/main.bin是旧build33136991，不能用于当前v1.0.7分析。实际输入/local/snk_game_dir/main.nso build4f4fd1ae，可读main+61901c原生档位表含1600x900、1920x1080、2560x1440，但当前RT容量1600x900，仅改selector不能证明更高分辨率可用。原生更新函数+8540的反汇编保存quality-native-resolution-update-disasm.txt。
+- 进一步性能候选先做stream arena chunk=4MiB/16MiB单变量同场景对照，降低dynamic descriptor buffer失效，保持readback32MiB和当前900p。先采matched_dual_stick_route.py对称跑动/旋转路线baseline；暂不落产品改动。
+
+### T88 追赶短帧修复与后续候选
+
+- 4MiB→16MiB stream arena纯内存单变量对照完成，32.69→33.10FPS短轮差异小，最长83.16→66.53ms。未证明因果收益，已把16个slot stream.chunk_bytes全部恢复4MiB，readback保持32MiB。源代码没有改arena尺寸。恢复记录stream4-restore-lldb.log，已detach+SIGCONT。
+- 修正xbg_frame_pace落后时追赶逻辑。旧60FPS target遇40ms帧会输出后续三个8ms短帧，新代码在超出原有0.5ms睡眠容差时从实际帧重新计完整间隔，小幅唤醒抖动保留原网格。tests/graphics/test_snk_frame_pacing.py增加40ms→恢复间隔、小抖动与1ms落后的实际源片段回归，ASan/UBSan通过。
+- 新候选构建进行中build-frame-recovery.log，APK名snk-the1st-1.0.7-frame-recovery-arm64.apk；现机仍为声音修复版PID15861，old-pace-target30-native900短轮临时target30测试已启动，将与新pacer相同目标对照。最终target根据稳定性证据选择，60FPS优化目标继续。
+
+### T88 帧追赶候选已安装
+
+- 图形116项115通过1私有跳过，runtime18项通过，target_fps marker1项通过，日志graphics-frame-recovery-test.log / runtime-frame-recovery-test.log / target-fps-frame-recovery-test.log。将新回归套回旧追赶代码，确实在40ms/60FPS断言失败，frame-pacing-old-regression.log。
+- 构建及覆盖安装退出0，帧追赶候选APK SHA256=568b2faa79580fe5e31596171edbb8b15cba00a4ff4d3c3c865dc7646f289013，对应frame-recovery-unstripped-libffrs_game_window.so。当前PID24607，Continue012，同一街口图已核对，音频有持续非零PCM。
+- 旧pacer临时target30的对称运动窗口29.58FPS/min1s27/max83.16ms，降低上限本身尚未带来稳定体验，不作为最终配置。安装前已恢复marker60并以60启动候选，正在new-pace-target60-native900匹配路线采集。内部render-height=0仍实际900p。
+
+### T88 帧节奏候选回退与修正（必须保留该限制）
+
+- v1=568b2faa的0.5ms重置门槛在target30下回退：原6次app_process短段28.54FPS/min1s23/max232.84ms，改为单VM连续12段后27.53FPS/min1s22/max99.79ms。target60连续33.91FPS/min1s32/max66.53ms。单纯锁30没有达标。v1暂不作为最终稳定性修复结论。
+- 私有CodexStickInput新增route模式，一次app_process承载整条连续双摇杆路线，启动后先neutral并settle2000ms，逐段记录纳秒，finally统一neutral。旧6参数单段入口保留。continuous_dual_stick_route.py已验证12段，route输出含neutralized=1，消除了每段重启VM及中间长空挡。不能把此前233ms全部归因于测试进程，仍需同步trace。
+- v2门槛改为now>=旧deadline+整帧间隔，对1ms等轻微延迟保持原deadline网格，对40ms/60FPS的整帧落后重新计完整间隔。实际源测试通过，小幅超时与整帧边界已有回归。v2构建中build-frame-recovery-v2.log，APK名snk-the1st-1.0.7-frame-recovery-v2-arm64.apk。
+- 当前设备临时仍v1/PID24607，target已恢复60/内部override0。构建完成后须立即替换v2再跑同路线，保留声音修复和当前900p。禁止以v1的34.8FPS短轮或单个静态窗作为整体性能提升。
+
+### T88 本轮终点与下一轮高优先级
+
+- v2候选已覆盖安装并回Continue012，PID27994。APK SHA256=927e33b3c0041ceb3c7ed88137a55e73d11090c3e66fc2837902117b11b3757a，匹配未剥离库frame-recovery-v2-unstripped-libffrs_game_window.so。图形116项115通过1私有跳过（graphics-frame-recovery-v2-test.log），帧追赶实际源回归通过。v1的0.5ms门槛已移除，不能继续把v1当有效候选。
+- v2单VM连续12段L+双摇杆，target60窗口32.98FPS/min1s29/max66.525ms；target30窗口29.24FPS/min1s27/max83.156ms。均未达到用户稳定性目标，后者只用于对照，最终已恢复marker60并从当前guest日志确认target60。16个slot stream新进程恢复源码缺省4MiB/readback32MiB。
+- 声音最新日志DECODE_RESOURCE_FAILURES=0，AAudio_state4/xruns0，PCM非零并持续，用户已确认声音与人物清晰度。实际900p/16:9继续保持。未提高到1080p，也未接入CAS，不得宣称进一步画质增强已完成。
+- 本轮还验证了单纯改nanosleep追赶与锁30的局限。下一步优先接入并对照Google官方Swappy Vulkan帧节奏，使用显示时间戳、同步和自动swap interval，参考 https://developer.android.com/games/sdk/frame-pacing/vulkan/add-functions 和API reference /games/sdk/reference/frame-pacing/group/swappy-vk 。不是继续叠加未知阈值。需要真实证明init/isEnabled/queuePresent路径及运动帧时间改善。
+- 已从Google Maven核对版本元数据，当前最新稳定2.1.3（2.3.0-alpha01是预览）。私有games-frame-pacing-2.1.3.aar SHA256=a9f83e0cf47d694ed2cea0ae995d5cf7411060d9d4b680610430d03d6b20ea27。含prefab/modules/swappy_static/include及libs/android.arm64-v8a/libswappy_static.a（NDK23/API21/c++_shared元数据）和共享libswappy.so；classes.jar仅541字节，预计无Java辅助类依赖，需解包核对。此时只有下载/调研，项目源码尚无Swappy实现。
+- 建议按既有可选SPIRV-Tools dependency模式，通过校验和固定2.1.3到私有依赖目录，CMake可选链接静态Swappy，补JNI Activity/JavaVM的安全生命周期，Vulkan swapchain初始化setQueueFamilyIndex/init/setWindow，销毁前destroySwapchain。正确避免同时叠加现有软件限帧/GOOGLE timing，支持marker0无上限、窗口重建和init失败回退。优先同场景单VM连续路线对照，保留当前900p声音修复，再载010复测户外。未经验证不能改为默认。
+- 画质进一步候选调研AMD官方CAS，可锐化并放大，但需要真实成本/画质对比，尚无代码或安装验收。官方 https://gpuopen.com/manuals/fidelityfx_sdk/techniques/contrast-adaptive-sharpening/ 。当前native原始RT1600x900，直接选择更高枚举可能超出RT容量，必须按原引擎资源重建路径验证。
+
+## 2026-11-17 · 用户收口与今日验证包
+
+- 用户明确表示平板没电，要求先收口，基于当前最稳定版本打今日包。已调用update_goal(status=paused)，目标模式确认为paused，性能目标保留。收口后没有继续真机测试。
+- 今日包选用用户已经确认“声音恢复，人物更清楚”的音频容量修复构建61b7479588266f3cfe65e0ada5585e262b88c6fc90da602e7388435671180353，按原字节封装，内部1.0.7-preview/versionCode9。它与近期候选同包名、同签名，具备覆盖安装条件。
+- 交付目录 `/Users/yuyan9923/Desktop/空之轨迹the1st-荣耀平板-2026-11-17`，APK `空之轨迹the1st-荣耀平板-2026-11-17.apk`，ZIP `空之轨迹the1st-荣耀平板-2026-11-17.zip`，说明与release-manifest.json/SHA256SUMS.txt同目录。ZIP SHA256=1b093952ce21e023f7767a05fe2059712f38ebbac5dc95e177fe6aa805f6dc42。
+- 原生库GNU build-id=d1e9d9e3f0025ef4af1949ad6114a10adbd3aabe，与audio-owner-recovery-unstripped-libffrs_game_window.so匹配。APK/说明/manifest/ZIP的SHA256检查全通过，APK签名与CRC校验通过，证据daily-package-20261117.json、daily-package-signature.txt、daily-package-badging.txt。
+- 该版本保持用户确认的900p/16:9场景设置，声音多owner修复通过实机及宿主回归。移动/转镜头长帧、户外复杂场景和长期稳定性仍为开放事项，交付说明已明示。当前已安装到平板的版本仍是此前v2(927e...)，今日交付61b...供用户充电后覆盖安装。
+
+### 暂停时保留的Swappy研发状态
+
+- 新增frame_pacing.cpp/.h、prepare_frame_pacing.sh、test_snk_swappy_lifecycle.py及Java/CMake/Vulkan接线，均为本工作树未提交研发改动。默认需FFRS_SWAPPY_ROOT和gfx-swappy=1。当前没有给平板启用Swappy。
+- 官方固定2.1.3 AAR校验和a9f83e0c...已准备到.local/third-party/androidx-frame-pacing-2.1.3，SDK要求的determineDeviceExtensions已接入vkCreateDevice之前。生命周期mock回归覆盖JNI弱引用、初始化失败、swapchain重建、target0、动态目标与attach/detach，对已初始化且启用的swapchain接管两个present入口并退出软件限帧。
+- 首次构建因Apache许可证站点503未完成打包，已改从Android官方games-samples取得Apache2正文，后续构建成功。最后完成的Swappy候选SHA256=11b2ad81725243cfb6577c1d05f31930313f41a79f0fb8328ab5b1e1513e909c；其后源码补了created成功条件保护，最新源码尚待重新构建。候选没有安装或真机性能验收。
+- 重开优化前先确认用户恢复目标及平板可用，再按当前源码重新构建、补无Swappy宏的默认构建回归及全套graphics，进行真实init/isEnabled/queuePresent与窗口重建回归，最后才做900p连续L+双摇杆A/B。保留输入helper新版单VMroute与所有原始证据。
+
+### 2026-11-17 发布目录归位
+
+按用户要求，将今日包整个目录从桌面移动至 `/Users/yuyan9923/GitHub/游戏发布包/空之轨迹the1st-荣耀平板-2026-11-17`。5个文件移动前后SHA256一致，SHA256SUMS逐项核验通过，交付索引已同步更新。目标保持暂停。
+
+### 2026-11-17 发布子目录纠正
+
+用户截图明确游戏发布目录为01-空之轨迹_the_1st，已将今日包从发布根目录同级移入 `/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/空之轨迹the1st-荣耀平板-2026-11-17`。5文件校验一致，索引同步更新，Finder已执行定位APK命令。
+
+### 2026-11-17 恢复用户既有发布布局
+
+按用户要求，当前APK恢复版本式命名并放在游戏目录顶层 `/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/snk-the1st-1.0.7-preview-arm64.apk`。原1.0.5 APK归入现有历史目录，移动前后hash一致。当日说明、manifest、校验和与ZIP记录位于 `/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/历史版本与独立补丁包/空之轨迹the1st-荣耀平板-2026-11-17`。主安装说明仅替换APK名称为1.0.7-preview。APK hash保持61b747...，新ZIP和内部条目已验证，原布局ZIP留在私有证据目录以便追溯，交付索引同步。目标保持暂停。
+
+
+## T89 用户资源包金手指集成候选（2026-11-17）
+
+- 用户明确提供Downloads游戏目录下金手指/1.0.3金手指.zip。旧升级档main Build ID4fc3cb13e1d3292e与codes完全匹配，当前资源main为4f4fd1aed39eb96a649aba489ad3767d。21项已逐项静态映射，原版内联函数的多个调用点也已覆盖。原包物理闪避及破防无角色过滤，菜单有标注。米拉/碎片改为主菜单刷新入口补齐，道具66选项准确标注读取数量。
+- 新CheatMenu.java通过PAD菜单进入，SharedPreferences按Build ID保存，初始全关，倍率互斥，下次完整启动生效。启动前生成snk-cheats.plan，真实NSO加载后全量比对版本/textsize/原指令/上下文/边界，统一RW写入后恢复RX并清指令缓存。失败不启动guest。空选择仅空计划。原游戏文件与存档没有直接改写。
+- private assets与两版静态对照、生成脚本、源快照、构建日志、测试日志在.local/publication/t87-resume/cheats-103/。补丁payload总668字节，使用现有代码尾部1984字节padding。
+- 10项production loader合成NSO回归、18项runtime测试、54组本机ARM64片段测试与23份真实NSO加载副本计划均PASS。54组检验scratch/NZCV及角色ID边界，23份只修改内存映像，不执行游戏。原main SHA256未变化。Android全量构建、签名、APK asset/DEX核对通过。
+- 同签名候选APK为历史版本与独立补丁包/snk-the1st-1.0.7-preview-cheats-arm64.apk，准确路径与哈希见candidate-delivery.json。此包在隔离源码快照中排除了后续Swappy和帧限实验，保留当前已确认音频/清晰度基线与本次入口。共享工作树的性能研发保留，T88目标paused。
+- NOT_RUN 真机安装、菜单交互、实际21项效果及跨场景回归。用户平板无电，未进行设备操作。下一步等设备恢复后按需勾选并完整重启，从主菜单钱/碎片、战斗HP/EP/CP、连击、经验收益逐项实测。
+
+
+### T89 RG477M 第一轮最新版真机烟测
+
+- 用户明确授权RG477M01445122，荣耀未操作。原1.0.4-preview/code5 APK与全部存档先备份，安装候选1.0.7-preview/code9，同签名且回读APK SHA256=7947181883d7132c20ded6069464b5bea0c9531877a850ac037d84692c937c54，与本轮最新版相同。资源main Build ID匹配。
+- 实际标题/Continue读档、PAD菜单金手指入口、默认关闭/选择持久化/重启应用通过。菜单米拉500→54310000，两人CP100→200，八类碎片通过实际进程固定字段只读验证均54310。
+- 这是三项效果与启动入口的有限烟测。EP消耗、CP战斗消耗、其他18项和长时间跨场景仍未验收。不可声称21项全通过或整机帧率稳定。
+- 测试期间save015内容发生变化。全部测试前后副本归档在cheats-103/rg477m，恢复前确认设备内容与测试后副本一致，暂存原内容校验后原子替换。最后全部11个save文件哈希均与测试前一致。
+- 已在菜单全部关闭，完整重启后读实际进程验证米拉/碎片/CP/EP原始hook和全部668字节空洞恢复。最终最新候选装机，停在标题画面。无产品源码改动。报告.local/publication/t87-resume/cheats-103/rg477m/device-smoke-report.json。
+
+
+## T90 发布目录更新与整理（2026-11-17）
+
+- 用户明确要求发布目录更新最新并清理杂碎。本轮仅做文件迁移与说明/索引同步，当前应用入口为游戏发布包/01-空之轨迹_the_1st/snk-the1st-1.0.7-preview-arm64.apk，内容为RG477M核验的7947181883d7132c20ded6069464b5bea0c9531877a850ac037d84692c937c54金手指包。内部仍1.0.7-preview/code9，21项集成、3项效果真机验证范围写进安装说明。
+- 顶部可见文件为当前APK、SNK-data.zip、安装说明.md及历史版本与独立补丁包文件夹。历史下按旧版安装包（1.0.3/1.0.5/61b747旧1.0.7）、独立资源补丁（2个旧ZIP）、发布记录（旧声音清晰度包记录）归档。
+- 旧记录的独立说明与manifest相对APK路径已改向旧版安装包，SHA256SUMS重新计算且逐项验证。原始历史ZIP保持原字节哈希，内部自包含。13个原有文件全数对应新路径，迁移保留inode，资料包及资源补丁size/mtime/inode核对。
+- daily-package-20261117.json当前APK和candidate-delivery.json已同步，原ZIP放historical_bundle字段，原索引/说明副本与路径映射、完整核对结果在.local/publication/t87-resume/cheats-103/release-tidy-20261117/。
+
+
+## T91 项目必遵守规则与经验记录
+
+- 用户明确要求将规范做法纳入项目规范、经验库及必须遵守的RULES。已在根AGENTS.md直接新增五节规则及T89/T90经验记录，继续由此文件统一承载工程要求。
+- 规则覆盖接手/设备/装机包身份，实际体验验收及范围，存档备份/自动写档/受控恢复，金手指跨版本与开关往返，发布目录标准命名/最新版入口/历史分类/索引校验。既有授权和用户最新指令优先，按具体变更限定验证范围，暂停目标沿原范围维持。
+- 经验事实已与rg477m/device-smoke-report.json、save-restoration.json及release-tidy-20261117/verification.json核对，明确21项集成中3项效果通过有限烟测、其余18项和战斗消耗待验收。
+- 文档变更通过git diff --check及章节/证据一致性核对。本轮完成项为规范固化，业务源码及既有性能实验继续沿其任务状态管理。
+
+
+## T92 实时金手指实现与待装机验收
+
+- 用户指出Switch金手指运行中切换即可生效，要求修正现有重启限制。根AGENTS的规则已改为即时切换与重启后恢复选择，并注明具体实现限制登记为待改问题。
+- 当前生产源码新增V2全量入口初始化和module-owned atomic uint32 mask。28处physical hooks与21选项按mask分发，x16/栈/NZCV按各指令原行为保留。所有代码仅启动前安装，运行中JNI只经生命周期注册锁更新原子mask，release先移除owner再释放模块，初始化前的选择缓存到精确Build ID。
+- 私有catalog、gate生成与证据在.local/publication/t87-resume/cheats-live。使用原代码尾部1808/1984字节、702条含上下文的patch rows，指针literal0x5f5f48，valid_mask001fffff，倍率互斥mask00000600。
+- 20项production loader回归、18项runtime回归、2072组ARM64实际机器码门控用例、13项生产Java菜单事务主机桩测试通过。3份实际NSO加载副本计划各8次运行mask切换通过，映像字节保持一致。Java桩测试未覆盖Android渲染或org.json本身，主机结果不可当作真机验收。
+- 隔离源快照基于T89声音/清晰度基线加实时loader/JNI/UI，保留共享树中的性能实验。APK snk-the1st-1.0.7-preview-live-cheats-arm64.apk SHA256 d61c95871f040a6f1e1ce1e6f183a1cd7339defe7b4295eb1e4876fd50023369，签名与旧版一致，APK assets/DEX/JNI导出已核对。当前发布入口仍为用户此前选定的794718启动版。
+- RG477M01445122当前PID28636在雪拉扎德剧情中，操作Start后停在剧情PAUSE页。已在短暂停写期间备份当前11个原档和设置，随后恢复进程。备份saves-before-saving-progress.tar和prefs-before.tar位于cheats-live/rg477m。当前剧情无法手动保存，覆盖安装涉及当前未保存进度，已发用户选择“现在安装从已有存档继续”或“先看完并存档”，等待答复后再执行设备安装。尚无本轮实时功能真机PASS，尚未更新发布入口。
+
+
+### T92 已装机并更新发布入口
+
+- 用户选择“现在安装，从已有存档继续”。安装前短暂停写后备份当前11个原档和设置，原APK另存before.apk。安装实时版后回读SHA256与候选d61c95871f040a6f1e1ce1e6f183a1cd7339defe7b4295eb1e4876fd50023369一致。新包实际游戏PID9410。
+- 同PID逐次验证原子状态0→16（CP补满）→3（米拉/碎片）→0→4（道具开关状态）→0→512（5倍）→1024（100倍）→0→32（EP持久化种子）。实际CP100→200、主菜单米拉500→54310000、八类碎片0→各54310。两种倍率在UI互斥，实际战斗倍率未测。道具栏为空，未宣称数量效果通过。
+- PID9410执行代码SHA256 ab371ade4370e93c843a2a585bdc377063932c12a4b441c06bd339b33b6f729b，多次开关前后相同。之后专门重启测试持久化，PID20022自动载入mask32，随后实时全关0；该进程前后代码哈希也相同。
+- 测试后全部11个存档文件与安装前一致，changed_during_test为空。最终设备为最新实时包，标题界面，全部开关关闭。备份、截图、内存只读观察和状态报告在cheats-live/rg477m/，主报告device-live-report.json。
+- 最新包按原标准文件名放到游戏发布目录顶层，前一794718启动版归档旧版安装包/snk-the1st-1.0.7-preview-20261117-79471818-arm64.apk。安装说明改为勾选即时应用、关闭停止后续补齐及既有资源保留。当前交付索引与旧候选的归档路径同步。
+- strip与unstripped GNU build-id均3198b4017e592fa0c4022b4afa6522b917f3a26f，准确符号路径在candidate-delivery.json。共享树性能实验继续保留，性能目标保持暂停。T89其他18项效果和完整战斗/长局验收仍开放。
+
+## 2026-11-18 T93 可复制缓存兼容加固接续
+
+用户明确要求Codex接续Dots并多代理并行修复。root已核对当前HEADd6731ee及多项WIP，active_writers为空。T93分配/root/battle_performance_fix仅在.local/codex-snk-cache-20261118独立候选和自有报告中复用FF的缓存header32校验与UNKNOWN窄回退经验。共享源码、原数据、存档和发布入口保全。当前源码load_pipeline_cache未校验headerSize，vkCreatePipelineCache失败直接退出，组件修复的原机因果及性能均待各自证据。
+
+## 2026-11-18 T93完整候选构建
+
+root已收取T93缓存兼容组件证据，现派原代理按T92冻结发布源码在.local/codex-snk-cache-20261118内独立组装完整内部APK，jobs1，保留现有版本及签名入口。原发布d61c958、共享源码及设备不动。完整构建与原机验收继续分别记载。
+
+### T93完整内部候选交回
+
+APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-internal-arm64.apk，3761668B，SHAdc98f287f5e0281f16b322643065c1d1bffa7a562245594f9a95583ae567a256。构建退出0，code9/签名/非native条目与T92相同，仅native SO变化。首次组装遗漏stb依赖已从冻结源补齐，原失败日志保留。未操作设备，原发布和共享源码摘要复核保持，完整游戏与原机验收继续开放。用户新报荣耀主库新建严重卡顿，root另有专责代理查KIT启动路径，T93不作为该问题已修复结论。

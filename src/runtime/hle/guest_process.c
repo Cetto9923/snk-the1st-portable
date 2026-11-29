@@ -524,6 +524,24 @@ struct nso_result guest_process_load(guest_process *p,const char *path,char *err
     nso_set_text_filter(NULL, NULL);
     p->module=loaded.module;
     if(loaded.result.status==NSO_RETAINED)p->quarantined=1;
+    const char *files=getenv("FFRS_APP_FILES_DIR");
+    if(loaded.result.status==NSO_OK && files && *files) {
+        char patch_path[PATH_MAX];
+        int size=snprintf(patch_path,sizeof(patch_path),"%s/snk-cheats.plan",files);
+        struct nso_result patched=size<0 || (size_t)size>=sizeof(patch_path)
+            ?status(NSO_INVALID,ENAMETOOLONG,0)
+            :nso_apply_startup_patch_file(p->module,patch_path);
+        if(patched.status!=NSO_OK) {
+            if(err && len)snprintf(err,len,"startup cheats rejected: %s",strerror(patched.native_error));
+            fprintf(stderr,"[snk-cheats] startup plan rejected error=%d\n",patched.native_error);
+            struct nso_result cleanup=nso_release(&p->module);
+            loaded.result=patched;
+            if(cleanup.status!=NSO_OK) {
+                p->quarantined=1;
+                loaded.result=status(NSO_RETAINED,patched.native_error,cleanup.cleanup_error);
+            }
+        }
+    }
     if(loaded.result.status==NSO_OK) {
         nso_require_executor(p->module);
         if(nso_host_exit_scope_begin(p->module)) {

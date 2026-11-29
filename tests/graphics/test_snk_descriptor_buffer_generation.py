@@ -7,6 +7,62 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class DescriptorBufferGenerationTests(unittest.TestCase):
+    def test_identical_buffer_rebind_keeps_driver_table_generation(self):
+        source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
+        begin = source.index('            auto &bound=(h.op==OP_BIND_UBO?')
+        end = source.index('            if(scene_rt_dump_enabled)', begin)
+        binding = source[begin:end]
+        program = r'''
+#include <cassert>
+#include <cstdint>
+struct Range {uint64_t address=0,size=0;};
+struct {Range ub[6][16],sb[6][16];} state;
+uint64_t buf_gen[6]{};
+constexpr int OP_BIND_UBO=1,OP_BIND_SSBO=2;
+void bind(int operation,int stage,int index,uint64_t address,uint64_t size) {
+    struct {int op;} h{operation};
+    struct {int stage,index;uint64_t addr,size;} a{stage,index,address,size};
+''' + binding + r'''
+}
+int main() {
+    for(int stage=0;stage<6;++stage) {
+        for(int index=0;index<16;++index) {
+            for(int operation:{OP_BIND_UBO,OP_BIND_SSBO}) {
+                uint64_t before=buf_gen[stage];
+                bind(operation,stage,index,1000+index,64);
+                assert(buf_gen[stage]==before+1);
+                for(int repeat=0;repeat<100;++repeat)
+                    bind(operation,stage,index,1000+index,64);
+                assert(buf_gen[stage]==before+1);
+                bind(operation,stage,index,1000+index,128);
+                assert(buf_gen[stage]==before+2);
+                bind(operation,stage,index,2000+index,128);
+                assert(buf_gen[stage]==before+3);
+                bind(operation,stage,index,0,0);
+                assert(buf_gen[stage]==before+4);
+                bind(operation,stage,index,0,0);
+                assert(buf_gen[stage]==before+4);
+                const Range &bound=(operation==OP_BIND_UBO?state.ub:state.sb)[stage][index];
+                assert(bound.address==0 && bound.size==0);
+            }
+        }
+        assert(buf_gen[stage]==128);
+    }
+}
+'''
+        program = '#include <initializer_list>\n' + program
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            (path / 'binding.cpp').write_text(program)
+            executable = path / 'binding'
+            built = subprocess.run([
+                'clang++', '-std=c++17', '-fsanitize=address,undefined',
+                str(path / 'binding.cpp'), '-o', str(executable),
+            ], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            result = subprocess.run([str(executable)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_reused_handles_invalidate_actual_descriptor_memo_checks(self):
         source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
         start = source.index('struct Buffer {')

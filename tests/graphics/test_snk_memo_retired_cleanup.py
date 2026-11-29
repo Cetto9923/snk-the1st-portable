@@ -22,8 +22,10 @@ class MemoRetiredCleanupTests(unittest.TestCase):
         source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
         definitions = '\n'.join(block(source, signature) + ';' for signature in [
             'struct RegisteredTexture{', 'struct MemoImage {', 'struct DescMemo{'])
-        declarations = '\n'.join(line for line in source.splitlines() if line.startswith(
-            'std::unordered_map<std::vector<uint64_t>,DescMemo,SetKeyHash> desc_memo_'))
+        declarations = '\n'.join(line for line in source.splitlines() if line.startswith((
+            'std::unordered_map<std::vector<uint64_t>,DescMemo,SetKeyHash> desc_memo_',
+            'constexpr size_t desc_memo_spare_limit=',
+            'std::vector<DescMemo> desc_memo_spare;')))
         present_start = source.index('    memo_drain_retired();\n    uint64_t pace_ns=xbg_frame_pace();')
         present = source[present_start:source.index(';int r;', present_start) + 1]
         shutdown = source[source.index('void destroy_slots(){'):source.index('    poolreset::drain();for(auto &s:active_slots())')]
@@ -127,6 +129,7 @@ int main(){
     present_boundary(); // Actual cleanup-before-pacer calls, trace off.
     assert(pace_calls==1);
     assert(retained()==10273-512 && memo_mod_gen==generation);
+    assert(desc_memo_spare.size()==512);
     assert(desc_memo_retired[1].size()==73 && desc_memo_retired[15].size()==1200);
     for(unsigned i=0;i<30;++i)present_boundary();
     assert(!retained());assert_returned(1,73);assert_returned(15,1200);
@@ -153,6 +156,7 @@ int main(){
     for(unsigned si=0;si<kMaxSlots;++si){fill(si,513+si);memo_unpin_all(si);}
     assert(retained()>8192);
     destroy_slots();assert(!retained());
+    assert(desc_memo_spare.empty());
     for(unsigned si=0;si<kMaxSlots;++si){
         assert(desc_memo_slot[si].empty() && memo_pinned[si].empty());
     }

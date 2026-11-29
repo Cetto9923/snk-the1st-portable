@@ -35,6 +35,9 @@
 #include <vulkan/vulkan.h>
 #include "native_window.h"
 #include "nvn_vulkan_features.h"
+#ifdef FFRS_HAVE_SWAPPY
+#include "frame_pacing.h"
+#endif
 
 /* How long the wait for the fence of a frame may take. The wait is bounded,
  * so a frame that never finishes is a named failure and not a hang. */
@@ -95,6 +98,9 @@ typedef struct {
     uint32_t display_timing_enabled;
     uint32_t present_timing_active;
     uint32_t present_timing_id;
+#ifdef FFRS_HAVE_SWAPPY
+    uint32_t swappy_failed;
+#endif
 
     /* The present path. The backend owns all of it: one surface, one
      * swapchain, the images of that swapchain, a view and a framebuffer per
@@ -391,6 +397,11 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
                 if (!strcmp(available[e].extensionName,VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) fault_extension_supported=VK_TRUE;
                 if (!strcmp(available[e].extensionName,VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) display_timing_supported=VK_TRUE;
             }
+#ifdef FFRS_HAVE_SWAPPY
+            if (extension_result == VK_SUCCESS && ffrs_frame_pacing_requested() &&
+                ffrs_frame_pacing_device_extensions(st->physical, extension_count, available) < 0)
+                st->swappy_failed = 1;
+#endif
             free(available);
         }
     }
@@ -408,8 +419,11 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
         }
     }
     fprintf(stderr,"[nvn] vulkan: device fault extension=%u reporting=%u\n",fault_extension_supported,fault_features.deviceFault);
-    if (st->swapchain_supported && display_timing_supported &&
-        xbg_desired_present_time_ns && nvn_vulkan_present_timing_requested()) {
+    int wants_display_timing = xbg_desired_present_time_ns && nvn_vulkan_present_timing_requested();
+#ifdef FFRS_HAVE_SWAPPY
+    wants_display_timing |= !st->swappy_failed && ffrs_frame_pacing_requested();
+#endif
+    if (st->swapchain_supported && display_timing_supported && wants_display_timing) {
         device_extensions[device_info.enabledExtensionCount++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
         st->display_timing_enabled = 1;
     }
@@ -423,6 +437,9 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
         fprintf(stderr, "[nvn] vulkan: display timing device request failed=%d; retrying original extensions\n", (int)result);
         --device_info.enabledExtensionCount;
         st->display_timing_enabled = 0;
+#ifdef FFRS_HAVE_SWAPPY
+        st->swappy_failed = 1;
+#endif
         st->device = VK_NULL_HANDLE;
         result = vkCreateDevice(st->physical, &device_info, NULL, &st->device);
     }
@@ -471,6 +488,9 @@ static void nvn_vulkan_destroy(nvn_device_state *device) {
     /* The present path belongs to the device, so it goes back before the
      * device itself. */
     nvn_vulkan_destroy_window_surface(device, NULL, NULL);
+#ifdef FFRS_HAVE_SWAPPY
+    if (st->device) ffrs_frame_pacing_destroy_device(st->device);
+#endif
     if (st->device) vkDestroyDevice(st->device, NULL);
     if (st->instance) vkDestroyInstance(st->instance, NULL);
     free(st);
@@ -927,6 +947,10 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
                 else present_mode = VK_PRESENT_MODE_FIFO_KHR;
 
                 if (nvn_vulkan_rg477m_profile()) present_mode = VK_PRESENT_MODE_FIFO_KHR;
+#ifdef FFRS_HAVE_SWAPPY
+                if (!st->swappy_failed && ffrs_frame_pacing_requested())
+                    present_mode = VK_PRESENT_MODE_FIFO_KHR;
+#endif
                 const char *env_mode = getenv("FFRS_PRESENT_MODE");
                 if (env_mode && !strcmp(env_mode, "mailbox") && has_mailbox) present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
                 else if (env_mode && !strcmp(env_mode, "relaxed") && has_relaxed) present_mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
@@ -1016,9 +1040,22 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
     }
 
     st->window_generation = window_generation;
+#ifdef FFRS_HAVE_SWAPPY
+    if (!st->swappy_failed && ffrs_frame_pacing_requested() &&
+        !ffrs_frame_pacing_start(st->physical, st->device, st->queue, st->queue_family,
+                                 swapchain, (ANativeWindow *)native_window)) {
+        st->swappy_failed = 1;
+        fprintf(stderr, "[pacing] Swappy initialization failed; rebuilding the original presentation path\n");
+        return nvn_vulkan_create_window_surface(device, native_window, out_width, out_height,
+                                                out_surface, out_swapchain);
+    }
+#endif
     fprintf(stderr, "[nvn] window generation=%llu swapchain=%ux%u\n",
             (unsigned long long)window_generation, width, height);
     st->present_timing_active = st->display_timing_enabled && present_mode == VK_PRESENT_MODE_FIFO_KHR;
+#ifdef FFRS_HAVE_SWAPPY
+    if (ffrs_frame_pacing_active()) st->present_timing_active = 0;
+#endif
     st->present_timing_id = 0;
     fprintf(stderr, "[nvn] vulkan: swapchain present timing active=%u\n", st->present_timing_active);
 
@@ -1041,6 +1078,9 @@ static void nvn_vulkan_destroy_window_surface(nvn_device_state *device, void *su
     }
     /* The present path is given back before the swapchain and the surface
      * it belongs to. */
+#ifdef FFRS_HAVE_SWAPPY
+    ffrs_frame_pacing_stop(st->device, st->swapchain);
+#endif
     nvn_vulkan_release_present_path(st);
     /* Upper-layer window handles can predate an internal WSI rebuild. This
      * backend owns one current path, so only its tracked handles are live. */
@@ -1417,6 +1457,11 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
     VkPresentTimesInfoGOOGLE timing;
     VkPresentTimeGOOGLE time;
     nvn_vulkan_schedule_present(st, &present_info, &timing, &time);
+#ifdef FFRS_HAVE_SWAPPY
+    if (ffrs_frame_pacing_active())
+        result = ffrs_frame_pacing_present(st->queue, &present_info);
+    else
+#endif
     result = vkQueuePresentKHR(st->queue, &present_info);
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
         nvn_vulkan_destroy_window_surface(device, st->surface, st->swapchain);
@@ -1577,6 +1622,11 @@ static int nvn_vulkan_submit_and_present(nvn_device_state *device, uint32_t inde
     VkPresentTimesInfoGOOGLE timing;
     VkPresentTimeGOOGLE time;
     nvn_vulkan_schedule_present(st, &present_info, &timing, &time);
+#ifdef FFRS_HAVE_SWAPPY
+    if (ffrs_frame_pacing_active())
+        result = ffrs_frame_pacing_present(st->queue, &present_info);
+    else
+#endif
     result = vkQueuePresentKHR(st->queue, &present_info);
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         st->present_failures++;

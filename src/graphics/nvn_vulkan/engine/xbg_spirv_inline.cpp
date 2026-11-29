@@ -35,3 +35,14 @@ XbgInlineResult xbg_inline_subgroup_helpers(std::vector<uint32_t> &words) {
     words.swap(rewritten);
     return XbgInlineResult::Changed;
 }
+
+XbgInlineResult xbg_trim_unused_vertex_outputs(std::vector<uint32_t> &words) {
+    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_1);
+    optimizer.RegisterPass(spvtools::CreateEliminateDeadOutputComponentsPass());
+    std::vector<uint32_t> rewritten;
+    if (!optimizer.Run(words.data(), words.size(), &rewritten))
+        return XbgInlineResult::Invalid;
+    if (rewritten == words) return XbgInlineResult::Unchanged;
+    words.swap(rewritten);
+    return XbgInlineResult::Changed;
+}

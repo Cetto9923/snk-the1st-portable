@@ -16,6 +16,8 @@ int xbg_framebuffer_plan(const xbg_framebuffer_attachment *attachments,uint32_t 
     uint32_t max_width,uint32_t max_height,xbg_framebuffer_extent *out,uint32_t *bad_index);
 /* Explicit layered path: framebuffer uses the minimum view layer count. */
 int xbg_framebuffer_plan_layered(const xbg_framebuffer_attachment *,uint32_t,uint32_t,uint32_t,xbg_framebuffer_extent *,uint32_t *);
+/* Whether the planned pass covers every pixel and layer of this clear view. */
+int xbg_framebuffer_covers_clear(const xbg_framebuffer_extent *,const xbg_framebuffer_attachment *);
 const char *xbg_framebuffer_error(int result);
 /* NVN count zero selects all remaining subresources, as nxnative's image
  * view implementation does. Invalid ranges leave the output untouched. */

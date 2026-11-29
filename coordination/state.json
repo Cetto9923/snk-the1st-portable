@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-11-16T16:45:08.323775+00:00",
-  "phase": "开场CG完整播放与音乐已确认，恢复草地显示并优化同点性能",
+  "updated_at": "2026-11-18T19:10:07.454381+08:00",
+  "phase": "2026-11-17当日验证包已交付，性能优化按用户要求暂停",
   "coordinator": "Codex",
-  "integration_branch": "task/T71-submit-stall-counters",
+  "integration_branch": "task/T87-landscape-transform",
   "baseline": {
     "repo": "/Users/yuyan9923/GitHub/ff-resonance-honor-gtpro",
     "branch": "work/honor-gtpro-30hz",
@@ -18,27 +18,23 @@
     "titlekek": "titlekek_11",
     "device": "HONOR ROD2-W69 / SM8635 / Adreno 735 / Android 16",
     "device_serial": "A42BBB5109000333",
-    "active_test_device": "RG477M / MT6897 / Mali-G615 MC6 / Android 14",
-    "active_test_serial": "RG477M01445122",
-    "honor_test_status": "user_authorized_install_awaiting_connection"
+    "active_test_device": "HONOR ROD2-W69 / SM8635 / Adreno 735 / Android 16",
+    "active_test_serial": "A42BBB5109000333",
+    "honor_test_status": "user_paused_tablet_battery_depleted"
   },
   "update_mode": "event_driven_no_background_scheduler",
   "active_writers": [
     {
-      "owner": "Codex",
-      "task": "T88",
-      "scope": [
-        "src/graphics/nvn_vulkan/engine/xbg_game.cpp",
-        "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp",
-        "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h",
-        "coordination/",
-        "src/runtime/hle/movie_decoder.cpp",
-        "src/runtime/hle/audio_bridge.c",
-        "src/runtime/hle/guest_process.c",
-        "src/runtime/hle/snk_hle_media.c",
-        "tests/runtime/",
-        "src/runtime/hle/audio_bridge.h"
-      ]
+      "task": "T93",
+      "owner": "Codex /root/battle_performance_fix",
+      "paths": [
+        "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/codex-snk-cache-20261118",
+        "coordination/results/T93-CACHE-COMPAT-20261118.md"
+      ],
+      "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116",
+      "branch": "独立候选目录，不操作共享分支",
+      "acquired_at": "2026-11-18T18:20:24.523633+08:00",
+      "checkpoint": "root已确认SNK缺headerSize32校验且直接缓存创建失败退出，开始独立候选实现"
     }
   ],
   "tasks": [
@@ -1240,9 +1236,9 @@
       "id": "T88",
       "role": "GRAPHICS",
       "owner": "Codex",
-      "status": "in_progress",
+      "status": "paused",
       "branch": "task/T87-landscape-transform",
-      "objective": "定位荣耀剧情切换白屏及6FPS，优化已测3c2b8a计算瓶颈",
+      "objective": "排查声音、过场与画面异常，保持16:9比例，优化户外及城内真实移动、攻击翻滚的稳定帧率与帧时间，争取接近60FPS并消除卡顿。",
       "inputs": [
         "0197f5e",
         "荣耀旧进程6帧GPU pass原始采样",
@@ -1250,7 +1246,8 @@
       ],
       "outputs": [
         "同场景性能对照",
-        "候选APK和准确验收范围"
+        "候选APK和准确验收范围",
+        "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st"
       ],
       "dependencies": [
         "T83"
@@ -1263,7 +1260,36 @@
         "src/runtime/hle/guest_process.c",
         "src/runtime/hle/movie_decoder.cpp",
         "src/runtime/hle/audio_bridge.c",
-        "tests/runtime/"
+        "tests/runtime/",
+        "src/android/native/guest_boot_jni.cpp",
+        "tests/graphics/test_snapshot_prefix.py",
+        "tests/graphics/test_snk_descriptor_buffer_generation.py",
+        "tests/graphics/test_snk_cube_storage_view.py",
+        "src/graphics/nvn_vulkan/engine/xbg_spirv_stencil.h",
+        "tests/graphics/test_snk_exposure_float_read.py",
+        "tests/graphics/test_snk_integer_images.py",
+        "tests/graphics/test_snk_mali_vertex_gate.py",
+        "tests/graphics/test_snk_unused_vertex_outputs.py",
+        "tests/graphics/test_snk_sort_read_barriers.py",
+        "src/android/native/CMakeLists.txt",
+        "tests/graphics/test_snk_retired_memo_reuse.py",
+        "tests/graphics/test_snk_memo_retired_cleanup.py",
+        "tests/graphics/test_snk_storage_cache.py",
+        "src/graphics/nvn_vulkan/engine/xbg_clear.cpp",
+        "src/graphics/nvn_vulkan/engine/xbg_clear.h",
+        "src/graphics/nvn_vulkan/engine/xbg_framebuffer.c",
+        "src/graphics/nvn_vulkan/engine/xbg_framebuffer.h",
+        "tests/native/view_range_contract.c",
+        "tests/native/clear_format_contract.cpp",
+        "tests/graphics/test_snk_texel_gc_schedule.py",
+        "tests/graphics/test_snk_integer_output_warm.py",
+        "tests/graphics/test_snk_clear_preflight.py",
+        "tests/native/layer_output_gpu_contract.cpp",
+        "src/android/native/frame_pacing.cpp",
+        "src/android/native/frame_pacing.h",
+        "scripts/android/prepare_frame_pacing.sh",
+        "scripts/android/build_game_window_apk.sh",
+        "tests/graphics/test_snk_swappy_lifecycle.py"
       ],
       "acceptance": [
         "保持计算结果和原始游戏行为",
@@ -1271,7 +1297,171 @@
         "原始SF和工作帧证据"
       ],
       "recovery": "已归档旧APK和dbe4横屏包，沿用签名覆盖，原游戏数据与存档保留",
-      "checkpoint": "开场CG路由包7267052b已完整播放109秒，用户确认CG音乐，实际独立工作帧约30FPS。17项runtime组件通过。音量候选aa75427a首次ART JIT启动abort后同包重试。草地实验scalar0闪烁已恢复1，新增独立save009保存当前家外位置，同点性能仍待优化。"
+      "checkpoint": "用户平板没电要求收口；目标模式paused。今日交付用户确认音频/清晰度构建61b747...，工作树Swappy研发待恢复后重新构建验收。"
+    },
+    {
+      "id": "T89",
+      "role": "RUNTIME",
+      "owner": "Codex",
+      "status": "in_progress",
+      "branch": "task/T87-landscape-transform",
+      "objective": "将用户1.0.3金手指适配至当前1.0.7原生运行程序，提供默认关闭的可选开关",
+      "inputs": [
+        "用户指定1.0.3金手指.zip",
+        "匹配4fc3cb13e1d3292e旧main",
+        "当前4f4fd1aed39eb96a main"
+      ],
+      "outputs": [
+        "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/历史版本与独立补丁包/snk-the1st-1.0.7-preview-cheats-arm64.apk",
+        "PAD菜单→金手指，默认关闭，保存后重启生效",
+        "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/publication/t87-resume/cheats-103/candidate-delivery.json"
+      ],
+      "dependencies": [],
+      "write_scope": [
+        "src/runtime/nso/",
+        "src/runtime/hle/guest_process.c",
+        "src/android/app/java/org/snk/the1st/",
+        "scripts/android/",
+        "tests/runtime/",
+        "coordination/",
+        "tests/native/test_startup_cheats.py"
+      ],
+      "acceptance": [
+        "默认全部关闭",
+        "版本不匹配与原指令不匹配均不执行修改",
+        "按项目正常启动入口应用已选项",
+        "游戏数据与存档不直接改写",
+        "主机测试及候选APK验证，真机结果待设备恢复"
+      ],
+      "recovery": "发布目录保留用户确认61b747稳定APK，性能目标继续暂停",
+      "checkpoint": "用户授权RG477M最新APK实测，安装哈希794718...完全匹配。实际启动/Continue读档、默认全关、勾选保存重启、米拉500→54310000、两人CP100→200，以及真实进程八类碎片各54310通过。EP消耗及其余18项/战斗全流程未验收。测试期间save015更新，已保留前后副本并原子恢复测试前内容，全部11个save文件哈希一致。最后全关并完整重启，实读4处hook原指令和668字节空洞验证恢复；停在标题界面。未改产品源码。"
+    },
+    {
+      "id": "T90",
+      "role": "RELEASE",
+      "owner": "Codex",
+      "status": "passed",
+      "branch": "task/T87-landscape-transform",
+      "objective": "将477M试验的最新金手指APK更新至原发布入口并整理该游戏发布目录",
+      "inputs": [
+        "用户明确要求发布目录更新最新并整理",
+        "T89 APK794718...与RG477M有限烟测报告"
+      ],
+      "outputs": [
+        "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/snk-the1st-1.0.7-preview-arm64.apk",
+        "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/publication/t87-resume/cheats-103/release-tidy-20261117/verification.json"
+      ],
+      "dependencies": [],
+      "write_scope": [
+        "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st",
+        "coordination/",
+        ".local/publication/t87-resume/"
+      ],
+      "acceptance": [
+        "顶部APK字节与477M当前试验最新版一致",
+        "沿用原标准命名",
+        "旧文件迁移后内容与inode核对",
+        "安装说明准确标注21项集成及3项实际效果验收范围",
+        "资源ZIP大小/inode/修改时间一致"
+      ],
+      "recovery": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/publication/t87-resume/cheats-103/release-tidy-20261117/before.json",
+      "checkpoint": "已将RG477M测试的794718...金手指最新版提升至原标准APK文件名。顶部3个当前文件+历史文件夹，历史按旧版安装包/独立资源补丁/发布记录归类。13个原有文件全数核对inode与迁移路径，未改写文件内容hash/size/mtime核对，旧记录SHA全部通过，安装说明标注21项集成与3项真机范围。"
+    },
+    {
+      "id": "T91",
+      "role": "COORDINATION",
+      "owner": "Codex",
+      "status": "passed",
+      "branch": "task/T87-landscape-transform",
+      "objective": "将已确认的发布、实机验收、存档保护与金手指适配做法纳入项目唯一工程规范和经验记录",
+      "inputs": [
+        "用户明确要求纳入项目规范、经验库与必须遵守的RULES",
+        "现行AGENTS.md",
+        "T88/T89/T90实测、恢复与交付记录"
+      ],
+      "outputs": [
+        "根AGENTS.md新增必遵守规则与带证据范围的经验记录"
+      ],
+      "dependencies": [],
+      "write_scope": [
+        "AGENTS.md",
+        "coordination/"
+      ],
+      "acceptance": [
+        "AGENTS.md继续作为唯一工程规范来源",
+        "发布标准命名、顶层入口、历史分类与哈希核验明确",
+        "实际装机验收及金手指逐项验收范围明确",
+        "存档前后备份、受控恢复与状态复核明确",
+        "既有授权及暂停范围得到遵守",
+        "已证实经验与待验证结论区分清楚"
+      ],
+      "recovery": "Git HEAD中的AGENTS.md及当前未改业务代码状态",
+      "checkpoint": "根AGENTS.md新增必须遵守的RULES五节及带日期/证据范围的经验记录，共71行。覆盖实际装机最新版哈希、逐机和真实流程验收、16:9与稳定帧时间、存档一致备份和受控恢复、金手指版本适配及开关往返、标准发布入口与历史归档。沿用既有授权，按相关变更限定验证范围，部分验收照实发布。已核对T89/T90报告、13个迁移文件和11个原档恢复事实，git diff --check通过。"
+    },
+    {
+      "id": "T92",
+      "role": "RUNTIME",
+      "owner": "Codex",
+      "status": "passed",
+      "branch": "task/T87-landscape-transform",
+      "objective": "将21项金手指改为运行中实时开关，修正规范中重启限制并在RG477M验证同进程开关",
+      "inputs": [
+        "用户要求Switch式实时生效",
+        "T89已适配21项补丁与可恢复发布基线",
+        "当前RG477M授权"
+      ],
+      "outputs": [
+        "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/snk-the1st-1.0.7-preview-arm64.apk",
+        "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/publication/t87-resume/cheats-live/rg477m/device-live-report.json",
+        "AGENTS.md实时规则与经验记录"
+      ],
+      "dependencies": [],
+      "write_scope": [
+        "AGENTS.md",
+        "src/runtime/nso/",
+        "src/android/native/guest_boot_jni.cpp",
+        "src/android/app/java/org/snk/the1st/",
+        "tests/native/",
+        "coordination/",
+        ".local/publication/t87-resume/cheats-live/"
+      ],
+      "acceptance": [
+        "启停时仅更新原子状态并维持执行代码权限",
+        "版本/指令预检及互斥选项检查",
+        "默认关闭与设置持久化",
+        "同PID实际游戏中开启与关闭验收",
+        "退出测试恢复原档并说明结果",
+        "发布按标准入口归档已选最新产物"
+      ],
+      "recovery": "发布入口794718...启动版与T89原始存档/最新测试前快照",
+      "checkpoint": "实时开关实现与有限真机验收完成。RG477M同PID9410验证CP100→200、米拉500→54310000、八类碎片各54310，mask0/16/3/4/512/1024/0实时切换，代码哈希保持一致；重启后选项32恢复并实时全关。安装与发布APK d61c958...字节一致，已按标准入口发布并归档794718启动版。20 loader+18 runtime+13 Java事务+2072 ARM64 gate及实际NSO24次mask测试通过。本轮11原档字节一致，最终标题界面全关。其余18项效果/战斗消耗未验收，T89范围保持开放。"
+    },
+    {
+      "id": "T93",
+      "owner": "Codex /root/battle_performance_fix",
+      "role": "GPU_COMPAT_CACHE",
+      "status": "ready_for_review",
+      "objective": "把FF已验证的可选Vulkan管线缓存输入校验与窄错误回退经验按SNK真实源码落实，保全当前稳定版与所有WIP",
+      "inputs": [
+        "当前HEAD d6731ee及已核对dirty源码",
+        "FF实际缓存头32与UNKNOWN单次空缓存重试实现及回归",
+        "用户要求继续Dots两款游戏适配并并行修复"
+      ],
+      "outputs": [
+        "coordination/results/T93-CACHE-COMPAT-20261118.md",
+        "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/codex-snk-cache-20261118"
+      ],
+      "dependencies": [],
+      "pass_gates": [],
+      "write_scope": [
+        "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/codex-snk-cache-20261118",
+        "coordination/results/T93-CACHE-COMPAT-20261118.md"
+      ],
+      "acceptance": "真实生产helper正负对照、缓存身份/大小/错误码语义保持，Android编译与实际游戏验收分别记载，未测不宣称跨机兼容",
+      "recovery": "原源码和发布d61c958不改，独立候选内保存精确基线摘要/patch/命令",
+      "checkpoint": "完整内部APK dc98f287f5e0281f16b322643065c1d1bffa7a562245594f9a95583ae567a256、3761668B，构建exit0，版本code9/签名/非native条目与原T92逐字一致。原机/完整游戏未验。独立源和原交付保持。",
+      "branch": "task/T87-landscape-transform",
+      "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116"
     }
   ],
   "blockers": [],
@@ -1341,5 +1531,44 @@
     "RG477M (天玑 8300 / Mali-G615) 与荣耀平板 GT Pro (骁龙 8s Gen 3 / Adreno 735) 双端过图加载实测全通",
     "SNK-data.zip 便携数据包打包与全量 71,641 资产校验 (13.76 GiB, SHA-256 bd573678f52c63260c7cd736017070242012cd1e3f7ac0cbee6245004b60f304)",
     "release/ 目录完整发布产物就绪 (snk-the1st-game-window-debug.apk + SNK-data.zip + README-HONOR.md)"
-  ]
+  ],
+  "t88_latest_checkpoint": {
+    "goal_status": "paused",
+    "audio": "声音修复继承且用户已确认，候选重启有非零PCM",
+    "render_height_before": 540,
+    "candidate_sha256": "927e33b3c0041ceb3c7ed88137a55e73d11090c3e66fc2837902117b11b3757a",
+    "evidence": ".local/publication/t87-resume",
+    "device_pid": 27994,
+    "render_height_current": 0,
+    "motion": "7 dual-stick sprint segments covered; 32.11FPS with 249.47ms max, stability not achieved",
+    "next": "用户恢复后先核对设备和工作树，再构建并验收Swappy；当前交付以已确认61b...为准",
+    "paired_trace": "audio-native-coupled-2 all capture exits=0; 18.997ms shader open overlaps 66.525ms frame; maximum99.787ms not attributed",
+    "acceptance": "今日包校验通过；帧率优化目标暂停且未达成",
+    "quality_goal": "稳定帧时间优先，争取60FPS，保留清晰度和16:9，禁止只用平均FPS或降低到模糊540p作为达标依据",
+    "native_render_verified": "LLDB只读得到实际active1600x900/base1600x900，GPU-written18张1600x900，4张1920x1080，flags1/0/0/0，质量配置override0",
+    "native_render": "real1600x900 verified and user confirms clearer",
+    "experiment": "stream16 memory experiment restored to4; no product arena size change",
+    "pacer_v1": "target30 regresses to27.53FPS; withdraw v1 acceptance, replace candidate",
+    "pacer_v2": "installed whole-interval reset; target60 motion32.98FPS/min1s29/max66.525ms, target30=29.24/min27/max83.156ms, full goal incomplete",
+    "input_harness": "singleVM route, 2000ms settle,12 segments continuous and neutralized=1",
+    "target_fps_current": 60,
+    "swappy": "latest source exists, mock lifecycle test passed, final created-guard source needs rebuild, no device acceptance",
+    "pause_reason": "用户表示平板没电，先收口出今日包",
+    "daily_package": {
+      "directory": "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st",
+      "apk": "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/snk-the1st-1.0.7-preview-arm64.apk",
+      "zip": "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/历史版本与独立补丁包/空之轨迹the1st-荣耀平板-2026-11-17/snk-the1st-1.0.7-preview-20261117.zip",
+      "apk_sha256": "61b7479588266f3cfe65e0ada5585e262b88c6fc90da602e7388435671180353",
+      "zip_sha256": "e8cd48482cf4794a64a89fccd1c2bcbc23f2a275b4243b0027d9951fa8527c5e",
+      "apk_bytes": 3745216,
+      "zip_bytes": 3701873,
+      "native_build_id": "d1e9d9e3f0025ef4af1949ad6114a10adbd3aabe",
+      "selected_source_apk": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/publication/t87-resume/snk-the1st-1.0.7-audio-owner-recovery-arm64.apk",
+      "verified": true,
+      "relocated_at": "2026-11-17T10:27:13.936665+00:00",
+      "record_directory": "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/历史版本与独立补丁包/空之轨迹the1st-荣耀平板-2026-11-17",
+      "previous_apk": "/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/历史版本与独立补丁包/snk-the1st-1.0.5-preview-arm64.apk"
+    },
+    "current_installed_candidate": "927e33b3c0041ceb3c7ed88137a55e73d11090c3e66fc2837902117b11b3757a"
+  }
 }

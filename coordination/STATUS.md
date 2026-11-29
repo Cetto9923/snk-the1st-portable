@@ -1,7 +1,7 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-16T16:45:08.323775+00:00
-阶段：开场CG完整播放与音乐已确认，恢复草地显示并优化同点性能
+状态事件时间：2026-11-18T19:10:07.454381+08:00
+阶段：2026-11-17当日验证包已交付，性能优化按用户要求暂停
 总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
 
@@ -45,11 +45,16 @@
 | T85 | ANDROID | in_progress | Codex | T83 | 无额外门禁 | task/T84-oneplus-crash |
 | T86 | RELEASE | blocked | Codex | T85 | 无额外门禁 | task/T86-release-106 |
 | T87 | GRAPHICS | in_progress | Codex | T83 | 无额外门禁 | task/T87-landscape-transform |
-| T88 | GRAPHICS | in_progress | Codex | T83 | 无额外门禁 | task/T87-landscape-transform |
+| T88 | GRAPHICS | paused | Codex | T83 | 无额外门禁 | task/T87-landscape-transform |
+| T89 | RUNTIME | in_progress | Codex | 无 | 无额外门禁 | task/T87-landscape-transform |
+| T90 | RELEASE | passed | Codex | 无 | 无额外门禁 | task/T87-landscape-transform |
+| T91 | COORDINATION | passed | Codex | 无 | 无额外门禁 | task/T87-landscape-transform |
+| T92 | RUNTIME | passed | Codex | 无 | 无额外门禁 | task/T87-landscape-transform |
+| T93 | GPU_COMPAT_CACHE | ready_for_review | Codex /root/battle_performance_fix | 无 | 无额外门禁 | task/T87-landscape-transform |
 
 ## 独占写入
 
-- {"owner": "Codex", "task": "T88", "scope": ["src/graphics/nvn_vulkan/engine/xbg_game.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.cpp", "src/graphics/nvn_vulkan/engine/xbg_spirv_inline.h", "coordination/", "src/runtime/hle/movie_decoder.cpp", "src/runtime/hle/audio_bridge.c", "src/runtime/hle/guest_process.c", "src/runtime/hle/snk_hle_media.c", "tests/runtime/", "src/runtime/hle/audio_bridge.h"]}
+- {"task": "T93", "owner": "Codex /root/battle_performance_fix", "paths": ["/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116/.local/codex-snk-cache-20261118", "coordination/results/T93-CACHE-COMPAT-20261118.md"], "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/landscape-fix-20261116", "branch": "独立候选目录，不操作共享分支", "acquired_at": "2026-11-18T18:20:24.523633+08:00", "checkpoint": "root已确认SNK缺headerSize32校验且直接缓存创建失败退出，开始独立候选实现"}
 
 ## 阻塞
 
