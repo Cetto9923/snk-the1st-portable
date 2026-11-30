@@ -607,3 +607,33 @@ capture=.local/codex-perf-takeover-20261130/grass-replay.Te1PTg/game-capture.bin
 ```
 
 待荣耀真机操作恢复时，将已校验的重放程序、快照和四个候选模块置于同一临时目录，从该目录运行 `./replay-adreno game-capture.bin grass-canonical.spv grass-transpose.spv grass-pad.spv grass-phi.spv`。先核对原模块耗时与实例记录重放的重复性，再按原输出校验候选。稳定 60 FPS 和静止闪动待真实游戏复测。
+
+### 口琴草地逐线程循环与归纳变量
+
+清洁基线 `69dea06`。沿用第 11,156 帧真实设备缓冲和原模块 `caa76350…`。在独立重放里增加绑定 89，记录 118×64 个线程各自的循环次数、原子实例分配次数、初始和最终 X 边界及首末生成位置。探针只加指令和私有存储，原模块的计算、绘制记录和写入原样保留。分三个粒度编译，每次从同一份捕获输入复位，用输出缓冲哨兵确认每个线程完成写入。每次核对所有线程分配数之和与四条间接绘制计数。三个粒度均通过 Vulkan 1.1 校验。[Khronos 着色器插桩说明](https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/gpu_av_shader_instrumentation.md) · [Khronos GPU 到主机同步](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
+
+在 Mac 上，原模块和共享索引简化模块每个探针各重放四次，请求的逐线程记录均字节一致。包含未插桩的前后对照在内，36 次重放的四类有效实例记录经排序均与原模块一致。CPU 参考在 ASan/UBSan 下退出 0。Mac 与 CPU 的 7,552 个线程前两层循环逐线程完全一致，分别合计 5,934 和 55,964 次。第三层合计 12,678 / 12,672 次，33 个线程的分配有差异，每线程最多差 1 个。两边最高均为第 0 组第 11 线程的 85 次分配。第 11 组第 0 线程均循环 8×10 个网格位置，分配 20 次实例，X 初始与最终上界都是 1,257。
+
+从此前荣耀探针有效窗口内找到第 11,135 帧。该帧的四类计数 `510/76/8349/348` 及记录的三个网格控制字都与本轮快照匹配。原两帧的全部输入字节未做过对齐，该历史记录仅用于缩小范围。与 Mac 的 6,413 个实例相比，荣耀的 9,283 个实例多出 2,870 个净分配。其中五个线程合计多出 2,821 个，约占差值 98%。
+
+| 工作组 / 线程 | 历史荣耀分配 | Mac 同输入重放分配 | 差值 |
+|---|---:|---:|---:|
+| 11 / 0 | 781 | 20 | 761 |
+| 91 / 0 | 667 | 19 | 648 |
+| 52 / 0 | 499 | 2 | 497 |
+| 63 / 0 | 489 | 20 | 469 |
+| 91 / 1 | 478 | 32 | 446 |
+
+以实际控制流核对外层 X 归纳变量，原工作组地址仅有入口初始化、尾部更新和两处读取。每线程独占该地址，已有 64 线程地址证明。本轮候选只把这两处读取改为来自循环头的 `OpPhi`，闭合原入口和回边，保留原工作组存储和所有输出指令。通过 SPIR-V 校验。未插桩及插桩对照共 20 次在 Mac 上复现原模块四类有效实例记录，其中八次详细逐线程记录与原模块字节相同。额外将其余七处循环读取替换为已知值的两个实验，虽然保持 Mac 上的四行计数，四类实例记录均出现差异，现已排除。候选仍留在私有证据目录，真机耗时及画面待验。
+
+原件及命令行程序在 `.local/codex-perf-takeover-20261130/grass-loop-trace.e6KaeQ`。主机复算用 `python3 "$evidence/compare-traces.py" "$evidence" "$history/clock-balcony.bin"` 和 `python3 "$evidence/match-honor-history.py" "$history/clock-balcony.bin" "$history/clock-balcony.log" "$evidence/mac/variant-3-trial-0.bin" "$capture/capture-layout.txt"`，两项退出 0。Android ARM64 重放程序及对应模块 SHA-256 在 `device-replay.sha256`。荣耀实机操作按当前工作树记录暂停。本轮仅主机执行，隔离包沿用上次回装版本。
+
+恢复荣耀实机复测时，把经校验的 `game-capture.bin`、`game-original.spv`、已构建程序和候选置于同一私有临时目录。先用上一轮 `replay-adreno` 核对无探针布局的原模块和归纳变量候选，再用分级探针判定前两层网格循环、后续实例循环与原子计数分别在哪里开始偏离。切入下一轮真机过场前，先通过实例内容和 16.67 ms 帧预算对照。
+
+```sh
+./replay-adreno game-capture.bin grass-induction.spv game-original.spv
+mkdir -p trace
+SNK_REPLAY_TRACE_DIR=trace ./replay-trace-adreno game-capture.bin \
+  game-original-counter.spv game-original-loops.spv game-original-bounds.spv \
+  grass-induction.spv grass-induction-bounds.spv game-original.spv
+```

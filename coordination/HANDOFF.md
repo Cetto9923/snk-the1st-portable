@@ -1840,3 +1840,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 第 11,156 帧同一真实快照，荣耀原模块 9,283、荣耀局部化 6,421、Mac 的原始设备模块与运行原模块均为 6,413。独立 CPU 参考为 6,410，允许浮点融合为 6,413。三次 CPU 运行零越界及未初始化工作组读取。本轮按当前工作树的设备暂停记录只做主机验证。
 - 主机逐类对比 128 字节实例记录，忽略原子分配顺序。三种工作组地址排布和一项布尔合流化简均通过 SPIR-V 校验，Mac 上各四轮的四类记录与基准完全一致。荣耀的速度和画面待验，Switch 原硬件的同帧输出也待独立核对。
 - 原件、Android ARM64 重放可执行文件和候选在 `.local/codex-perf-takeover-20261130/grass-host.zdlFjE`。获准继续荣耀真机操作后，在临时目录运行 `./replay-adreno game-capture.bin grass-canonical.spv grass-transpose.spv grass-pad.spv grass-phi.spv`。确认 118 组调度的实际计数、逐类记录和时延，再进入同一底座实景复测。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 口琴草地逐线程定位
+
+- 同一快照的 Mac 与 CPU 对照中，7,552 个线程的前两层循环次数逐线程吻合，合计 5,934 / 55,964 次。此前荣耀探针中与快照的四类计数和网格控制字匹配的一帧，和 Mac 的 2,870 个净分配差中，五线程合计贡献 2,821 个。该荣耀历史帧的全部缓冲字节未与快照对齐。
+- 外层 X 归纳变量的两处读取已构建 `OpPhi` 候选。Mac 的 20 次有无探针复测均保持四类完整实例记录，其中 8 次逐线程追踪与基准字节一致。扩展到其他七处读取的两版出现实例数据差异，已排除。
+- Android ARM64 重放程序、三个原版探针和归纳变量候选在 `.local/codex-perf-takeover-20261130/grass-loop-trace.e6KaeQ`，校验文件 `device-replay.sha256`。荣耀实机暂按当前工作树记录暂停。复测启动命令、输出条件与前后对照见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
