@@ -6434,6 +6434,8 @@ bool ui_cover_all(double hf){
 // gfx-scene-rt: the 3D scene render target (1600x900 NVN fmt 0x3f = R11G11B10F). Its content at present time tells
 // whether the 3D layer was drawn at all ("3D missing, subtitles correct").
 bool scene_rt_dump_enabled=false;
+bool scene_viewport_trace=false;
+uint64_t scene_viewport_trace_next=0;
 // gfx-skip-fs: marker content = fragment shader key prefix; every draw using it is skipped (A/B for one suspected pass).
 std::string gfx_skip_fs;
 // Comma-separated prefixes: "12b92f34,25899322" skips both passes.
@@ -6941,6 +6943,18 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
         }
     }
     if(scene_rt_dump_enabled)scene_rt_note_draw();
+    if(scene_viewport_trace && stats.presents.load()>=scene_viewport_trace_next){
+        const tex_t *color=state.rt.n>0?state.rt.color[0]:nullptr;
+        if(color && color->d.width==1600 && color->d.height==900 && color->d.format==0x3f){
+            const auto frame=stats.presents.load();
+            scene_viewport_trace_next=frame+60;
+            xbg_logf("NVN scene viewport frame=%llu target=%ux%u viewport=%g,%g:%gx%g scissor=%d,%d:%ux%u readback=%u",
+                (unsigned long long)frame,unsigned(color->d.width),unsigned(color->d.height),
+                state.viewport.x,state.viewport.y,state.viewport.width,state.viewport.height,
+                state.scissor.offset.x,state.scissor.offset.y,state.scissor.extent.width,state.scissor.extent.height,
+                unsigned(scene_rt_dump_enabled));
+        }
+    }
     // #region agent log
     // Draws that share the 8b27 depth buffer but write a different (or no) colour target: depth prepass candidates.
     if(flame_diag_enabled && fdiag_prevds && state.shader[0] && state.rt.depth && uint64_t(uintptr_t(state.rt.depth->mem))==fdiag_prevds && !(state.rt.color[0] && uint64_t(uintptr_t(state.rt.color[0]->mem))==fdiag_prev8)){
@@ -9319,7 +9333,10 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      snk_grass_spirv_opt=marker && fgetc(marker)=='1';if(marker)fclose(marker);
      marker=fopen((base+"/gfx-grass-count-trace").c_str(),"rb");
      grass_count_trace=marker && fgetc(marker)=='1';if(marker)fclose(marker);
-     xbg_logf("NVN scalar grass counter=%u (marker gfx-grass-scalar)",unsigned(snk_grass_scalar));}
+     xbg_logf("NVN scalar grass counter=%u (marker gfx-grass-scalar)",unsigned(snk_grass_scalar));
+     marker=fopen((base+"/gfx-scene-viewport").c_str(),"rb");
+     scene_viewport_trace=marker && fgetc(marker)=='1';if(marker)fclose(marker);
+     scene_viewport_trace_next=0;}
     xbg_module_id_hook=warm::module_id;{std::string lp=warm::list_path();FILE *nw=fopen((lp.substr(0,lp.find_last_of('/'))+"/gfx-no-warm").c_str(),"rb");warm::enabled=!nw;if(nw)fclose(nw);}warm::start();probe_init();
     wtrack::enabled=false;state=State{};state_gfx_variant_mask=0;state_comp_variant_mask=0;state.color.logic_op=3;state.color.alpha_func=8;for(unsigned i=0;i<8;i++)state.blend[i]={i,2,1,2,1,1,1};stats.reset();timing=XbgCpuTiming(timing_clock);pipeline_counts={};pipeline_before={};pipeline_tick=0;timing_active=false;timing_first=timing_last=0;live_profile_used=false;descriptor_detail=false;descriptor_timing=XbgDescriptorTiming{};descriptor_root=nullptr;draw_detail=false;draw_timing=XbgDrawTiming{};draw_root=nullptr;completed=0;last_attachment_trace=UINT64_MAX;sampler_mirror_clamp_enabled=VK_FALSE;failed=false;error_text[0]=0;initialized=true;
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string mp=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-scene-rt";FILE *m=fopen(mp.c_str(),"rb");scene_rt_dump_enabled=m!=nullptr;scene_rt_min_frame=0;if(m){if(fscanf(m,"%u",&scene_rt_min_frame)!=1)scene_rt_min_frame=0;fclose(m);}xbg_logf("NVN scene RT dump=%d from frame %u (marker gfx-scene-rt)",int(scene_rt_dump_enabled),scene_rt_min_frame);}
