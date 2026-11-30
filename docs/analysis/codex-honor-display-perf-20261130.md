@@ -376,3 +376,37 @@ python3 "$evidence/compare-grass-matched-counts.py" "$evidence/mode1-baseline.lo
 从荣耀实际共享着色器目录只读导出两份关联模块。照明片元的 SPIR-V 为 58,333 字，SHA-256 为 `2c26dd3f3731caf00ea44e4c7ec345840b7e08088c77b16a79b91d92cddd7ec7`。静态反汇编有五处循环、91 处条件选择和十条使用深度比较的采样指令，这些数量不代表单像素运行次数。主几何通道首用片元仅 3,007 字，下一轮先对混合通道归因后再选着色器。两份模块 SHA 与静态指令数见 `outdoor-shader-inputs.txt`、`outdoor-shader-ops.txt`，样本留在私有证据目录。
 
 恢复 `7b7e7287…` 的安装和导出检查已退出 0。隔离包三份存档 SHA-256、全部测试设置、两包 APK SHA-256、原包存档大小和修改时间均与测试前记录一致。荣耀停在回装后的同一户外测试存档。实际稳定 60 FPS 待验。
+
+### 户外全屏照明的局部变量优化
+
+基线为 `c45076a`。荣耀隔离包实际 APK 为 `7b7e7287…`，总目标为底座模式和 60 实帧。游戏输入 1.0.7，实际 Build ID `4f4fd1aed39eb96a649aba489ad3767d`。先复核上一轮的结果。单次草地循环及描述符预计数未改善实帧，两个缓冲缓存虽压低 CPU 提交，GPU 时间仍超过 16.67 ms。本轮仅试验上一轮圈出的单次全屏照明 `183334461b277951`，继续保留其依赖的阴影、深度采样和各附件输入。
+
+Khronos SPIR-V Tools 提供局部变量消除、SSA 转换及冗余消除，并推荐对生成模块做 Vulkan 校验。此处将转换限制在一个实际片元模块，保留接口、资源绑定及特化常量；明确用目标驱动耗时判断收益。[SPIR-V Tools 优化与验证](https://github.com/KhronosGroup/SPIRV-Tools) · [Khronos 优化器接口](https://github.com/KhronosGroup/SPIRV-Tools/blob/main/include/spirv-tools/optimizer.hpp)
+
+原始模块 58,333 字，派生模块 20,469 字，SHA-256 `ef43075b27cee6a6510d9603923377e85f87971fa503f09d4279d8428295b21f`。两份模块均通过 Vulkan 1.1 验证。实际运行时使用的整数纹理改写由 ASan/UBSan 主机程序提取调用，二者各完成三处改写。改写后的可见输入输出、29 个资源绑定及布局、全部纹理指令计数相同。局部变换令静态 `OpLoad` 从 4,389 降到 372，`OpStore` 从 2,890 降到 46，保留五个循环。四个循环的上界由输入光照索引表读取后取与 63 的最小值；第五个上界也是数据依赖，未把上界写死。
+
+候选经隔离包诊断覆盖启用，主机和荣耀的 SHA-256 一致。首次移动对照的短日志切窗漏掉着色器初始化行，改从仍存活的同一个 PID 11698 的引擎日志定位启动锚点，核到热身与实际运行都加载了 20,469 字的候选，实际运行仍完成三处整数改写，随后补采 GPU 时间戳。移动窗口原版 / 候选 / 复原版均约 39–40 FPS。移动终点的 60 样本灯光通道中位数为 2.997 / 2.463 / 3.009 ms，但候选的镜头与站位略偏，采样时也比基线多驻留约 1,400 帧。这三个通道数字仅作观察，另以同存档初始机位、角色和镜头无输入的完整开关对照判断效果。
+
+在同一存档初始位置，原模块、候选、恢复原模块各冷启动一次。从 Continue 进入后不移动或转镜。无诊断的站立窗口为 8 秒，随后各采 60 个完整 GPU 计时帧，照明通道尺寸均为 1600×900。
+
+| 站立配置 | 实际 FPS / 帧间隔 P95 | 照明 GPU P50 / P95 |
+|---|---:|---:|
+| 原模块 | 40.55 / 34.39 ms | 2.770 / 3.027 ms |
+| 局部变量优化 | 40.55 / 34.29 ms | 2.773 / 3.027 ms |
+| 恢复原模块 | 40.69 / 34.40 ms | 2.902 / 3.019 ms |
+
+三轮均无失败或重复工作帧。两张候选对照原版截图中，五个静态画面块的逐像素最大 RGB 分量差 P95 为 0–1/255；地面在原版复测间的差异更大。本轮截图仅覆盖该机位，不能用于判断屏幕发光闪动。固定机位的 GPU 与独立帧数据均没有可确认的收益，原模块继续用于隔离包。
+
+真机证据在 `.local/codex-perf-takeover-20261130/lighting-pass.PuA767`。从证据目录运行 `python3 compare-static-lighting.py static-base static-ssa static-repeat` 可复算截图和 GPU 时间。移动组数据为 `motion-comparison.txt`，首次采样恢复依据 `candidate-loader.txt`。着色器派生命令为 `bash prepare-lighting.sh "$source_spv" lighting-ssa.spv`，源代码工作树没有引入着色器二进制。
+
+### 颜色附件免加载的触发检查
+
+Khronos 的分块渲染样例把局部附件读取限定到当前像素，并以真实附件依赖为前提。荣耀驱动公开 `VK_KHR_dynamic_rendering`，枚举中没有 `VK_KHR_dynamic_rendering_local_read` 或 `VK_QCOM_tile_shading`。本轮 60 个固定机位时间线中，主几何与全屏照明之间每帧还有 20 项带时间戳的图形或计算工作。进一步缩减附件带宽应先查这些通道的具体读写。[渲染通道加载与存储样例](https://docs.vulkan.org/samples/latest/samples/performance/render_passes/README.html) · [分块局部读取样例](https://docs.vulkan.org/samples/latest/samples/extensions/dynamic_rendering_local_read/README.html)
+
+继续用原照明模块，单独开启现有 `gfx-noload=1`。游戏与引擎日志均进入实际户外，日志确认开关生效。普通站立 **40.02 FPS / P95 35.94 ms**，同机位各基线约 40.55–40.69 FPS。该进程的户外记录显示每帧约 52 次检查全在第一个着色器条件被拒，真正跳过 0 次颜色附件加载。这轮没有测到免加载执行后的收益，已撤掉临时开关。
+
+从荣耀数据目录只读导出多个全屏通道使用的顶点模块 `ece9f69a974ec2a8`，原始 SPIR-V SHA-256 `d0fdd98d497390aa1fdf21ab84d58b7227a58ca47849eec2de7528591b52205f`。反汇编确认它通过本地变量转发输入 XY，写常量 Z=0、W=1；当前识别器仅接受输入 XYZ 原样输出。实际生产识别函数的 ASan/UBSan 对照中，原始模块和只压缩本地变量的 Vulkan 校验版都返回 `pos_input=-1`。后续可验证常量 Z 与局部转发构成的全覆盖证明，同时保留裁剪、颜色写掩码、深度、混合等既有条件。单个模块的静态结果解释它的拒绝，其他被拒路径尚需逐个归因。
+
+本节证据为 `static-noload*`、`geometry-lighting-order.txt`、`cover-input-identity.txt`、`cover-facts.txt`。时间戳、截图及帧记录均采自真实站立游戏场景。
+
+两项临时实验文件均已清理，最后一次启动为原隔离进程，停在同一户外机位。透过隔离包导出的三份存档 SHA-256、全部测试标记、两个装机 APK SHA-256、原包存档大小及修改时间均通过复核。恢复命令 `bash "$evidence/final-restore.sh"` 退出 0。实际 60 FPS 待验。
