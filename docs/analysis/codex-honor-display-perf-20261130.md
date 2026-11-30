@@ -216,3 +216,9 @@ Android 首次启动和数据安装都写入 `gfx-depth-aspect=auto`。NVN 兼�
 修复包基于 `9482a4c` 加 `still-flash-auto.patch`，源码补丁 SHA-256 为 `e51d75b6bd6dbdf452f2928a14f172a681cf45330ec66ce41785222f62f0aa8e`。荣耀隔离包的构建与装机回读 SHA-256 同为 `7b7e7287a1d63ea0d538a3ffd082a8973b03c09bfc0844c017b83ecdb81e5f88`，对应构建和装机检查退出码 0。运行时记录底座模式、1920×1080 swapchain 和 16,666,666 ns 刷新周期。退役顺序、异步提交和限定采样退出共 6 项现有回归通过。证据保存在 `still-flash-{current,explicit-zero,patched-auto}*`、`still-flash-auto-{build,install,tests,additional-tests}.log`、`still-flash-comparison.txt`。设备临时 `0` 已恢复成原字节 `auto\n`，视口只读采样标记已移除。
 
 原包和隔离包的存档均按原路径比较大小及 mtime，原包 APK SHA-256、原包及隔离包的三个文件与采样前一致。详见 `still-flash-package-and-saves.txt`。
+
+### 修正包口琴过场复测
+
+从已截图核对的 New Game 开始，Normal 难度，序章经过片头和艾丝蒂尔起床画面。用原生暂停菜单的 X 跳到下一场景，先捕到阳台远景，再在约书亚口琴过肩画面发起 144 帧定向采样，结束截图为艾丝蒂尔在同一阳台上对话。原始证据为 `grass-patched-route-next.png`、`grass-patched-harmonica-{start,end}.png`、对应 CSV、引擎与启动日志，以及 `grass-patched-harmonica-comparison.txt`。采集退出码 0。
+
+修正包启用上传缓冲拆分及复用，关闭额外的草地 SPIR-V 指令优化。该窗口 118 组草地调度 P95 为 156.58 ms，144 次中 58 次超过 100 ms，涉及 8,871–9,540 个实例。76 组调度 P95 为 10.01 ms。定向采样窗口成功呈现约 6.32 FPS，P95 帧间隔 406.36 ms。先前同类采样约 8.14 FPS，118 组调度 P95 为 156.48 ms，两次起点不同，只有两组四行实例数完全一致，不能据此推断修正包的过场性能下降。两轮均证明草地重调度远超每帧 16.67 ms。包和存档信息在采样前后逐行一致，草地采样标记已由引擎消费。正式目标仍需验证更重镜头与无探针的实际游戏帧率。

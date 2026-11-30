@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-01T01:57:42+08:00",
+  "updated_at": "2026-12-01T02:01:57+08:00",
   "phase": "荣耀站立约 30 FPS，已修复深度采样自动设定误判；动态视口波动与 60 FPS 待验证",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1481,7 +1481,7 @@
         "实际游戏帧时间与清晰度分别核对"
       ],
       "recovery": "原装机包及原存档保留；独立包可按证据目录中的 identity 重新核对和装机。",
-      "checkpoint": "隔离包 7b7e7287… 修复 gfx-depth-aspect=auto 在荣耀被误识为开启。站立 30.18 FPS / P95 43.26 ms，视口仍波动；60 FPS、夜间月晕和用户完整闪动尚未验收。"
+      "checkpoint": "隔离包 7b7e7287… 修复荣耀 gfx-depth-aspect=auto 误开启。站立 30.18 FPS，内部视口 666–900p；真实口琴 118 组草地调度 P95 156.58 ms，定向采样 6.32 FPS。实际 60 FPS、闪动完整复验仍未完成。"
     }
   ],
   "blockers": [
