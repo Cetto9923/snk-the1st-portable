@@ -576,3 +576,34 @@ bash "$evidence/run-single-cell-replay.sh"
 ```
 
 13 项定向回归通过，候选模块和全部采集源码撤出工作树。荣耀已回装 `195ce303…`，清理临时标记及设备采集文件。两份装机 APK、三个隔离存档、隔离设置哈希和原档大小与修改时间均与测前对应。恢复并显示复核退出 0，命令为 `bash "$evidence/restore-replay-test.sh"` 和 `bash "$evidence/collect-restored-display.sh"`。现场停在测试存档的布莱特家户外，底座 1920×1080、刷新周期 16,666,666 ns、提前提交 6 ms。无录屏站立 8 秒为 **43.33 个实际游戏帧/秒 / P95 27.11 ms**，零失败和重复工作帧。持续 60 FPS 及面板光输出闪动均待验。
+
+### 口琴草地跨实现复核
+
+本轮从干净的 `9663bfe` 开始，以同一个第 11,156 帧的快照复核。荣耀真机操作在当前工作树规范中处于暂停状态。本轮只运行主机诊断，真机包与设备配置无变动。快照 SHA-256 为 `81bb9b08…`，运行模块为 `caa76350…`，此前取得的 64×1×1 原始设备着色器为 `48500c84…`。三者均在本轮按字节校验。
+
+在 Apple M5 / MoltenVK 1.4.1 上运行相同 Vulkan 调度。原游戏装载前的草地模块、荣耀优化后未改存储类别的原模块，以及五个局部化变体，在四次重复中均产生 `510/74/5531/298`，合计 **6,413**。实际设备子组宽度为 32，荣耀此前使用 64。早期临时提取的另一个模块还声明 1×1×1，仅作为验证夹具记录，其重放结果不参与比较。[Khronos MoltenVK 实现说明](https://github.com/KhronosGroup/MoltenVK/blob/main/Docs/MoltenVK_Runtime_UserGuide.md)
+
+另外将有效计数所依赖的 79 个控制流块降为 CPU C++，逐线程执行 118×64 个调用。为了在 CPU 上独立检查实例计数，去除了计数之后的掩码更新分支。Mac 上同一输入对照验证两种模块均产生 6,413 个实例，四类已写实例的 128 字节记录排序后也全部相同。CPU 版本在禁止隐式浮点融合时得到 `510/74/5532/294`，共 **6,410** 个实例。开启隐式融合为 `511/74/5532/296`，共 **6,413** 个。两次禁止融合的运行分别为未定义布尔值赋假与真，计数相同。三次执行均无越界或未初始化工作组读取，ASan/UBSan 退出 0。第 11 组第 0 线程分配 20 次，最重线程分配 85 次。此前实际荣耀口琴片段的探针中，第 11 组第 0 线程达到 781 次，两个证据的捕获帧不同。
+
+| 同一快照的路径 | 实例总数 |
+|---|---:|
+| 荣耀原模块，4 次实际重放 | 9,283 |
+| 荣耀完整局部化，4 次实际重放 | 6,421 |
+| Mac 原始设备模块、运行原模块及五个局部化变体 | 6,413 |
+| CPU 禁止 / 允许隐式浮点融合 | 6,410 / 6,413 |
+
+跨实现结果集中在约 6,400，优先调查荣耀上原模块的循环执行与阶段代码生成。Switch 硬件输出待实测，当前仍维持已验收的荣耀画面路径。相同计数只能核对绘制数量。Mac 上若干局部化候选即使四行计数完全一致，四类实例记录排序后仍有字节差异。为后续真机区分计数与实例内容，重放程序已逐类比较全部有效 128 字节记录，忽略原子分配造成的记录顺序变动。
+
+[GPUOpen 共享内存布局建议](https://gpuopen.com/learn/rdna-performance-guide/)和[Khronos 共享内存示例](https://docs.vulkan.org/tutorial/latest/Advanced_Vulkan_Compute/03_Memory_Models/03_shared_memory_lds.html)提供了共享布局变体的对照方法。先将工作组的 24×64 个实际访问逐项解析，确认原址为 `lane*25+cell` 且无跨线程重叠。生成索引等价简化、按单元转置、每线程加一字三种变体，静态保证 1,536 个地址独占且都在数组范围。三种保留工作组存储类别，均通过 Vulkan 1.1 验证，并在 Mac 上四次匹配原模块全部四类实例记录。另复核一个布尔合流路径，在可能读取未定义值的分支中该值已被选择条件屏蔽，化简前后四次实例记录一致。对 255 条浮点运算加 `NoContraction` 的诊断变体计数一致、记录有差异，仅作为浮点对照。Mac 测时不用于推断荣耀提速。
+
+原件在 `.local/codex-perf-takeover-20261130/grass-host.zdlFjE`。包括 `replay-mac.cpp`、`replay-adreno.cpp`、`relayout-grass.py`、`prepare-count-module.py`、`lower-count-module.py`、`count-cpu.cpp`、四组完整日志与已构建的 Android ARM64 命令行重放程序，SHA-256 见 `prepared-replay.sha256`。在项目工作树用以下命令复算主机输出。
+
+```sh
+evidence=.local/codex-perf-takeover-20261130/grass-host.zdlFjE
+capture=.local/codex-perf-takeover-20261130/grass-replay.Te1PTg/game-capture.bin
+"$evidence/count-cpu" "$capture" 0
+"$evidence/replay-mac" "$capture" "$evidence/grass-canonical.spv" \
+  "$evidence/grass-transpose.spv" "$evidence/grass-pad.spv" "$evidence/grass-phi.spv"
+```
+
+待荣耀真机操作恢复时，将已校验的重放程序、快照和四个候选模块置于同一临时目录，从该目录运行 `./replay-adreno game-capture.bin grass-canonical.spv grass-transpose.spv grass-pad.spv grass-phi.spv`。先核对原模块耗时与实例记录重放的重复性，再按原输出校验候选。稳定 60 FPS 和静止闪动待真实游戏复测。

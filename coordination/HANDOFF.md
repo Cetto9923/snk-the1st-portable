@@ -1834,3 +1834,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 同输入六路重放中，全部迁移、迁移后 SSA、仅前半、仅循环更新的 5 处均降至 6,421 个实例。仅迁移后半保留 9,283 个实例，但仍约 127 ms。五处各自迁移及省略组合的十个变体均改了计数。探针和全部候选撤出源码。原模块绑定 47 重放的字节哈希已有差异，下一轮沿槽 0、1、2、3、11 定位循环输入和逻辑，通过实例记录级等价核对后再做游戏对照。
 - 真实口琴窗口仍约 11 FPS。原始日志、装机核验、快照、重放工具和两组结果在 `.local/codex-perf-takeover-20261130/grass-replay.Te1PTg`。用 `python3 "$evidence/check-capture-counter.py" "$evidence/replay-bindings.log" "$evidence/capture-layout.txt"` 核对实际游戏参数，用 `bash "$evidence/run-single-cell-replay.sh"` 重放十种组合。见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
 - 13 项定向回归通过。两份装机 APK、三份隔离存档、设置及原档元数据恢复校验通过。荣耀回装 `195ce303…`，仍为底座 1920×1080 / 60 Hz，户外同档站立 8 秒为 43.33 FPS / P95 27.11 ms。稳定 60 FPS 和面板光输出闪动待验。
+
+## 2026-12-01 T95 口琴草地跨实现复核
+
+- 第 11,156 帧同一真实快照，荣耀原模块 9,283、荣耀局部化 6,421、Mac 的原始设备模块与运行原模块均为 6,413。独立 CPU 参考为 6,410，允许浮点融合为 6,413。三次 CPU 运行零越界及未初始化工作组读取。本轮按当前工作树的设备暂停记录只做主机验证。
+- 主机逐类对比 128 字节实例记录，忽略原子分配顺序。三种工作组地址排布和一项布尔合流化简均通过 SPIR-V 校验，Mac 上各四轮的四类记录与基准完全一致。荣耀的速度和画面待验，Switch 原硬件的同帧输出也待独立核对。
+- 原件、Android ARM64 重放可执行文件和候选在 `.local/codex-perf-takeover-20261130/grass-host.zdlFjE`。获准继续荣耀真机操作后，在临时目录运行 `./replay-adreno game-capture.bin grass-canonical.spv grass-transpose.spv grass-pad.spv grass-phi.spv`。确认 118 组调度的实际计数、逐类记录和时延，再进入同一底座实景复测。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
