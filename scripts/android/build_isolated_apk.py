@@ -63,23 +63,24 @@ def git(*arguments):
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def stage_manifest(stage, package, version_name, version_code, label):
+def stage_manifest(stage, package, version_name, version_code, label, shared_game_data=False):
     """Derive the isolated manifest from the canonical one.
 
     Only identity changes: application id, versions, and a literal label on the
     application and its activities so the launcher shows the variant without
-    touching the shared string resources. MANAGE_EXTERNAL_STORAGE is dropped
-    because a benchmark install has no reason to hold all-files access; the app
-    reads its own external files directory either way.
+    touching the shared string resources. Isolated builds can opt in to the
+    canonical storage permission to read an existing shared game directory
+    while keeping saves and render caches under their own application ID.
     """
     tree = ET.parse(CANONICAL_APP / 'AndroidManifest.xml')
     root = tree.getroot()
     root.set('package', package)
     root.set(ANDROID + 'versionCode', version_code)
     root.set(ANDROID + 'versionName', version_name)
-    for permission in list(root.findall('uses-permission')):
-        if permission.get(ANDROID + 'name') == 'android.permission.MANAGE_EXTERNAL_STORAGE':
-            root.remove(permission)
+    if not shared_game_data:
+        for permission in list(root.findall('uses-permission')):
+            if permission.get(ANDROID + 'name') == 'android.permission.MANAGE_EXTERNAL_STORAGE':
+                root.remove(permission)
     for application in root.findall('application'):
         application.set(ANDROID + 'label', label)
         for activity in application.findall('activity'):
@@ -115,6 +116,8 @@ def main():
     parser.add_argument('--apk-name', default=None)
     parser.add_argument('--out', type=Path, default=ROOT / '.local/android-apk')
     parser.add_argument('--stage', type=Path, default=ROOT / '.local/build/isolated-variant')
+    parser.add_argument('--shared-game-data', action='store_true',
+                        help='Keep the permission for reading a shared game directory during isolated QA')
     args = parser.parse_args()
 
     apk_name = args.apk_name or f'snk-the1st-isolated-{args.version_name}-arm64.apk'
@@ -123,7 +126,8 @@ def main():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
 
-    manifest = stage_manifest(stage, args.package, args.version_name, args.version_code, args.label)
+    manifest = stage_manifest(stage, args.package, args.version_name, args.version_code, args.label,
+                              args.shared_game_data)
     res = stage_resources(stage, args.package)
 
     env = os.environ.copy()
