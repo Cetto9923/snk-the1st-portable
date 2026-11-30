@@ -16,7 +16,7 @@ class PassProfileExpiryTests(unittest.TestCase):
 #include <cassert>
 #include <cstdint>
 struct { std::atomic<uint64_t> presents{0}; } stats;
-bool pass_prof_enabled;
+bool pass_prof_enabled, pass_prof_grass_only;
 uint64_t pass_prof_until;
 unsigned notes;
 void xbg_logf(const char *,...) {++notes;}
@@ -31,8 +31,11 @@ int main() {
     pass_prof_enabled=true;pass_prof_until=110;
     stats.presents=105;present_boundary();assert(pass_prof_enabled);
     stats.presents=111;present_boundary();assert(!pass_prof_enabled && notes==2);
+    pass_prof_grass_only=true;pass_prof_until=120;
+    stats.presents=119;present_boundary();assert(!pass_prof_enabled && pass_prof_grass_only && notes==2);
+    stats.presents=120;present_boundary();assert(!pass_prof_enabled && !pass_prof_grass_only && notes==3);
     pass_prof_enabled=true;pass_prof_until=UINT64_MAX;
-    stats.presents=100000;present_boundary();assert(pass_prof_enabled && notes==2);
+    stats.presents=100000;present_boundary();assert(pass_prof_enabled && notes==3);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

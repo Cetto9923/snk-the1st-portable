@@ -81,3 +81,20 @@ python3 "$evidence/compare-grass-profile.py" \
 结束后清理本轮新增的三个实验标记并停止独立包。两套装机 APK 哈希回读通过，独立包回到 `0f268578…`，原应用保持 `f1e434cd…`。原三个存档文件大小与 mtime 复核一致，见 `restored-device-state-20261201.txt`。
 
 下一轮先缩小 GPU 计时的干扰范围。目前全帧 GPU 抓取会关闭间接调度参数的 GPU 保留路径，见 `dispatch()` 内的 `can_pin`。对同一草地着色器记录少量 GPU 时间戳和实例计数，保持平时的间接调度路径，逐帧核对 118 组长短调度对应的实例数与前序工作。画面清晰度仍需对同机位的游戏 900p 主场景、游戏合成输出及最终面板画面作逐层对照。
+
+### 草地调度逐帧计时与实例计数
+
+新增 `gfx-pass-live` 的可选 `grass` 参数。该模式只记录草地着色器的时间戳，通过正常退休的 GPU 缓冲读取已有间接绘制参数，保留正常的间接调度和绘制路径。标记读取后删除，到期自动结束采集。未启用标记时保持既有运行路径。有限采样和间接输入的 9 项定向测试退出 0。
+
+测试 APK 基于 `43136ac` 加 `grass-targeted-timing.patch`，补丁 SHA-256 为 `72cdd3b301cf4672367f94f699ce58ed426eaa2e7619d73bbc59aac8d8b37dd1`。APK 与装机回读均为 `55491f156dc06ea8a95efe6557917d8e4fdd9b46e69689342131ced034cfe60f`。真机记录证实处于底座模式、草地定向采样生效、窗口完成。试验资源仍为游戏 1.0.7。
+
+阳台远景到近景的 144 帧内，同一着色器的 118 组调度仍有 48 帧超过 100 ms，P95 为 156.48 ms，最长 163.28 ms。用调度帧号对齐 GPU 退休后读回的四条间接绘制参数，这 48 帧的实例总数为 9,283–9,490，中位 9,382.5。剩余 96 帧均小于 1 ms，实例数为 1,209–1,452，中位 1,416。实例数量与慢帧同向变化，仍需区分逐实例着色器路径的工作量和原子计数争用。采集全窗口的游戏排队帧率为 8.14 FPS，P95 帧间隔为 411.71 ms。
+
+原始证据为 `grass-targeted-pass-profile.*`、`grass-targeted-guest-boot.log`、`grass-targeted-args-comparison.txt`、`grass-targeted-timing-{build,install,tests}.log`、`grass-targeted-restored-{install.log,state.txt}`。按上一节同样方式进入阳台，在独立包的 `gfx-pass-live` 写入 `144 grass` 即可定向复采。复算实例数和帧时间的命令如下。
+
+```sh
+evidence=.local/codex-perf-takeover-20261130
+python3 "$evidence/summarize-targeted-grass.py" "$evidence/grass-targeted-pass-profile.log"
+python3 "$evidence/compare-grass-profile.py" \
+  "$evidence/balcony-early-profile.log" "$evidence/grass-targeted-pass-profile.log"
+```

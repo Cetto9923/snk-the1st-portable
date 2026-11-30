@@ -1317,7 +1317,7 @@ std::unordered_set<uint64_t> texel_frame_keys,texel_prev_keys;uint64_t texel_bin
 // When the marker holds "FROM PERIOD [COUNT]" frames are sampled by it, e.g. 2115 1 60 = every frame for 60 frames from 2115
 // (the camp's first frame falls among them); an empty file samples as above.
 constexpr uint32_t pass_prof_query_limit=1024,pass_prof_slot_limit=32;
-bool pass_prof_enabled=false;uint64_t pass_prof_next=300,pass_prof_draws=0,pass_prof_frame=UINT64_MAX,pass_prof_period=600,pass_prof_until=UINT64_MAX;
+bool pass_prof_enabled=false,pass_prof_grass_only=false;uint64_t pass_prof_next=300,pass_prof_draws=0,pass_prof_frame=UINT64_MAX,pass_prof_period=600,pass_prof_until=UINT64_MAX;
 // Vertices (or indices) times instances drawn, for the per-pass verts= of NVN GPASS.
 uint64_t pass_prof_verts=0;
 uint32_t pass_prof_queries=0,pass_prof_slots=0,pass_prof_skipped_slots=0;
@@ -1564,7 +1564,7 @@ Slot &recording_slot(){
         if(s.timestamps){vkCmdResetQueryPool(s.cmd,s.timestamps,0,2);vkCmdWriteTimestamp(s.cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,s.timestamps,0);}
         s.recording=true;s.ops=0;s.generation=slot_serial;
         const uint64_t frame=stats.presents.load()+1;
-        if(pass_prof_enabled && timestamp_bits){
+        if((pass_prof_enabled || pass_prof_grass_only) && timestamp_bits){
             if(stats.presents.load()>=pass_prof_next && stats.presents.load()<pass_prof_until && pass_prof_frame!=frame){pass_prof_frame=frame;pass_prof_next=stats.presents.load()+pass_prof_period;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;}
             if(frame==pass_prof_frame){
                 if(pass_prof_slots<pass_prof_slot_limit){
@@ -6282,7 +6282,7 @@ void pass_prof_complete(VkCommandBuffer cmd,int index){Slot &s=slots[slot_index]
 }
 void pass_prof_end(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.prof || cmd!=s.cmd)return;pass_prof_complete(cmd,s.prof_open);s.prof_open=-1;}
 void pass_prof_depth_idle(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.prof || cmd!=s.cmd || s.prof_open<0 || size_t(s.prof_open)>=s.prof_recs.size())return;s.prof_recs[size_t(s.prof_open)].dz=true;}
-void pass_prof_begin(const Pass &p,VkCommandBuffer cmd){Slot &s=slots[slot_index];s.prof_open=pass_prof_reserve(cmd);if(s.prof_open<0)return;
+void pass_prof_begin(const Pass &p,VkCommandBuffer cmd){if(pass_prof_grass_only)return;Slot &s=slots[slot_index];s.prof_open=pass_prof_reserve(cmd);if(s.prof_open<0)return;
     auto &r=s.prof_recs[s.prof_open];r.w=p.width;r.h=p.height;r.att=uint32_t(p.images.size());r.fmt=p.images.empty()?0u:uint32_t(p.images[0]->fmt);
 }
 void pass_prof_draw(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.prof || cmd!=s.cmd || s.prof_open<0)return;
@@ -6291,7 +6291,10 @@ void pass_prof_draw(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.prof ||
     if(r.first.empty() && r.att==7) xbg_logf("CODEX_VP frame=%llu target=%ux%u fmt=%u viewport=%g,%g,%g,%g scissor=%d,%d,%u,%u",(unsigned long long)s.prof_frame,r.w,r.h,r.fmt,state.viewport.x,state.viewport.y,state.viewport.width,state.viewport.height,state.scissor.offset.x,state.scissor.offset.y,state.scissor.extent.width,state.scissor.extent.height);
     if(r.first.empty())r.first=keys;else if(r.last!=keys)r.mixed=true;r.last=std::move(keys);
 }
-int pass_prof_compute_begin(VkCommandBuffer cmd,const p_dispatch &p){int index=pass_prof_reserve(cmd);if(index<0)return index;
+constexpr char snk_grass_compute_key[]="3c2b8a10818baf41";
+int pass_prof_compute_begin(VkCommandBuffer cmd,const p_dispatch &p){
+    if(pass_prof_grass_only && state.shader[5]->key!=snk_grass_compute_key)return -1;
+    int index=pass_prof_reserve(cmd);if(index<0)return index;
     auto &r=slots[slot_index].prof_recs[index];r.compute=true;r.first=state.shader[5]->key;r.last=r.first;r.x=uint32_t(p.x);r.y=uint32_t(p.y);r.z=uint32_t(p.z);return index;
 }
 void begin_pass(Pass &p,Commands &c){pass_prof_begin(p,c.command);VkRenderPassBeginInfo b{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};b.renderPass=p.pass;b.framebuffer=p.framebuffer;b.renderArea.extent={p.width,p.height};vkCmdBeginRenderPass(c.command,&b,VK_SUBPASS_CONTENTS_INLINE);}
@@ -7640,25 +7643,26 @@ void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct
     d.defer_writeback(indirect_proof,true,p.x,p.y,p.z,gpu_indirect?indirect_address:0);
     if(indirect_proof){
         keep_indirect_owned(indirect_proof);
-        if(grass_count_trace && state.shader[5]->key=="3c2b8a10818baf41" && indirect_proof->owned){
+        const bool grass_timing=pass_prof_grass_only && prof_dispatch>=0;
+        if((grass_count_trace || grass_timing) && state.shader[5]->key==snk_grass_compute_key && indirect_proof->owned){
             static uint64_t sampled_frame=UINT64_MAX;
             static unsigned frame_samples=0,total_samples=0;
-            const uint64_t frame=stats.presents.load();
-            if(sampled_frame==UINT64_MAX || frame>=sampled_frame+120){sampled_frame=frame;frame_samples=0;}
-            if(frame==sampled_frame && frame_samples<4 && total_samples<128){
-                ++frame_samples;++total_samples;
+            const uint64_t frame=stats.presents.load()+unsigned(grass_timing);
+            if(!grass_timing && (sampled_frame==UINT64_MAX || frame>=sampled_frame+120)){sampled_frame=frame;frame_samples=0;}
+            if(grass_timing || (frame==sampled_frame && frame_samples<4 && total_samples<128)){
+                if(!grass_timing){++frame_samples;++total_samples;}
                 // The guest can clear the CPU args before normal writeback.
                 // Read the retained GPU copy only after its slot has completed.
                 auto batch=indirect_proof;
-                retire_handle([batch,frame]{
+                retire_handle([batch,frame,group_x=p.x]{
                     Buffer &buffer=batch->owned->view;buffer.invalidate();
                     for(size_t row=0;row<batch->rows.size() && row<8;++row){
                         const uint64_t offset=batch->rows[row].address-batch->address;
                         if(offset>buffer.size || buffer.size-offset<20)continue;
                         uint32_t args[5];std::memcpy(args,static_cast<const uint8_t*>(buffer.mapped)+offset,sizeof(args));
-                        xbg_logf("CODEX_GRASS_ARGS frame=%llu address=%#llx bytes=%llu row=%zu args=%u/%u/%u/%u/%u",
+                        xbg_logf("CODEX_GRASS_ARGS frame=%llu address=%#llx bytes=%llu row=%zu args=%u/%u/%u/%u/%u group_x=%u",
                             (unsigned long long)frame,(unsigned long long)batch->address,(unsigned long long)batch->bytes,
-                            row,args[0],args[1],args[2],args[3],args[4]);
+                            row,args[0],args[1],args[2],args[3],args[4],unsigned(group_x));
                     }
                 });
             }
@@ -9262,7 +9266,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
       xbg_logf("NVN texture checks through the dirty tracker=%d (marker gfx-tex-dirty)",int(tex_dirty));}{const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-native-bc").c_str(),"rb");native_bc=false;if(b){native_bc=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NATIVE_BC")){native_bc=is_adreno && atoi(e)!=0;}else if(is_adreno){const VkFormatFeatureFlags need_bc=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;VkFormatProperties bcp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,VK_FORMAT_BC7_UNORM_BLOCK,&bcp);native_bc=(bcp.optimalTilingFeatures&need_bc)==need_bc;}xbg_logf("NVN native BC textures=%d (marker gfx-native-bc)",int(native_bc));}
      {FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-noload").c_str(),"rb");noload_enabled=false;if(b){noload_enabled=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NOLOAD"))noload_enabled=atoi(e)!=0;xbg_logf("NVN proven full-overwrite first draws skip the color load=%d (marker gfx-noload; A/B target noload)",int(noload_enabled));}{FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-bright").c_str(),"rb");bright::enabled=true;if(q){bright::enabled=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_BRIGHT"))bright::enabled=atoi(e)!=0;xbg_logf("NVN 3D brightening=%d (marker gfx-bright; A/B target bright)",int(bright::enabled));}{FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-perf-sample").c_str(),"rb");perf_sample=rg_profile?0:32;if(m){if(fscanf(m,"%u",&perf_sample)!=1)perf_sample=32;fclose(m);}else if(const char *e=getenv("DM_GFX_PERF_SAMPLE"))perf_sample=unsigned(atoi(e));perf_frame_timed=perf_sample!=0;perf_timed_frames=0;xbg_logf("NVN perf timing every %u frames (marker gfx-perf-sample; 0 = off)",perf_sample);}}
     draw_base_instance=0;for(auto &row:driver_cache)for(auto &cache:row)cache.key={};
-    for(auto &sl:slots)sl=Slot{};slot_index=0;pass_prof_enabled=false;pass_prof_next=300;pass_prof_period=600;pass_prof_until=UINT64_MAX;pass_prof_frame=UINT64_MAX;pass_prof_draws=0;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;perf=Perf{};for(auto &c:perf_timing_before)c=XbgCpuTiming::Counter{};static_arena.cached=false;support_static.clear();format_property_cache.clear();format_property3_cache.clear();for(auto &k:format_flat_known)k=false;for(auto &k:format_flat3_known)k=false;
+    for(auto &sl:slots)sl=Slot{};slot_index=0;pass_prof_enabled=false;pass_prof_grass_only=false;pass_prof_next=300;pass_prof_period=600;pass_prof_until=UINT64_MAX;pass_prof_frame=UINT64_MAX;pass_prof_draws=0;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;perf=Perf{};for(auto &c:perf_timing_before)c=XbgCpuTiming::Counter{};static_arena.cached=false;support_static.clear();format_property_cache.clear();format_property3_cache.clear();for(auto &k:format_flat_known)k=false;for(auto &k:format_flat3_known)k=false;
     VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
     VkPhysicalDeviceVulkan12Features outputs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     const bool output_api=cfg.instance_api_version>=VK_API_VERSION_1_2 && properties.apiVersion>=VK_API_VERSION_1_2;
@@ -9590,12 +9594,13 @@ static void xbg_submit_now(int n,const uint64_t *handles){std::lock_guard<std::r
       if(sync_file){int value=fgetc(sync_file);fclose(sync_file);if(value=='0' || value=='1'){
           sync_mode=value=='1';xbg_logf("LIVE-SYNC enabled=%d at present %llu",int(sync_mode),(unsigned long long)pr);
       }remove(ls.c_str());}
-      // gfx-pass-live = "<frames>": one-shot; arms per-frame pass profiling for the next <frames> presents, then deletes the marker.
-      // 一次性：从下一帧起逐帧采pass，共<frames>帧，读后删除标记。
+      // gfx-pass-live = "<frames> [grass]". The optional "grass" samples
+      // only grass dispatches and leaves the normal indirect paths enabled.
       std::string pl=probe.base+"/gfx-pass-live";FILE *q=fopen(pl.c_str(),"rb");
-      if(q){unsigned n=0;if(fscanf(q,"%u",&n)!=1)n=60;fclose(q);remove(pl.c_str());if(n<1)n=1;if(n>600)n=600;
-       pass_prof_enabled=true;pass_prof_period=1;pass_prof_next=pr+2;pass_prof_until=pr+2+n;pass_prof_frame=UINT64_MAX;
-       xbg_logf("PASS-LIVE armed: %u frames from present %llu",n,(unsigned long long)(pr+2));}}}
+      if(q){unsigned n=60;char scope[16]={};const int fields=fscanf(q,"%u %15s",&n,scope);fclose(q);remove(pl.c_str());if(n<1)n=1;if(n>600)n=600;
+       pass_prof_grass_only=fields==2 && !strcmp(scope,"grass");
+       pass_prof_enabled=!pass_prof_grass_only;pass_prof_period=1;pass_prof_next=pr+2;pass_prof_until=pr+2+n;pass_prof_frame=UINT64_MAX;
+       xbg_logf("PASS-LIVE armed: %u frames from present %llu scope=%s",n,(unsigned long long)(pr+2),pass_prof_grass_only?"grass":"all");}}}
     // Diagnostic trigger: marker files/gfx-cpu-profile = "<start_present> <frames>" (frames 1..60) arms the existing one-shot live CPU timing.
     // The marker is re-read every 120 presents while idle, so a profile can be
     // armed after the game has reached the scene under test. No package id or
@@ -10107,10 +10112,11 @@ static void xbg_present_texture_now(const win_t *window,const tex_t *texture){gf
         }
         memset(fdiag_draws,0,sizeof fdiag_draws);memset(fdiag_inst,0,sizeof fdiag_inst);memset(fdiag_binds,0,sizeof fdiag_binds);memset(fdiag_zero,0,sizeof fdiag_zero);memset(fdiag_nz,0,sizeof fdiag_nz);memset(fdiag_sig,0,sizeof fdiag_sig);memset(fdiag_mem,0,sizeof fdiag_mem);memset(fdiag_bytes,0,sizeof fdiag_bytes);fdiag_skip=0;fdiag_state_seen=false;fdiag_c5mask=0;fdiag_c5min=0xffffffffull;fdiag_c5max=0;fdiag_c5n=0;fdiag_tab_n=0;fdiag_ibuf=fdiag_ibytes=0;memset(fdiag_small_mem,0,sizeof fdiag_small_mem);memset(fdiag_small_bytes,0,sizeof fdiag_small_bytes);fdiag_b18=~0u;fdiag_rthash=1469598103934665603ull;fdiag_texhash=0;fdiag_geom_seen=false;memset(fdiag_vb_addr,0,sizeof fdiag_vb_addr);memset(fdiag_vb_size,0,sizeof fdiag_vb_size);memset(fdiag_big_bytes,0,sizeof fdiag_big_bytes);memset(fdiag_big_mem,0,sizeof fdiag_big_mem);memset(fdiag_big_nz,0,sizeof fdiag_big_nz);memset(fdiag_big_pending,0,sizeof fdiag_big_pending);fdiag_img_logged=false;fdiag_ds_tex=nullptr;fdiag_clear_color=fdiag_clear_depth=0;fdiag_clear_dv=-1.f;fdiag_fs_n=0;fdiag_u15w=fdiag_u15x=fdiag_u31w=~0u;fdiag_fetch_n=0;fdiag_fetch_mem=0;fdiag_c1w=fdiag_raw_c5=fdiag_raw_c0=~0u;fdiag_c5s_n=fdiag_w_small=fdiag_w_huge=0;fdiag_b18_mem=fdiag_b18_bytes=fdiag_b18_sig=fdiag_b18_nz=0;memset(fdiag_tb,0,sizeof fdiag_tb);fdiag_b24_dead=fdiag_b24_live=fdiag_b24_best=fdiag_b24_sane=0;fdiag_8b_nt=0;
     }
-    frame_trace_record(texture->serial,im.last_write,r);if(pass_prof_enabled && stats.presents.load()==pass_prof_frame)xbg_logf("NVN GPASS boundary frame=%llu slots=%u skipped_slots=%u reserved_queries=%u max_queries=%u max_slots=%u",(unsigned long long)pass_prof_frame,pass_prof_slots,pass_prof_skipped_slots,pass_prof_queries,pass_prof_query_limit,pass_prof_slot_limit);uint64_t total_present_ns=timing_clock()-present_begin;perf.present_cpu_ns+=(total_present_ns>pace_ns?total_present_ns-pace_ns:0);perf_frame();
+    frame_trace_record(texture->serial,im.last_write,r);if((pass_prof_enabled || pass_prof_grass_only) && stats.presents.load()==pass_prof_frame)xbg_logf("NVN GPASS boundary frame=%llu slots=%u skipped_slots=%u reserved_queries=%u max_queries=%u max_slots=%u",(unsigned long long)pass_prof_frame,pass_prof_slots,pass_prof_skipped_slots,pass_prof_queries,pass_prof_query_limit,pass_prof_slot_limit);uint64_t total_present_ns=timing_clock()-present_begin;perf.present_cpu_ns+=(total_present_ns>pace_ns?total_present_ns-pace_ns:0);perf_frame();
     // A bounded diagnostic restores the normal indirect paths after its window.
-    if(pass_prof_enabled && stats.presents.load()>=pass_prof_until){
+    if((pass_prof_enabled || pass_prof_grass_only) && stats.presents.load()>=pass_prof_until){
         pass_prof_enabled=false;
+        pass_prof_grass_only=false;
         xbg_logf("NVN pass profiling window complete at present %llu",(unsigned long long)stats.presents.load());
     }
     if(provenance_file && stats.presents.load()>=provenance.target)provenance_close("END");if(capture.trace && stats.presents==capture.frame){capture_log("END frame=%llu events=%u bytes=%llu presentedSerial=%llu image=%p",(unsigned long long)capture.frame,capture.events,(unsigned long long)capture.bytes,(unsigned long long)texture->serial,(void*)im.image);fclose(capture.trace);capture.trace=nullptr;capture.active=false;capture.probe=false;xbg_logf("NVN one-frame capture complete frame=%llu events=%u bytes=%llu",(unsigned long long)capture.frame,capture.events,(unsigned long long)capture.bytes);}}timing_boundary();}
