@@ -172,7 +172,14 @@ if [[ -n "${FFRS_APP_WRAP_SCRIPT:-}" ]]; then
     chmod 755 "${FFRS_PACKAGE_DIR}/payload/lib/arm64-v8a/wrap.sh"
 fi
 cp "${FFRS_PACKAGE_DIR}/base.apk" "${FFRS_PACKAGE_DIR}/unsigned.apk"
-step payload-zip bash -c 'cd "$1" && zip -q -r "$2" classes.dex lib' \
+# The payload entries carry build-time mtimes, which would make two builds of
+# the same sources differ byte for byte. A fixed stamp keeps the archive's
+# entries identical so an APK hash identifies content, not build time.
+step payload-mtime bash -c 'touch -t 198001010000 "$@"' _ \
+    "${FFRS_PACKAGE_DIR}/payload/classes.dex" \
+    "${FFRS_PACKAGE_DIR}/payload/lib/arm64-v8a/libffrs_game_window.so" \
+    ${FFRS_APP_WRAP_SCRIPT:+"${FFRS_PACKAGE_DIR}/payload/lib/arm64-v8a/wrap.sh"}
+step payload-zip bash -c 'cd "$1" && zip -q -r -X "$2" classes.dex lib' \
     _ "${FFRS_PACKAGE_DIR}/payload" "${FFRS_PACKAGE_DIR}/unsigned.apk"
 step zipalign "${FFRS_BUILD_TOOLS}/zipalign" -f -p 4 \
     "${FFRS_PACKAGE_DIR}/unsigned.apk" "${FFRS_PACKAGE_DIR}/aligned.apk"
