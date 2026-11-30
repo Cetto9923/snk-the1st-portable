@@ -18,6 +18,7 @@ class CompletedWritebackTests(unittest.TestCase):
         implementation += source[start:end]
         program = r'''
 #include "xbg_writeback_policy.h"
+#include "xbg_writeback_audit.h"
 #include <array>
 #include <cassert>
 #include <cstring>

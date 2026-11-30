@@ -38,6 +38,7 @@ extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #include "xbg_blit.h"
 #include "xbg_bc_policy.h"
 #include "xbg_writeback_policy.h"
+#include "xbg_writeback_audit.h"
 #include "xbg_interval_index.h"
 #include "xbg_warm_flush.h"
 #include "xbg_memory_pressure.h"
@@ -1541,7 +1542,7 @@ Slot &recording_slot(){
         {bool o_pending=false,o_xview=false;for(unsigned k=0;k<slot_count;++k){const Slot &t=slots[k];if(&t!=&s && t.pending){o_pending=true;o_xview=o_xview||t.xview;}}if(o_xview)++xview_races;
          s.guard.clear();if(o_pending && xview_guard && !ab_off("xguard"))s.guard.swap(s.viewed);s.viewed.clear();s.pro_ops.clear();s.pro_images.clear();}
         // Pending writebacks still read this slot's readback arena; finish them before trimming.
-        for(auto &w:pending_writebacks)if(w.slot==&s){++perf.why_slot;resolve_pending();break;}
+        for(auto &w:pending_writebacks)if(w.slot==&s){++perf.why_slot;wb_audit_trigger=WB_AUDIT_T_SLOT;resolve_pending();break;}
         s.stream.trim();
         // Keep every buffer referenced by another pending submission, including
         // oversized chunks, while reclaiming unrelated idle allocations.
@@ -1807,6 +1808,13 @@ void perf_frame(){
     if(shaders_reused || shader_reuse_mismatches){xbg_logf("NVN PERF shader_reuse window reused=%llu mismatches=%llu",(unsigned long long)shaders_reused,(unsigned long long)shader_reuse_mismatches);shaders_reused=shader_reuse_mismatches=0;}
     if(wb_skip){xbg_logf("NVN PERF wbskip ab=%d skipped=%.1f (%.2fMB)",int(ab_frame_on),wb_skipped/f,wb_skipped_bytes/1048576.0/f);wb_skipped=wb_skipped_bytes=0;}
     xbg_logf("NVN PERF completed_writeback skipped=%.1f saved_mb=%.2f",wb_completed_skipped/f,wb_completed_bytes/1048576.0/f);wb_completed_skipped=wb_completed_bytes=0;
+    xbg_logf("NVN PERF wb_audit calls=%.1f retire_mb=%.2f retire_n=%.1f resolve_mb=%.2f resolve_n=%.1f prefix_mb=%.2f full_mb=%.2f widened_mb=%.2f",wb_audit_calls/f,wb_audit_path_bytes[WB_AUDIT_P_RETIRE]/1048576.0/f,wb_audit_path_calls[WB_AUDIT_P_RETIRE]/f,wb_audit_path_bytes[WB_AUDIT_P_RESOLVE]/1048576.0/f,wb_audit_path_calls[WB_AUDIT_P_RESOLVE]/f,wb_audit_prefix_bytes/1048576.0/f,wb_audit_full_bytes/1048576.0/f,wb_audit_widened_bytes/1048576.0/f);
+    xbg_logf("NVN PERF wb_audit_hist b4k=%.1f b64k=%.1f b256k=%.1f b1m=%.1f b4m=%.1f b4mplus=%.1f",wb_audit_hist[0]/f,wb_audit_hist[1]/f,wb_audit_hist[2]/f,wb_audit_hist[3]/f,wb_audit_hist[4]/f,wb_audit_hist[5]/f);
+    xbg_logf("NVN PERF wb_audit_reason old_mod_mb=%.2f old_mod_n=%.1f cov_mod_mb=%.2f cov_mod_n=%.1f cross_mb=%.2f cross_n=%.1f nocov_mb=%.2f nocov_n=%.1f superseded_mb=%.2f superseded_n=%.1f trunc=%llu",wb_audit_reason_bytes[WB_AUDIT_R_OLD_MODIFIED]/1048576.0/f,wb_audit_reason_calls[WB_AUDIT_R_OLD_MODIFIED]/f,wb_audit_reason_bytes[WB_AUDIT_R_COVERED_BY_MODIFIED]/1048576.0/f,wb_audit_reason_calls[WB_AUDIT_R_COVERED_BY_MODIFIED]/f,wb_audit_reason_bytes[WB_AUDIT_R_CROSS_SLOT]/1048576.0/f,wb_audit_reason_calls[WB_AUDIT_R_CROSS_SLOT]/f,wb_audit_reason_bytes[WB_AUDIT_R_NO_COVER]/1048576.0/f,wb_audit_reason_calls[WB_AUDIT_R_NO_COVER]/f,wb_audit_reason_bytes[WB_AUDIT_R_SUPERSEDED]/1048576.0/f,wb_audit_reason_calls[WB_AUDIT_R_SUPERSEDED]/f,(unsigned long long)wb_audit_scan_truncations);
+    xbg_logf("NVN PERF wb_audit_trigger slot_n=%.1f slot_mb=%.2f preflight_n=%.1f preflight_mb=%.2f access_n=%.1f access_mb=%.2f complete_n=%.1f complete_mb=%.2f other_n=%.1f other_mb=%.2f",wb_audit_trigger_calls[WB_AUDIT_T_SLOT]/f,wb_audit_trigger_bytes[WB_AUDIT_T_SLOT]/1048576.0/f,wb_audit_trigger_calls[WB_AUDIT_T_PREFLIGHT]/f,wb_audit_trigger_bytes[WB_AUDIT_T_PREFLIGHT]/1048576.0/f,wb_audit_trigger_calls[WB_AUDIT_T_ACCESS]/f,wb_audit_trigger_bytes[WB_AUDIT_T_ACCESS]/1048576.0/f,wb_audit_trigger_calls[WB_AUDIT_T_COMPLETE]/f,wb_audit_trigger_bytes[WB_AUDIT_T_COMPLETE]/1048576.0/f,wb_audit_trigger_calls[WB_AUDIT_T_OTHER]/f,wb_audit_trigger_bytes[WB_AUDIT_T_OTHER]/1048576.0/f);
+    xbg_logf("NVN PERF wb_audit_pools outside_mb=%.2f outside_n=%.1f pools=%d",wb_audit_outside_bytes/1048576.0/f,wb_audit_outside_calls/f,wb_audit_pool_count);
+    for(int i=0;i<wb_audit_pool_count;++i)xbg_logf("NVN PERF wb_audit_pool base=%#llx bytes=%llu mb=%.2f calls=%.1f",(unsigned long long)wb_audit_pools[i].base,(unsigned long long)wb_audit_pools[i].bytes,wb_audit_pools[i].copied/1048576.0/f,wb_audit_pools[i].calls/f);
+    wb_audit_reset();
     xbg_logf("NVN PERF vertex_prefix bindings=%.1f saved_mb=%.2f",perf.vertex_prefix_bindings/f,perf.vertex_prefix_saved_bytes/1048576.0/f);
     if(pipe_memo){xbg_logf("NVN PERF pipememo ab=%d hits=%.1f misses=%.1f",int(ab_frame_on),pipe_memo_hits/f,pipe_memo_misses/f);pipe_memo_hits=pipe_memo_misses=0;}
     {double gm=perf.gpu_samples?double(perf.gpu_ns)/1e6/f:-1.0,cm=double(perf.submit_cpu_ns)/1e6/f;perf_gpu_ms.store(gm);perf_cpu_ms.store(cm);}
@@ -2769,8 +2777,12 @@ bool writeback_superseded(size_t i){
 // prefix needs copying to the CPU once its producer has completed.
 void apply_writeback(PendingWriteback &write){
     uint64_t bytes=write.modified_bytes && write.modified_bytes<=write.bytes?write.modified_bytes:write.bytes;
+    const bool prefix_only=bytes<write.bytes;
     if(bytes<write.bytes)
         for_images_overlapping(write.addr,write.bytes,[&](Image &){bytes=write.bytes;});
+    // Audit: what this copy moves, which path asked for it, and why the skip
+    // rules did not drop it. Counting only; no decision reads these.
+    wb_audit_record(write.addr,bytes,write.bytes,prefix_only,wb_audit_reason_queue_next());
     Buffer read_range=write.buffer;
     read_range.size=size_t(bytes);
     read_range.invalidate();
@@ -2781,12 +2793,14 @@ void apply_writeback(PendingWriteback &write){
 // Writebacks of a slot whose fence has signalled can be applied without waiting.
 void resolve_slot_writebacks(const void *slot){
     if(pending_writebacks.empty())return;resolving_pending=true;
+    wb_audit_reason_queue_reset();
     std::vector<PendingWriteback> keep;
     for(size_t i=0;i<pending_writebacks.size();i++){auto &w=pending_writebacks[i];if(w.slot!=slot){keep.push_back(w);continue;}
         if(!ab_off("wbcomplete") && xbg_wb_completed_superseded(pending_writebacks,i,true)){
             ++wb_completed_skipped;wb_completed_bytes+=w.bytes;continue;
         }
         if(writeback_superseded(i)){++wb_skipped;wb_skipped_bytes+=w.bytes;continue;}
+        wb_audit_path=WB_AUDIT_P_RETIRE;wb_audit_reason_queue_push(wb_audit_reason(pending_writebacks,i,true));
         apply_writeback(w);}
     pending_writebacks.swap(keep);resolving_pending=false;
 }
@@ -2822,6 +2836,7 @@ void resolve_known_reports(){
 }
 void resolve_pending(){
     if(resolving_pending || (pending_writebacks.empty() && pending_reports.empty()))return;
+    ++wb_audit_trigger_calls[wb_audit_trigger];
     static unsigned res_logs=0;
     if(res_logs++<20 || honor_pipeline_diagnostics)
         xbg_logf("NVN RESOLVE_PENDING frame=%llu n_wb=%zu n_rep=%zu",(unsigned long long)stats.presents.load(),pending_writebacks.size(),pending_reports.size());
@@ -2837,7 +2852,12 @@ void resolve_pending(){
             ++i;
         }
     }
+    wb_audit_reason_queue_reset();
+    for(size_t i=0;i<writebacks.size();++i)wb_audit_reason_queue_push(wb_audit_reason(writebacks,i,false));
+    const uint64_t resolve_bytes_before=wb_audit_path_bytes[WB_AUDIT_P_RESOLVE];
+    wb_audit_path=WB_AUDIT_P_RESOLVE;
     for(auto &w:writebacks)apply_writeback(w);
+    wb_audit_trigger_bytes[wb_audit_trigger]+=wb_audit_path_bytes[WB_AUDIT_P_RESOLVE]-resolve_bytes_before;
     for(auto &r:pending_reports)write_report(r);
     pending_reports.clear();
     for(auto it=epochs.begin();it!=epochs.end();)if(it->first!=counter_epoch)it=epochs.erase(it);else ++it;
@@ -2857,7 +2877,7 @@ void resolve_pending(){
 // writeback or report (why=a0 in NVN PERF).
 bool read_preflight=true;
 bool defer_query_preflight=true;
-void preflight_cpu_reads(){if(read_preflight && (!pending_writebacks.empty() || (!defer_query_preflight && !pending_reports.empty())))resolve_pending();}
+void preflight_cpu_reads(){if(read_preflight && (!pending_writebacks.empty() || (!defer_query_preflight && !pending_reports.empty()))){wb_audit_trigger=WB_AUDIT_T_PREFLIGHT;resolve_pending();}}
 void cpu_access(uint64_t address,uint64_t bytes,unsigned why){
     if(!bytes)return;
     need(xbg_wb_range_valid(address,bytes),"CPU access range overflow");
@@ -2906,15 +2926,15 @@ void cpu_access(uint64_t address,uint64_t bytes,unsigned why){
         if(access_logs++<20 || honor_pipeline_diagnostics)
             xbg_logf("NVN CPU_ACCESS_SYNC frame=%llu why=%u cur_op=%u addr=%#llx bytes=%llu pending=%#llx+%llu",
                 (unsigned long long)stats.presents.load(),why,cur_op,(unsigned long long)address,(unsigned long long)bytes,(unsigned long long)w.addr,(unsigned long long)w.bytes);
-        probe_cpu_sync(address,bytes,why,w.addr,w.bytes);++perf.why_access;if(why<12)++perf.access_by[why];resolve_pending();return;}
+        probe_cpu_sync(address,bytes,why,w.addr,w.bytes);++perf.why_access;if(why<12)++perf.access_by[why];wb_audit_trigger=WB_AUDIT_T_ACCESS;resolve_pending();return;}
     // GPU reads of counter memory (snapshots) see the last resolved report, i.e.
     // one frame of latency for occlusion-driven effects instead of a full stall.
     if(why==1 || why==2)return;
-    for(auto &r:pending_reports)if(xbg_wb_overlaps(address,bytes,r.addr,sizeof(NVNcounterData))){++perf.why_access;++perf.access_by[7];resolve_pending();return;}
+    for(auto &r:pending_reports)if(xbg_wb_overlaps(address,bytes,r.addr,sizeof(NVNcounterData))){++perf.why_access;++perf.access_by[7];wb_audit_trigger=WB_AUDIT_T_ACCESS;resolve_pending();return;}
 }
 // Guest fence completion. Work recorded for submitted guest command buffers is
 // complete when every frame slot is retired; deferred results are then resolved.
-void complete_all(){SiteScope site(SITE_COMPLETE);resolve_pending();submit_slots(true);publish_completed(submitted);}
+void complete_all(){SiteScope site(SITE_COMPLETE);wb_audit_trigger=WB_AUDIT_T_COMPLETE;resolve_pending();submit_slots(true);publish_completed(submitted);}
 // Block until guest fence `fence` is complete, retiring only the slots needed.
 void wait_fence(uint64_t fence){
     for(unsigned i=0;i<slot_count && fence>completed;i++){Slot *op=oldest_pending();if(!op || op->covers<fence)break;retire_slot(*op);}
@@ -9487,7 +9507,7 @@ extern "C" void xbg_game_get_stats(xbg_game_stats *out){if(out)*out={stats.submi
 extern "C" void xbg_game_frame_counters(xbg_frame_counters *out){if(out)*out={hud::pipelines.load(),hud::pipeline_ns.load(),hud::shaders.load(),hud::shader_ns.load(),hud::uploads.load(),hud::reuploads.load(),hud::upload_bytes.load(),hud::upload_ns.load()};}
 extern "C" void xbg_game_set_frame(uint64_t frame){hud::frame.store(frame,std::memory_order_relaxed);}
 extern "C" double xbg_game_gpu_ms(uint64_t frame){const hud::Gpu &g=hud::gpu[frame%64];if(g.frame.load(std::memory_order_acquire)!=frame)return -1;return double(g.ns.load(std::memory_order_acquire))/1e6;}
-static void xbg_legacy_pool_add_now(void *p,size_t n){std::lock_guard<std::recursive_mutex> lock(mutex);need(p&&n,"Invalid NVN pool");pools[uintptr_t(p)]=n;cmd_range_lo=0;cmd_range_bytes=0;auto epoch=provenance.pool(uint64_t(p),true);provenance_log("POOL_ADD mem=%p bytes=%zu epoch=%llu",p,n,epoch);}
+static void xbg_legacy_pool_add_now(void *p,size_t n){std::lock_guard<std::recursive_mutex> lock(mutex);need(p&&n,"Invalid NVN pool");pools[uintptr_t(p)]=n;wb_audit_pool_note(uintptr_t(p),uint64_t(n));cmd_range_lo=0;cmd_range_bytes=0;auto epoch=provenance.pool(uint64_t(p),true);provenance_log("POOL_ADD mem=%p bytes=%zu epoch=%llu",p,n,epoch);}
 static void xbg_legacy_pool_del_now(void *p){std::lock_guard<std::recursive_mutex> lock(mutex);provenance_log("POOL_DEL mem=%p epoch=%llu",p,provenance.epoch(uint64_t(p)));provenance.pool(uint64_t(p),false);{auto pit=pools.find(uintptr_t(p));if(pit!=pools.end()){vcache::drop_pool(uintptr_t(p),pit->second);storage_cache::drop_pool(uintptr_t(p),pit->second);}}pools.erase(uintptr_t(p));cmd_range_lo=0;cmd_range_bytes=0;}
 static void xbg_register_texture_now(const dpool_t *p,int id,const tex_t *t,const view_t *v){std::lock_guard<std::recursive_mutex> lock(mutex);need(p&&id>=0&&id<p->n&&t,"Invalid texture registration");auto &slot=textures[pool_key(p)][id];if(register_texture_record(slot,*t,v))++memo_bump[0];}
 static void xbg_register_sampler_now(const dpool_t *p,int id,const samp_par *s){std::lock_guard<std::recursive_mutex> lock(mutex);need(p&&id>=0&&id<p->n&&s,"Invalid sampler registration");auto &slot=samplers[pool_key(p)][id];if(memcmp(&slot,s,sizeof(*s))){++memo_epoch;++memo_bump[1];}slot=*s;}

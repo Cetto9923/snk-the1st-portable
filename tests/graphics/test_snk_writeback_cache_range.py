@@ -22,6 +22,7 @@ class WritebackCacheRangeTests(unittest.TestCase):
         buffer = block(source, 'struct Buffer {') + ';'
         apply = block(source, 'void apply_writeback(PendingWriteback &write){')
         program = r'''
+#include "xbg_writeback_audit.h"
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -115,6 +116,7 @@ int main() {
             executable = path / 'range'
             built = subprocess.run([
                 'clang++', '-std=c++17', '-fsanitize=address,undefined',
+                '-I', str(ROOT / 'src/graphics/nvn_vulkan/engine'),
                 str(path / 'range.cpp'), '-o', str(executable),
             ], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)

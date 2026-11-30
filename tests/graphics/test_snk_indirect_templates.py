@@ -169,6 +169,7 @@ int main(){
         end = engine.index('\n}', start) + 2
         function = engine[start:end]
         program = r'''
+#include "xbg_writeback_audit.h"
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -207,7 +208,9 @@ int main(){
             source.write_text(program)
             executable = path / 'writeback'
             subprocess.run([shutil.which('clang++') or 'c++', '-std=c++17',
-                            '-fsanitize=address,undefined', str(source), '-o', str(executable)],
+                            '-fsanitize=address,undefined',
+                            '-I', str(ROOT / 'src/graphics/nvn_vulkan/engine'),
+                            str(source), '-o', str(executable)],
                            check=True, capture_output=True)
             subprocess.run([str(executable)], check=True, capture_output=True)
         self.assertIn('for(auto &w:writebacks)apply_writeback(w);', engine)
