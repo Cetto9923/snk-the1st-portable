@@ -658,3 +658,21 @@ SNK_REPLAY_TRACE_DIR=trace ./replay-trace-adreno game-capture.bin \
 以上时间只覆盖待写回查找，实帧和 GPU 工作预算仍需真机检查。隔离 APK 版本 `0.2-perfqa` / code 11，构建基于 `df09a41` 加私有补丁，最终 SHA-256 `b53fcf43bcfa77572c20427b00228803150f067aa4db6f80bc5eb14668796016`，本地构建及签名校验通过。按工作树记录暂停荣耀实机操作，候选保留在独立证据目录，工作树的运行源码恢复至基线。
 
 证据在 `.local/codex-perf-takeover-20261130/pending-view-ranges.QO0w36`，包含最终补丁、设备未运行的 APK 身份、前后源级夹具、负控和 `final-artifacts.sha256`。主机复算为 `"$evidence/pending-check"` 和 `"$evidence/pending-bench" bench`。荣耀恢复测试后，独立包的 `gfx-ab-target` 用 `pvrange`、`gfx-ab-toggle` 用 `12`，在同一进程与同档站立、移动和转镜中交替。按 `NVN PERF pvfail` 的 `range_reject` 确认路径生效，再比较实际工作帧、帧间隔 P95 和 CPU 提交时间。
+
+### 户外命令槽首个非绘制操作
+
+清洁基线 `8132c5d`。复查此前荣耀同档的完整 60 帧 GPU 采样。逐帧渲染及计算区间合计 P50 为 16.529 ms，包含插桩的区间按该轮口径记录。180 个带空闲深度附件的通道合计约 0.101 ms/帧，涵盖这些通道的全部工作，单独去掉附件的潜在收益更小。继续优先检查提交间同步。另一轮普通移动日志为约 2.9 次提交/帧，具体有几次符合本优化条件待真机计数。
+
+`recording_slot()` 每次开始新命令槽，都会先记录用于前序提交到后续 GPU 访问的全局依赖。新槽由 `Commands` 的非绘制构造路径首次开启时，原实现可能在同次构造中再录一条相同依赖。其间只有本槽已退休的时间戳及遮挡查询池重置。Vulkan 的查询重置对同一查询的前后操作自带执行依赖；当前使用的队列屏障覆盖同一队列提交顺序中的前后命令。候选只去掉同次构造的第二条屏障，保留原入口依赖、查询重置、后续非绘制操作的屏障、所有提交和退休时机。已打开的槽继续沿用原路径。[Khronos 查询池重置](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdResetQueryPool.html) · [Khronos 队列屏障范围](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdPipelineBarrier.html)
+
+从原版和候选 C++ 源码提取实际构造逻辑与屏障，另外核对完整的槽初始化和查询重置源码前后一致。32 种决策组合、18 项既有提交及退休等回归通过。删掉只应用于新槽的条件，已打开槽的负控按预期失败。Apple M5 / MoltenVK 上用同一队列交替提交两个命令槽，前一槽写入缓冲，后一槽复制至主机可读区域。两次提交之间没有主机等待。每组执行 128 轮，复用各槽自己的查询池。
+
+| 主机条件 | 实际发出的全局屏障 | 验证一致的 32 位数据 | 可用的时间戳对 |
+|---|---:|---:|---:|
+| 原版 | 512 | 524,288 | 256 |
+| 候选 | 256 | 524,288 | 256 |
+| 同候选的 A/B 关闭阶段 | 512 | 524,288 | 256 |
+
+主机仅验证跨提交可见性与查询功能，荣耀帧率及闪动待实景验收。隔离 APK `0.2-perfqa` / code 11 构建和签名校验通过，SHA-256 `6cf7b05ca70b6b681f7fd6435247655d8503a3d9f1045e680d4a63a7977917d4`。荣耀操作按当前工作树记录暂停，候选留在私有证据目录，运行源码恢复至基线。
+
+证据在 `.local/codex-perf-takeover-20261130/slot-entry-barrier.iBCYaS`，包含最终补丁、源码提取检查、主机 Vulkan 复测、负控、APK 身份和 `artifacts.sha256`。主机复算 `"$evidence/barrier-host"`。恢复荣耀测试后，在隔离包用 `gfx-ab-target=slotbarrier` 和 `gfx-ab-toggle=12`，按 `NVN PERF slot_entry_barriers_reused` 核对触发，再比较同场景的真实工作帧、帧间隔、GPU 提交以及背景稳定性。

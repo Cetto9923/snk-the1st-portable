@@ -1852,3 +1852,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 户外移动尾段约 2,500 次每帧的待写回缓冲查询中，约 98.8% 无重叠。候选按当前录制槽合并地址区间，用来提前排除无重叠请求，保留实际重叠时的访问顺序、引用和同步。主机 82,514 次对照、负控和 18 项既有回归通过。
 - 主机模拟每批 2,550 次查询，在 32 条待写回时约 24.1→12.2 µs、128 条时约 91.5→16.2 µs；少于 16 条沿用线性路径。荣耀触发率和实帧待验，本轮没有更改真机。
 - 原件与候选 `b53fcf43…` 在 `.local/codex-perf-takeover-20261130/pending-view-ranges.QO0w36`，运行源码恢复至基线。恢复真机测试后用隔离包及 `gfx-ab-target=pvrange`、`gfx-ab-toggle=12` 同进程对照，核实 `range_reject`、工作帧与长帧。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 户外命令槽入口屏障
+
+- 固定机位 60 帧历史采样的渲染与计算区间合计 P50 16.529 ms；携带未使用深度附件的通道全部工作量约 0.101 ms/帧。候选保留新槽原入口全局依赖，只省略同次首个非绘制构造中的重复屏障。
+- 32 项主机分支检查、18 项已有回归和负控通过。在 Apple M5 Vulkan 跨提交对照中，三组各核对 524,288 个字与 256 对时间戳。原版、候选、关闭候选的全局屏障分别为 512、256、512。
+- 私有补丁、日志、候选 APK `6cf7b05c…` 与校验文件在 `.local/codex-perf-takeover-20261130/slot-entry-barrier.iBCYaS`。荣耀尚未运行，运行源码恢复至基线。恢复真机后用 `gfx-ab-target=slotbarrier`、`gfx-ab-toggle=12`，核对 `slot_entry_barriers_reused` 及真实帧时间。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
