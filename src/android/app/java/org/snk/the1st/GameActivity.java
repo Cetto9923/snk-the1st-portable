@@ -650,7 +650,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             vw = w; vh = h; u = Math.min(w, h) / 15f;
             defaults();
             loadConfig();
-            menuBtn.set(w / 2f - 0.7f * u, 0.05f * u, w / 2f + 0.7f * u, 0.6f * u);
+            // Android can reserve the top center for the split-screen handle.
+            float menuCenter = w * 0.78f;
+            float density = getResources().getDisplayMetrics().density;
+            float menuHalfWidth = Math.min(w * 0.16f, Math.max(0.7f * u, 36f * density));
+            float menuTop = 0.12f * u;
+            float menuHeight = Math.max(0.62f * u, 48f * density);
+            menuBtn.set(menuCenter - menuHalfWidth, menuTop,
+                    menuCenter + menuHalfWidth, menuTop + menuHeight);
             float pw = Math.min(0.46f * w, 18f * u), ph = 8.2f * u;
             panel.set(w / 2f - pw / 2f, h / 2f - ph / 2f, w / 2f + pw / 2f, h / 2f + ph / 2f);
             opTrack.set(panel.left + 4.2f * u, panel.top + 2.6f * u - 0.15f * u, panel.right - 1.0f * u, panel.top + 2.6f * u + 0.15f * u);
@@ -952,7 +959,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             fill.setColor(menuOpen ? 0x50FFFFFF : 0x20FFFFFF);
             c.drawRoundRect(menuBtn, menuBtn.height() / 3f, menuBtn.height() / 3f, fill);
             c.drawRoundRect(menuBtn, menuBtn.height() / 3f, menuBtn.height() / 3f, line);
-            c.drawText("≡", menuBtn.centerX(), menuBtn.centerY() + text.getTextSize() / 3f, text);
+            c.drawText("菜单", menuBtn.centerX(), menuBtn.centerY() + text.getTextSize() / 3f, text);
             if (shown) {
                 text.setTextSize(0.65f * u);
                 for (int i = 0; i < ctls.length; i++) if (editing || ctls[i].visible) drawCtl(c, i);
