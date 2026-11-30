@@ -1059,6 +1059,28 @@ extern bool resolving_pending,read_preflight,defer_query_preflight;
 // on their own lines: vcache fills, wtrack copied_kb).
 uint64_t snap_site_bytes[6]={},snap_site_req[6]={};unsigned snap_site=0;
 std::unordered_set<uint64_t> storage_pages;uint64_t storage_snap_count=0;
+// Store contiguous pages as ranges so all-frame sampling does not allocate a node per page.
+class StorageFramePages {
+public:
+    void insert(uint64_t first,uint64_t end){ranges.emplace_back(first,end);}
+    uint64_t size(){
+        std::sort(ranges.begin(),ranges.end());
+        uint64_t pages=0,covered_end=0;
+        for(const auto &range:ranges){
+            const uint64_t first=std::max(range.first,covered_end);
+            if(first<range.second){
+                pages+=range.second-first;
+                covered_end=range.second;
+            }
+        }
+        return pages;
+    }
+    void clear(){ranges.clear();}
+
+private:
+    std::vector<std::pair<uint64_t,uint64_t>> ranges;
+};
+StorageFramePages storage_frame_pages;
 namespace wtrack{extern uint64_t copied_bytes,dirty_pages,mismatches,fallbacks;}
 namespace storage_cache {
 extern int mode;
@@ -1325,7 +1347,26 @@ PerfCounts perf_counts();
 // Opt-in counts only: resource counts do not attribute driver or guest memory.
 bool memory_profile_counts=false;
 void log_memory_profile_counts();
+struct PerfRangeCount {
+    uint64_t calls=0,bytes=0;
+    void add(uint64_t size){++calls;bytes+=size;}
+};
+struct PendingViewPerf {
+    PerfRangeCount total,none,partial,align,older_full;
+    uint64_t ok_bytes=0,partial_intersect_bytes=0;
+    uint64_t storage_ok=0,storage_none=0,storage_partial=0,storage_align=0,storage_older_full=0;
+};
+struct SnapshotWritebackPerf {
+    PerfRangeCount total,none,partial,full_align,full_older;
+    uint64_t partial_intersect_bytes=0,hist[6]={};
+} snap_wb_perf;   // Reset with snap_site_bytes so both cover the same copies across A/B transitions.
+struct SnapshotRangePerf {
+    PerfRangeCount ok,align,partial,none;
+    uint64_t partial_intersect_bytes=0;
+} snap_range_perf;   // Same window and copies as snap_wb_perf.
 struct Perf {
+    PendingViewPerf pv;
+    uint64_t storage_page_union_bytes=0;
     uint64_t vertex_prefix_bindings=0,vertex_prefix_saved_bytes=0;
     uint64_t frames=0,submits=0,waits=0,sync_writeback=0,sync_readback=0,sync_query=0,sync_other=0,readback_targeted=0,readback_no_wait=0,readback_fallback=0,readback_inflight=0,gpu_ns=0,gpu_samples=0,
         submit_cpu_ns=0,present_cpu_ns=0,passes=0,draws=0,dispatches=0,snapshot_hits=0,snapshot_misses=0,pending_views=0,access_by[12]={},folded_clears=0,why_wait=0,why_poll=0,why_access=0,why_cmdwait=0,why_finish=0,why_slot=0,snapshot_bytes=0,arena_peak=0,window_start=0,ops=0,
@@ -1661,6 +1702,8 @@ extern bool tex_dirty;extern uint64_t tex_dirty_tracked,tex_dirty_checks,tex_dir
 // Readings of the 3D picture brightening (defined in namespace bright before dispatch)
 namespace bright{extern bool enabled;extern uint64_t applied;extern float last_k;}
 void perf_frame(){
+    perf.storage_page_union_bytes+=storage_frame_pages.size()*4096;
+    storage_frame_pages.clear();
     gfx_aff_reassert();
     {texel_distinct+=texel_frame_keys.size();for(auto k:texel_frame_keys)if(texel_prev_keys.count(k))++texel_reused;texel_prev_keys.swap(texel_frame_keys);texel_frame_keys.clear();}
     if(completion_wait_enabled)fold_completion_wait_stats();
@@ -1669,7 +1712,7 @@ void perf_frame(){
     pipelines_unsaved+=size_t(warm::compiled.exchange(0));
     if(pipelines_unsaved && stats.presents.load()>=pipeline_save_frame+300){pipeline_save_frame=stats.presents.load();save_pipeline_cache();}
     else if(xbg_warm_flush::due(stats.presents.load(),pipeline_flush_frame)){pipeline_flush_frame=stats.presents.load();warm::flush();}
-    uint64_t now=timing_clock();if(!perf.window_start){perf.window_start=now;perf.frames=0;return;}
+    uint64_t now=timing_clock();if(!perf.window_start){perf.window_start=now;perf.frames=0;perf.storage_page_union_bytes=0;return;}
     if(++perf.frames<60)return;
     if(memory_profile_counts)log_memory_profile_counts();
     double wall=double(now-perf.window_start)/1e6,f=double(perf.frames);
@@ -1688,6 +1731,35 @@ void perf_frame(){
     xbg_logf("NVN PERF storage_snapshots_per_frame=%.1f union_mb_per_frame=%.2f",storage_snap_count/f,storage_pages.size()*4096.0/1048576.0/tf);storage_pages.clear();storage_snap_count=0;
     xbg_logf("NVN PERF wtrack copied_kb_per_frame=%.1f dirty_pages_per_frame=%.1f mismatches=%llu fallbacks=%llu",wtrack::copied_bytes/1024.0/f,wtrack::dirty_pages/f,(unsigned long long)wtrack::mismatches,(unsigned long long)wtrack::fallbacks);wtrack::copied_bytes=wtrack::dirty_pages=0;
     xbg_logf("NVN PERF uniform_trimmed_bindings=%llu snap_mb_per_frame other=%.2f vertex=%.2f index=%.2f storage=%.2f texel=%.2f uniform=%.2f requested vertex=%.2f index=%.2f storage=%.2f",(unsigned long long)uniform_trimmed,snap_site_bytes[0]/1048576.0/f,snap_site_bytes[1]/1048576.0/f,snap_site_bytes[2]/1048576.0/f,snap_site_bytes[3]/1048576.0/f,snap_site_bytes[4]/1048576.0/f,snap_site_bytes[5]/1048576.0/f,snap_site_req[1]/1048576.0/f,snap_site_req[2]/1048576.0/f,snap_site_req[3]/1048576.0/f);for(auto &b:snap_site_bytes)b=0;for(auto &b:snap_site_req)b=0;
+    const double mib_divisor=1048576.0*f;
+    xbg_logf("NVN PERF storage_page_union_corrected mb_per_frame=%.2f",perf.storage_page_union_bytes/mib_divisor);
+    const auto &pv=perf.pv;
+    xbg_logf("NVN PERF pvfail calls=%.2f ok=%.2f none=%.2f partial=%.2f align=%.2f older_full=%.2f"
+        " bytes_mb=%.2f bytes_ok_mb=%.2f bytes_none_mb=%.2f bytes_partial_mb=%.2f bytes_align_mb=%.2f"
+        " bytes_older_full_mb=%.2f partial_intersect_mb=%.2f storage_ok=%.2f storage_none=%.2f storage_partial=%.2f"
+        " storage_align=%.2f storage_older_full=%.2f",
+        pv.total.calls/f,perf.pending_views/f,pv.none.calls/f,pv.partial.calls/f,pv.align.calls/f,pv.older_full.calls/f,
+        pv.total.bytes/mib_divisor,pv.ok_bytes/mib_divisor,pv.none.bytes/mib_divisor,
+        pv.partial.bytes/mib_divisor,pv.align.bytes/mib_divisor,pv.older_full.bytes/mib_divisor,pv.partial_intersect_bytes/mib_divisor,
+        pv.storage_ok/f,pv.storage_none/f,pv.storage_partial/f,pv.storage_align/f,pv.storage_older_full/f);
+    const auto &sw=snap_wb_perf;
+    xbg_logf("NVN PERF snap_wb_overlap storage_miss=%.2f miss_mb=%.2f none=%.2f none_mb=%.2f partial=%.2f partial_mb=%.2f"
+        " intersect_mb=%.2f full_after_pvfail=%.2f full_mb=%.2f full_align=%.2f full_align_mb=%.2f full_older=%.2f full_older_mb=%.2f",
+        sw.total.calls/f,sw.total.bytes/mib_divisor,sw.none.calls/f,sw.none.bytes/mib_divisor,
+        sw.partial.calls/f,sw.partial.bytes/mib_divisor,sw.partial_intersect_bytes/mib_divisor,
+        (sw.full_align.calls+sw.full_older.calls)/f,(sw.full_align.bytes+sw.full_older.bytes)/mib_divisor,
+        sw.full_align.calls/f,sw.full_align.bytes/mib_divisor,sw.full_older.calls/f,sw.full_older.bytes/mib_divisor);
+    xbg_logf("NVN PERF storage_miss_hist b4k=%.2f b64k=%.2f b256k=%.2f b1m=%.2f b4m=%.2f b4mplus=%.2f",
+        sw.hist[0]/f,sw.hist[1]/f,sw.hist[2]/f,sw.hist[3]/f,sw.hist[4]/f,sw.hist[5]/f);
+    snap_wb_perf=SnapshotWritebackPerf{};
+    const auto &sr=snap_range_perf;
+    xbg_logf("NVN PERF snap_range storage_miss=%.2f ok=%.2f ok_mb=%.2f align=%.2f align_mb=%.2f"
+        " partial=%.2f partial_mb=%.2f intersect_mb=%.2f none=%.2f none_mb=%.2f",
+        (sr.ok.calls+sr.align.calls+sr.partial.calls+sr.none.calls)/f,
+        sr.ok.calls/f,sr.ok.bytes/mib_divisor,sr.align.calls/f,sr.align.bytes/mib_divisor,
+        sr.partial.calls/f,sr.partial.bytes/mib_divisor,sr.partial_intersect_bytes/mib_divisor,
+        sr.none.calls/f,sr.none.bytes/mib_divisor);
+    snap_range_perf=SnapshotRangePerf{};
     xbg_logf("NVN PERF quad_rewrites=%llu warp_rewrites=%llu ldc_folds=%llu temps_forwarded=%llu nan_minmax=%llu",(unsigned long long)quad_rewrites.load(std::memory_order_relaxed),(unsigned long long)warp_rewrites.load(std::memory_order_relaxed),(unsigned long long)ldc_folds.load(std::memory_order_relaxed),(unsigned long long)temps_forwarded.load(std::memory_order_relaxed),(unsigned long long)nan_minmax_swaps.load(std::memory_order_relaxed));
     xbg_logf("NVN PERF snapfront front_hits=%.1f map_hits=%.1f invalidations=%.1f erased=%.1f",snap_front_hits/f,snap_map_hits/f,snap_invalidations/f,snap_invalidated/f);xbg_logf("NVN PERF textures bc_native=%llu bc_decoded=%llu live_images=%.1fMB bc_images=%.1fMB bc_payload=%.1fMB",(unsigned long long)native_bc_images,(unsigned long long)decoded_bc_images,image_bytes_live/1048576.0,bc_image_bytes_live/1048576.0,bc_data_bytes_live/1048576.0);snap_front_hits=snap_map_hits=snap_invalidations=snap_invalidated=0;
     if(bright::enabled){xbg_logf("NVN PERF bright applied=%.2f k=%.2f",bright::applied/f,bright::last_k);bright::applied=0;}
@@ -1849,30 +1921,75 @@ void snapshot_invalidate(uint64_t address,uint64_t bytes){
             if(address<e && address+bytes>b){SnapFront &f=snap_front_for(which,b,n);if(f.address==b && f.bytes==n)f.epoch=0;++snap_invalidated;it=m->erase(it);}else ++it;}
         ++which;}
 }
+enum class SnapshotWritebackMatch {None,Partial,Align,OlderFull};
+struct SnapshotWritebackOverlap {
+    SnapshotWritebackMatch match=SnapshotWritebackMatch::None;
+    uint64_t intersect_bytes=0;
+};
+static uint64_t pending_writeback_intersection(uint64_t address,uint64_t bytes,const PendingWriteback &w){
+    if(!xbg_wb_overlaps(address,bytes,w.addr,w.bytes))return 0;
+    return std::min(address+bytes,w.addr+w.bytes)-std::max(address,w.addr);
+}
 // GPU-resident view of a guest range whose newest content is a pending
 // (not yet written back) GPU result. The producing operation is followed by a
 // full barrier, so later reads of the view observe it in queue order.
-bool pending_view(uint64_t address,uint64_t bytes,VkDeviceSize align,Buffer &out){
+bool pending_view(uint64_t address,uint64_t bytes,VkDeviceSize align,Buffer &out,
+    SnapshotWritebackOverlap *storage_overlap=nullptr){
+    auto &pv=perf.pv;
+    const bool storage=snap_site==3;
+    pv.total.add(bytes);
     if(!slots[slot_index].recording && std::any_of(pending_writebacks.begin(),pending_writebacks.end(),[](const PendingWriteback &w){return bool(w.owner);}))recording_slot();
     for(auto w=pending_writebacks.rbegin();w!=pending_writebacks.rend();++w){
         if(!(address<w->addr+w->bytes && address+bytes>w->addr))continue;
-        if(address<w->addr || address+bytes>w->addr+w->bytes)return false;
-        VkDeviceSize delta=address-w->addr;if(align>1 && (w->buffer.offset+delta)%align)return false;
+        if(address<w->addr || address+bytes>w->addr+w->bytes){
+            pv.partial.add(bytes);
+            pv.storage_partial+=storage;
+            const uint64_t first_intersect=pending_writeback_intersection(address,bytes,*w);
+            pv.partial_intersect_bytes+=first_intersect;
+            uint64_t raw_intersect=first_intersect;
+            bool older_full=false;
+            // Inspect older entries for diagnostics. The first partial overlap still rejects the view.
+            for(auto older=w+1;older!=pending_writebacks.rend();++older){
+                if(xbg_wb_contains(older->addr,older->bytes,address,bytes)){
+                    older_full=true;
+                    pv.older_full.add(bytes);
+                    pv.storage_older_full+=storage;
+                    break;
+                }
+                if(storage_overlap)raw_intersect+=pending_writeback_intersection(address,bytes,*older);
+            }
+            if(storage_overlap){
+                if(older_full)storage_overlap->match=SnapshotWritebackMatch::OlderFull;
+                else if(raw_intersect)*storage_overlap={SnapshotWritebackMatch::Partial,raw_intersect};
+            }
+            return false;
+        }
+        VkDeviceSize delta=address-w->addr;
+        if(align>1 && (w->buffer.offset+delta)%align){
+            pv.align.add(bytes);
+            pv.storage_align+=storage;
+            if(storage_overlap)storage_overlap->match=SnapshotWritebackMatch::Align;
+            return false;
+        }
         out=w->buffer;out.offset+=delta;out.mapped=static_cast<uint8_t*>(out.mapped)+delta;out.size=bytes;++perf.pending_views;
+        pv.ok_bytes+=bytes;
+        pv.storage_ok+=storage;
         if(w->owner)slots[slot_index].retire.objects.push_back(w->owner);
         if(!w->owner && w->slot!=&slots[slot_index]){++xviews;slots[slot_index].xview=true;
             const_cast<Slot*>(static_cast<const Slot*>(w->slot))->viewed.push_back({out.buffer,out.offset,out.offset+bytes});
             static unsigned n=0;if(n++<24)xbg_logf("NVN XVIEW frame=%llu addr=%#llx bytes=%llu writeback=%#llx+%llu",(unsigned long long)stats.presents.load(),(unsigned long long)address,(unsigned long long)bytes,(unsigned long long)w->addr,(unsigned long long)w->bytes);}
         return true;
     }
+    pv.none.add(bytes);
+    pv.storage_none+=storage;
     return false;
 }
 // Write-tracked storage snapshots. Large read-only storage bindings (one 19.5 MB buffer per frame in the field,
 // of which only ~7 pages change) used to be copied whole every frame. Guest pages are write-protected after a
 // copy; a SIGSEGV on a tracked page marks it dirty and re-enables writes, so each frame copies only dirty pages
 // into a persistent per-address buffer (two versions; a version is reused only once its frame slot retired).
-// Every 240th use is verified against guest memory in full. On by default where the host routes faults here
-// (xbg_wtrack_use_host_hooks); files/gfx-no-wtrack or gfx-wtrack = '0' disables it.
+// Every 240th use is verified against guest memory in full. Android uses the gfx-wtrack marker to opt in.
+// The legacy xbg_wtrack_use_host_hooks entry point can enable tracking for other hosts.
 namespace wtrack {
 constexpr size_t min_bytes=1u<<20;constexpr unsigned max_regions=8,versions=2;bool enabled=true;int marker=-1;   // marker: gfx-wtrack 1 / 0 (or gfx-no-wtrack), -1 = none
 struct Region{std::atomic<uintptr_t> begin{0},end{0};std::atomic<uint8_t> *dirty=nullptr;};
@@ -2195,15 +2312,69 @@ Buffer snapshot(uint64_t address,size_t bytes,VkDeviceSize align=4){CPU_SCOPE(Sn
     SnapFront &f=snap_front_for(0,address,bytes);if(f.epoch==snapshot_epoch && f.address==address && f.bytes==bytes){++perf.snapshot_hits;++snap_front_hits;return f.buffer;}
     Buffer b=snapshot_slow(address,bytes,align);f.address=address;f.bytes=bytes;f.epoch=snapshot_epoch;f.buffer=b;return b;
 }
+static void record_storage_snapshot_miss(uint64_t address,uint64_t bytes,VkDeviceSize align){
+    auto &sr=snap_range_perf;
+    if(!xbg_wb_range_valid(address,bytes)){
+        sr.none.add(bytes);
+        return;
+    }
+    const uint64_t end=address+bytes;
+    storage_frame_pages.insert(address>>12,((end-1)>>12)+1);
+
+    const SnapMap &live=snapshots;
+    const uint64_t lo=address>snapshot_maxlen?address-snapshot_maxlen:0;
+    bool unaligned=false;
+    uint64_t first_intersect=0;
+    for(auto it=live.lower_bound({lo,0});it!=live.end() && it->first.first<end;++it){
+        const auto [base,len]=it->first;
+        const uint64_t entry_end=base+len;
+        if(address>=entry_end)continue;
+        if(xbg_wb_contains(base,len,address,bytes)){
+            if(align<=1 || (it->second.offset+(address-base))%align==0){
+                sr.ok.add(bytes);
+                return;
+            }
+            unaligned=true;
+        }else if(!first_intersect){
+            first_intersect=std::min(end,entry_end)-std::max(address,base);
+        }
+    }
+    if(unaligned)sr.align.add(bytes);
+    else if(first_intersect){
+        sr.partial.add(bytes);
+        sr.partial_intersect_bytes+=first_intersect;
+    }else sr.none.add(bytes);
+}
 Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align){
     auto key=std::make_pair(address,uint64_t(bytes));auto it=snapshots.find(key);
     if(it!=snapshots.end()){++perf.snapshot_hits;++snap_map_hits;return it->second;}
-    {Buffer view;if(pending_view(address,bytes,align,view)){snapshots.emplace(key,view);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return view;}}
+    SnapshotWritebackOverlap wb_overlap;
+    {Buffer view;if(pending_view(address,bytes,align,view,snap_site==3?&wb_overlap:nullptr)){snapshots.emplace(key,view);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return view;}}
     ++perf.snapshot_misses;perf.snapshot_bytes+=bytes;snap_site_req[snap_site<6?snap_site:0]+=bytes;if(snap_site==3){static unsigned logged=0;if(logged<40 && bytes>=65536){++logged;xbg_logf("NVN PERF storage_snapshot addr=%#llx bytes=%zu frame=%llu",(unsigned long long)address,bytes,(unsigned long long)stats.presents.load());}++storage_snap_count;if(timing_now())for(uint64_t pg=address>>12;pg<=(address+bytes-1)>>12;pg++)storage_pages.insert(pg);}   // page union: timed frames only (~4.8k inserts per D2R frame)
     cpu_access(address,bytes,1);   // a pending GPU result that only partly covers the range (or is misaligned for a view) lands first
     if(snap_site==3 && storage_cache::mode){Buffer cached;if(storage_cache::snapshot(address,bytes,cached)){snapshots.emplace(key,cached);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return cached;}}
     if(snap_site==3 && bytes>=wtrack::min_bytes && wtrack::enabled && !ab_off("wtrack")){Buffer t;if(wtrack::snapshot(address,bytes,t)){snapshots.emplace(key,t);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return t;}}
     if((snap_site==1 || snap_site==2) && vcache::enabled && !ab_off("vcache")){Buffer v;if(vcache::lookup(address,bytes,v)){snapshots.emplace(key,v);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return v;}}
+    // Count only the final stream_buffer path (same population as snap_site_bytes[3]).
+    // The overlap was captured before cpu_access could retire pending writebacks.
+    if(snap_site==3){
+        auto &sw=snap_wb_perf;
+        sw.total.add(bytes);
+        switch(wb_overlap.match){
+        case SnapshotWritebackMatch::None: sw.none.add(bytes);break;
+        case SnapshotWritebackMatch::Partial:
+            sw.partial.add(bytes);
+            sw.partial_intersect_bytes+=wb_overlap.intersect_bytes;
+            break;
+        case SnapshotWritebackMatch::Align: sw.full_align.add(bytes);break;
+        case SnapshotWritebackMatch::OlderFull: sw.full_older.add(bytes);break;
+        }
+        constexpr std::array<uint64_t,5> limits={4*1024,64*1024,256*1024,1024*1024,4*1024*1024};
+        size_t bucket=0;
+        while(bucket<limits.size() && bytes>=limits[bucket])++bucket;
+        ++sw.hist[bucket];
+        record_storage_snapshot_miss(address,bytes,align);
+    }
     snap_site_bytes[snap_site<6?snap_site:0]+=bytes;
     Buffer b=stream_buffer(bytes,reinterpret_cast<const void*>(address),bytes,false);snapshots.emplace(key,b);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return b;
 }
