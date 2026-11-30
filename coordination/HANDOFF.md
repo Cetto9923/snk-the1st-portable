@@ -1675,3 +1675,18 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
   - `apksigner verify --verbose`：通过（Scheme v3 `true`）；`aapt2 dump badging`：包名 `org.snk.the1st.gamewindow`，`versionCode='10'`，`versionName='1.0.8-unified'`，`arm64-v8a`；`unzip -l` 确认含 `assets/snk-cheats.json`（59,164 B）、`classes.dex`（199,340 B）、`lib/arm64-v8a/libffrs_game_window.so`（13,335,952 B）；`llvm-readelf -l` 确认全部 `LOAD` 段对齐 `0x4000`（16KB）；`llvm-nm -D` 确认全部 22 个 JNI 导出符号存在。
   - `NOT_RUN`：真机安装与多设备实机运行验证（本机当前无 ADB 连接设备）。
   - 下一步：真机连接后使用 `adb -s <serial> install -r .local/unified-v2/.local/android-apk/snk-the1st-game-window-debug.apk` 验证首次启动、画面渲染、帧率稳定性及设置内崩溃诊断报告导出。
+
+## 2026-11-30 接管：源码/构建/装机不同源的结构性修复（分支 `task/T94-unified-v2`）
+
+- **接管核对**：Hermes 侧 `guard-state/snk-perf-20261130.json` 的 `running_workers` 为空、看板无自动重试、`active_sessions` 为空；退出回执与 `docs/analysis/HANDOFF-TO-CLAUDE-CODE-20261130.md` 一致。接管时 HEAD `2b3de1c`，10 改 + 4 未跟踪。全部未提交改动快照到 `.local/handoff-20261130/snapshot/`（`tracked.patch` sha256 `b499d6f7…`），存档未触碰。
+- **根因（三条结构性，而非原判定的表象）**：
+  1. 仓库从未有 isolated 变体的构建定义。`.local/build/game-window-apk.UrLvBn/base.apk`（10:59 staging）里 `applicationId=org.snk.the1st.isolated`、`versionName=0.2-isolated`、`label=SNK 隔离测试版`，而仓库只有 `org.snk.the1st.gamewindow`/`0.2`。被测包是临时目录手工改包产物，任何 checkout 都重建不出。
+  2. 源码按包名硬编码调试行为：未提交改动里 `path.find("/org.snk.the1st.isolated/files")` 控制静音与 `gfx-cpu-profile` 轮询，同一源码在不同 applicationId 下行为不同。
+  3. 构建不可复现：zip payload 条目带构建时间 mtime，同一源码两次构建 APK 哈希不同（条目内容相同）。
+- **修复**：新增 `scripts/android/build_isolated_apk.py`（每次从 canonical 源派生 isolated 的 manifest/资源，输出 `snk.build-identity.v1` 记录）与 `scripts/android/install_verify_apk.py`（装机后回读 `base.apk` 哈希比对，不接受 install 的 Success）；静音改 `files/gfx-silent-output` 标记、`gfx-cpu-profile` 空闲时每 120 present 重读；`build_game_window_apk.sh` 固定 payload 时间戳并加 `zip -X`。
+- **构建身份**：commit `206e3cd`，`org.snk.the1st.isolated` / `0.2-isolated` / vc `11`，签名证书 `0203b98094ec6fd5811162a236b376241e8425653996744c418e0cc00696969d`（v3），APK SHA-256 `14250205b7a342cd76531859f4f3cabfc7c36262a61a370c19bdee88d7e7b6c3`，3 954 206 B。同一 commit 连续两次构建得到同一哈希。身份记录在 `.local/android-apk/snk-the1st-isolated-0.2-isolated-arm64.identity.json`。
+- **附带修复**：`restoreSave`/`quickSave`/`loadSnapshot` 原先把 `<files>/saves` 当存档根，而客体实际写 `<files>/codex-local-save`；四处已统一走 `SaveExporter.runtimeRoot()`。
+- **验证**：`tests/graphics` 110 passed / 1 skipped / 7 failed，同样 7 项在 pristine HEAD `2b3de1c` 干净导出上复跑同样失败（既有问题）；`verify_host.py --runtime-contracts` 18/19，唯一失败 `module-load-info` absent-blocked；改动相关定向测试全通过；Java 全部编译通过；构建可复现实测通过。
+- **NOT_RUN**：装机、真机运行、帧率与画质测量。仓库规则指定的 RG477M（`RG477M01445122`）未连接（`adb devices` 无此序列号，5038 为空），荣耀设备按用户要求暂停。
+- **恢复命令**：`python3 scripts/android/install_verify_apk.py --apk .local/android-apk/snk-the1st-isolated-0.2-isolated-arm64.apk --identity .local/android-apk/snk-the1st-isolated-0.2-isolated-arm64.identity.json --serial RG477M01445122`，期望 `SAME_BYTES` 且 `lastUpdateTime` 变化。
+- **详细记录**：`docs/analysis/takeover-20261130.md`。
