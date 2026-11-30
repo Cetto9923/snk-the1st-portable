@@ -1865,3 +1865,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 此前户外实景日志约 14.5 次计算调度每帧。对需要回写或抓取的普通计算调度，将同一着色器写入后紧邻的两条屏障合并，保留主机与后续 GPU 的目的范围。
 - 32 种源级路径、一个开通道回退、负控和 19 项已有回归通过。Apple M5 Vulkan 三组各核对 1,179,648 个 32 位数据，原版、候选和 A/B 关闭候选分别发出 384、192、384 条计算源屏障。
 - 私有补丁、隔离包 `ee6f3cba…`、签名与复测日志在 `.local/codex-perf-takeover-20261130/dispatch-host-visibility.vidVOP`。运行源码恢复至基线。待荣耀真机恢复后用 `gfx-ab-target=cshostbarrier`、`gfx-ab-toggle=12` 核对 `compute_host_barriers_merged` 及实景帧时间。户外站立闪动与口琴过场仍需真机复测。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 口琴草地工作组独立重放
+
+- 基线 `4e2b4fe`。三项户外候选仍待真机。现有实测显示户外 GPU 工作约 19 ms，口琴某些草地调度独占超过 100 ms。下轮优先核实口琴的异常线程和实例内容。
+- 本轮复用第 11,156 帧，原着色器经 `vkCmdDispatchBase` 保留原组编号，单独运行第 11、52、63、91 组和两个边界组。128 次 Mac 重放通过实际逐线程记录与四类 128 字节实例内容核验。Android API 29 / AArch64 重放程序编译成功。
+- 原件和恢复命令在 `.local/codex-perf-takeover-20261130/grass-group-replay.4v8dm5`，输入校验为 `device-inputs.sha256`。所在目录运行 `sh run-group-replay.sh ./replay-groups-adreno ./game-capture.bin . ./group-results`。荣耀操作仍暂停，实帧、口琴及闪动验收尚待完成。[复盘与重放报告](../docs/analysis/codex-honor-display-perf-20261130.md)

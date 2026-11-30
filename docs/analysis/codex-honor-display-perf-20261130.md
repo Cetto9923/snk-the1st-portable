@@ -695,3 +695,31 @@ SNK_REPLAY_TRACE_DIR=trace ./replay-trace-adreno game-capture.bin \
 隔离 APK `0.2-perfqa` / code 11 构建和签名校验通过，SHA-256 `ee6f3cba66fef23f2d3f8a574d892da913e7e74b864f0dba945e79e76926197a`。荣耀操作按当前工作树记录暂停，候选留在私有证据目录，运行源码恢复至基线。实际触发次数、游戏帧率和静止闪动待荣耀同档复测。
 
 证据在 `.local/codex-perf-takeover-20261130/dispatch-host-visibility.vidVOP`，包含最终补丁、源级提取、主机 Vulkan 复测、负控、APK 身份和 `artifacts.sha256`。主机复算 `"$evidence/dispatch-host" "$evidence/chain.spv"`。恢复荣耀测试后，在隔离包用 `gfx-ab-target=cshostbarrier` 和 `gfx-ab-toggle=12`，按 `NVN PERF compute_host_barriers_merged` 核对触发，再比较同场景的真实工作帧、帧间隔、GPU 时间及固定背景区域变化。
+
+### 复盘口琴瓶颈并隔离四个异常工作组
+
+基线 `4e2b4fe`。最近三项户外候选分别针对待写回范围查询、命令槽初始屏障和计算回读屏障，均只有主机层证据。此前户外真机固定机位的工作帧约 43.33 FPS，GPU 常规采样约 19 ms，仍高于 60 FPS 的 16.67 ms 帧预算。口琴过肩镜头约 11 FPS，部分草地计算自身超过 100 ms。下一次真机优先验证可解释这段数量级差异的草地路径。户外三个候选应各自验证后再判断是否组合。
+
+参考 Mesa 抓取同一 SPIR-V 后单独替换测试的做法，继续复用荣耀第 11,156 帧的同一份缓冲。先用原计算管线重放全部 118 组，再以 `vkCmdDispatchBase` 逐组运行历史记录中最异常的第 11、52、63、91 组，另取第 0、117 组作边界对照。命令保留实际工作组编号以及每组 64 线程。原模块和三种对照模块均无 `NumWorkgroups` 引用。全组 `vkCmdDispatchBase` 单独验证传入方式及管线标记，再做局部调度。每轮都把间接计数、原始描述符别名和缓冲恢复到同一快照。 [Mesa 的 SPIR-V 抓取与替换](https://docs.mesa3d.org/spirv/index.html) · [Khronos 工作组基址调度](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatchBase.html)
+
+Apple M5 / MoltenVK 在八种调度条件下各执行四种模块各四轮，共 128 次。以下为原路径，各条件均核对候选、探针的完整 128 字节实例。忽略原子分配顺序后，完整调度两种入口的四类记录完全一致。单组的全部有效记录逐字包含在完整调度相应类别中，64 个线程的追踪数据逐字匹配其在全组调度中的记录，组外哨兵均未被改动。
+
+| 工作组范围 | 四类草地实例数 | 合计 |
+|---|---:|---:|
+| 全部 118 组 | 510 / 74 / 5531 / 298 | 6,413 |
+| 单组 0 | 286 / 74 / 59 / 74 | 493 |
+| 单组 11 | 0 / 0 / 91 / 1 | 92 |
+| 单组 52 | 0 / 0 / 26 / 3 | 29 |
+| 单组 63 | 0 / 0 / 127 / 4 | 131 |
+| 单组 91 | 0 / 0 / 142 / 1 | 143 |
+| 单组 117 | 0 / 0 / 1 / 0 | 1 |
+
+私有证据在 `.local/codex-perf-takeover-20261130/grass-group-replay.4v8dm5`。脚本的第二次完整 Mac 执行及后处理退出 0，五种非法范围均按预期退出 1。原模块及变体通过 Vulkan 1.1 静态校验。Android 首次以 API 26 链接无法解析核心 Vulkan 1.1 的 `vkGetPhysicalDeviceProperties2`，改用 API 29 后编译和 AArch64 ELF 核对通过。当前工作树的荣耀操作暂停，Android 产物尚未执行。
+
+恢复荣耀测试后，依 `device-inputs.sha256` 核对并将 ARM64 程序、快照、脚本和三项对照模块放在同一个私有临时目录。从该目录执行如下命令。先比对原模块完整调度与基址为 0 的完整调度，再看异常组单独运行的差值。如果原模块单组仍异常，继续追同组哪一级循环先偏离；如果只在全部组重放时异常，优先排查共享输出、调度顺序或管线编译差异。候选即使较快，也需核对原始行为和有效实例内容，之后才能测实际口琴画面和其他场景。
+
+```sh
+sh run-group-replay.sh ./replay-groups-adreno ./game-capture.bin . ./group-results
+```
+
+将输出取回项目私有目录后用 `python3 "$evidence/report-group-replay.py" /path/to/group-results` 复算。对主机现有结果可执行 `python3 "$evidence/compare-groups.py" "$evidence/run-script-host"`。
