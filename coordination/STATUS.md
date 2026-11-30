@@ -1,7 +1,7 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-30T22:22:29.536331+08:00
-阶段：2026-11-30 接管：源码/构建/装机不同源的三条结构性根因已修复并提交；isolated 变体现可从源码复现构建（同 commit 两次构建 SHA-256 相同）；真机回读与帧率/画质验收因 RG477M 未连接而 BLOCKED
+状态事件时间：2026-11-30T22:37:50.466475+08:00
+阶段：2026-11-30 接管：源码/构建/装机不同源已闭环（荣耀平板回读 base.apk 与产物逐字节一致）；真实场景实测约 22 FPS，30/40/60 目标未达成；画质与存档通过
 总控：Claude Code
 更新方式：按事件更新，没有后台自动刷新。
 
@@ -54,15 +54,15 @@
 
 ## 独占写入
 
-- {"task": "TAKEOVER-20261130", "owner": "Claude Code / 接管", "paths": ["docs/analysis/takeover-20261130.md", "scripts/android/build_isolated_apk.py", "scripts/android/install_verify_apk.py"], "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2", "branch": "task/T94-unified-v2", "acquired_at": "2026-11-30T22:18:59.022830+08:00", "checkpoint": "HEAD 9f29a10；isolated 产物 sha256 f1e434cd45be805ea420993c11aa3003a1aaaa6adbc2253ea2f9d23d6b862f01（3 954 206 B）；RG477M 未连接，装机回读 NOT_RUN"}
+- {"task": "TAKEOVER-20261130", "owner": "Claude Code / 接管", "paths": ["docs/analysis/takeover-20261130.md", "scripts/android/build_isolated_apk.py", "scripts/android/install_verify_apk.py"], "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2", "branch": "task/T94-unified-v2", "acquired_at": "2026-11-30T22:18:59.022830+08:00", "checkpoint": "HEAD 261723d；荣耀装机包 sha256 f1e434cd…（已回读一致）；室内 22.04 FPS / 逐帧 21.97 FPS；RG477M 仍未连接"}
 
 ## 阻塞
 
-- {"id": "BLOCKER-RG477M-OFFLINE-20261130", "reason": "仓库规则指定的验收设备 RG477M01445122 未连接（adb devices 无此序列号，5038 端口为空），装机 base.apk 回读与真实场景帧率/画质验收无法执行", "resume": "设备连回后执行 scripts/android/install_verify_apk.py --serial RG477M01445122"}
+- {"id": "BLOCKER-RG477M-OFFLINE-20261130", "reason": "仓库规则指定的 RG477M01445122 未连接；本轮按用户指令在荣耀平板上完成同源核对与真实场景验收，天玑设备仍未验收", "resume": "RG477M 连回后执行 scripts/android/install_verify_apk.py --serial RG477M01445122"}
 
 ## 已验证
 
-- 2026-11-30 接管：三条结构性根因已修复并提交——(1) 仓库无 isolated 构建定义，现由 scripts/android/build_isolated_apk.py 从 canonical 源派生；(2) 源码按包名硬编码调试行为，改为 gfx-silent-output / gfx-cpu-profile 标记驱动；(3) 构建不可复现，payload 时间戳固定后同 commit 两次构建哈希相同。包名 org.snk.the1st.isolated / 0.2-isolated / vc11 / 证书 0203b980…。当前 HEAD 9f29a10 产物 sha256 f1e434cd…（3 954 206 B）。verify_host 18/19（module-load-info absent-blocked）；graphics 110 passed 7 failed，同样 7 项在 pristine HEAD 2b3de1c 复跑同样失败，属既有问题。memo 偏移改动经 external-review（cursor 路线）只读复核，采纳其加固建议（失败分支 clear），回执在 .local/external-review-20261130/run1/。
+- 2026-11-30 荣耀真机验收（docs/analysis/honor-device-acceptance-20261130.md）：装机 base.apk SHA-256 f1e434cd45be805ea420993c11aa3003a1aaaa6adbc2253ea2f9d23d6b862f01 与产物逐字节一致，lastUpdateTime 11:01:10→22:28:13；真实场景（布莱特家室内，读档进入）三轮各 20 秒，引擎窗口 22.04 FPS、逐帧 21.97 FPS，标题画面 58.6 FPS；画质无黑块/缺面/错位，录屏重影与红色棋盘纹经 screencap 同刻对照判为 screenrecord 伪影；存档两文件大小与 mtime 全程未变。新计数器真机生效：snap_range 42.33 次/帧全为 none，wb_audit nocov 19.97 MB、superseded=0。
 - 已核对独立 SNK GitHub 仓库与 RG477M MT6897 / Android 14 设备身份。
 - 社区预览候选 b5837d53 在 RG477M 覆盖安装成功，原签名 SHA256 0203b980… 一致。
 - RG477M 触屏菜单、编辑面板与显示切换已截图验证。6611 个着色器设备 SHA256 一致。
@@ -108,7 +108,7 @@
 
 ## 未验证
 
-- RG477M01445122 未连接：装机 base.apk 回读、真实场景帧率与画质验收全部 NOT_RUN；本轮 isolated 产物 14250205… 尚未安装到任何设备。
+- 帧率目标 30/40/60 未达成（室内约 22 FPS，相对基线 +5%~+11%）；仅覆盖布莱特家室内一段流程，未做战斗/切图/长流程；存档因 scoped storage 无法逐字节哈希，仅用大小+mtime+读档成功核对；RG477M01445122 仍未连接，天玑设备验收未做。
 - v1.0.3 Honor installation and actual Qualcomm game test pending USB reconnect explicitly deferred by user. Full stable30 and physical AV/lip sync remain incomplete. Automatic optimization will pause per user after publication.
 - T76 installed78a1dfc1: save008 SF29.604 max132.319ms;save007 SF28.510 max99.274ms. Overall stable30 remains pending.
 - T75 latest installed9b410c8b: gate SF29.580 then29.035;flower28.233 with132.294ms physical max. Stable30 remains pending.

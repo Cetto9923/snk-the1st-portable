@@ -1690,3 +1690,19 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - **NOT_RUN**：装机、真机运行、帧率与画质测量。仓库规则指定的 RG477M（`RG477M01445122`）未连接（`adb devices` 无此序列号，5038 为空），荣耀设备按用户要求暂停。
 - **恢复命令**：`python3 scripts/android/install_verify_apk.py --apk .local/android-apk/snk-the1st-isolated-0.2-isolated-arm64.apk --identity .local/android-apk/snk-the1st-isolated-0.2-isolated-arm64.identity.json --serial RG477M01445122`，期望 `SAME_BYTES` 且 `lastUpdateTime` 变化。
 - **详细记录**：`docs/analysis/takeover-20261130.md`。
+
+## 2026-11-30 荣耀平板真机验收（同源闭环 + 真实场景）
+
+- **设备**：HONOR ROD2-W69 / SM8635 / Adreno 735 / Android 16（`adb -s A42BBB5109000333`，无线调试）。用户指令改用荣耀平板，仓库规则里的 RG477M 仍未连接。
+- **同源闭环**：装机 `org.snk.the1st.isolated` 的 `base.apk` 回读 SHA-256 `f1e434cd45be805ea420993c11aa3003a1aaaa6adbc2253ea2f9d23d6b862f01`，与构建产物逐字节一致；`lastUpdateTime` 由 `11:01:10` 变为 `22:28:13`。旧装机包 `7c9e770d…` 已备份到 `.local/honor-test-20261130/backup/installed-before.apk`。
+- **引擎自证**：`NVN wtrack enabled=0` + `NVN wtrack host hooks bound` + `copied_kb_per_frame=0.0`，target_fps 仍 60（未被降速）。
+- **帧率（真实场景：布莱特家室内，读档进入，3 轮各 20 s，含移动与转镜头）**：
+  - 引擎窗口（draws>300，54 个窗口）：fps 均值 **22.04**（17.85–27.08，sd 2.49），submit_cpu 44.27 ms，gpu 8.94 ms；P50 22.14 / P95 25.99。
+  - 逐帧时间戳：室内 **21.97 FPS**（P50 45.72 ms、P95 59.19 ms、P99 65.08 ms、max 209.8 ms），0% 帧快于 16.7 ms；标题画面 58.60 FPS。
+  - **30 / 40 / 60 FPS 均未达成**。
+- **画质**：截图与 screencap 直读均无黑块、缺面、贴图错位，16:9 保持。`screenrecord` 抽帧在快速转镜头时出现角色重影与红色棋盘纹，同刻 `screencap` 直读干净 → 判为录屏合成伪影，非渲染缺陷。
+- **存档**：`save015/data.dat` 2 097 583 B、`sdmem000/data.dat` 50 764 B，测试前后大小与 mtime（1795970151）完全一致，读档成功。目录受 scoped storage 保护，shell/run-as 均无法读内容，故用「大小 + mtime + 读档成功」三重核对，未做逐字节哈希。
+- **设备复原**：`gfx-*` 标记测试前后 `diff` 为空；游戏已 `force-stop`；未改系统设置与音量。
+- **性能构成（新计数器首份真机数据）**：`parts_ms_per_frame` 中 snapshot 11.00、fence 9.81、descriptor 3.78 ms 为大项。`snap_range storage_miss=42.33` 全部为 `none`（ok/align/partial 均为 0），`storage_miss_hist` 以 64K 段最多（16.4 次/帧），`storage_page_union_corrected=38.3 MB/帧`；`wb_audit` 每帧 18.5 次、20.12 MB，`nocov 19.97 MB / 15.5 次`、`superseded=0`。指向 snapshot 的 11 ms 是"42 次/帧整段复制"，不是待写回覆盖重拷。
+- **证据目录**：`.local/honor-test-20261130/`（backup / rounds / ghost / shots）；报告 `docs/analysis/honor-device-acceptance-20261130.md`。
+- **下一步**：攻 snapshot 的 42 次/帧整段复制（64K 段占多数）；RG477M 连回后补天玑设备验收。
