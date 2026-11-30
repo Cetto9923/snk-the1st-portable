@@ -1871,3 +1871,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 基线 `4e2b4fe`。三项户外候选仍待真机。现有实测显示户外 GPU 工作约 19 ms，口琴某些草地调度独占超过 100 ms。下轮优先核实口琴的异常线程和实例内容。
 - 本轮复用第 11,156 帧，原着色器经 `vkCmdDispatchBase` 保留原组编号，单独运行第 11、52、63、91 组和两个边界组。128 次 Mac 重放通过实际逐线程记录与四类 128 字节实例内容核验。Android API 29 / AArch64 重放程序编译成功。
 - 原件和恢复命令在 `.local/codex-perf-takeover-20261130/grass-group-replay.4v8dm5`，输入校验为 `device-inputs.sha256`。所在目录运行 `sh run-group-replay.sh ./replay-groups-adreno ./game-capture.bin . ./group-results`。荣耀操作仍暂停，实帧、口琴及闪动验收尚待完成。[复盘与重放报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 口琴草地实例位置复盘
+
+- 基线 `7290f5d`，第 11,156 帧全部绑定前后哈希核对通过。原捕获中第 2、3 类实际实例，有 1,153 / 27 条中心越过同一视锥平面 10 个场景单位以上，Mac 同输入两类均为 0。Mac 第 2 类有一条非有限位置，单独计数。
+- 私有探针记录逐线程内层索引范围和实际写入位置。Mac 16 次四类记录完全一致，八个探针运行逐线程一致。原件及复算在 `.local/codex-perf-takeover-20261130/grass-instance-delta.2651S0`。
+- 荣耀恢复测试后，使用 [报告所列 Android 重放命令](../docs/analysis/codex-honor-display-perf-20261130.md) 逐线程核对越界计数和空间分布。保持原游戏行为，真实口琴帧率与闪动待验。
