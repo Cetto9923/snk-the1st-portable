@@ -3433,6 +3433,7 @@ void tidy_rewrite(std::vector<uint32_t> &words){
     if(ldc_fold){size_t k=xbg_spirv_ldc_fold(words.data(),words.size(),out);if(k){words.swap(out);ldc_folds.fetch_add(k,std::memory_order_relaxed);}}
     if(forward_temps){size_t k=xbg_spirv_forward_temps(words.data(),words.size(),out);if(k){words.swap(out);temps_forwarded.fetch_add(k,std::memory_order_relaxed);}}
 }
+constexpr char snk_grass_compute_key[]="3c2b8a10818baf41";
 bool snk_grass_arguments_audited(const std::vector<uint32_t> &words){
     static const uint8_t audited[32]={
         0x48,0x50,0x0c,0x84,0xf8,0xde,0xbc,0x68,0xe6,0x8e,0xa0,0x0b,0xa7,0x58,0x44,0x6f,
@@ -3440,7 +3441,7 @@ bool snk_grass_arguments_audited(const std::vector<uint32_t> &words){
     uint8_t digest[32];nvn_sha256(words.data(),words.size()*4,digest);
     return std::memcmp(digest,audited,sizeof(audited))==0;
 }
-bool honor_radix_sync=false,snk_grass_scalar=false;
+bool honor_radix_sync=false,snk_grass_scalar=false,snk_grass_spirv_opt=false;
 unsigned partial_overlay_diagnostic=0;
 void snk_sort_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
     if(stage!=5 || std::strcmp(key,"c5bc8b44a9224e7a"))return;
@@ -3682,7 +3683,7 @@ std::vector<uint32_t> shader_float_buffer_bindings(const std::vector<uint32_t> &
 bool integer_buffer_format(uint32_t value){
     return value==VK_FORMAT_R16_UINT || value==VK_FORMAT_R32_UINT;
 }
-void optimize_shader_words(std::vector<uint32_t> &words,uint32_t stage,const std::string &key,const char *loader){
+void optimize_shader_words(std::vector<uint32_t> &words,uint32_t stage,const std::string &key,const char *loader,bool audited_grass){
 #ifdef XBG_HAVE_SPIRV_OPT
     honor_inline_rewrite(words,stage,key,loader);
 #endif
@@ -3690,6 +3691,17 @@ void optimize_shader_words(std::vector<uint32_t> &words,uint32_t stage,const std
     warp_rewrite(words,stage,key.c_str(),loader);
     narrow_rewrite(words,stage,key.c_str(),loader);
     tidy_rewrite(words);
+#ifdef XBG_HAVE_SPIRV_OPT
+    if(audited_grass && snk_grass_scalar && snk_grass_spirv_opt &&
+       properties.vendorID==0x5143){
+        const auto original_size=words.size();
+        const auto result=xbg_optimize_compute_instructions(words);
+        xbg_logf("NVN Honor grass performance passes loader=%s result=%d words=%zu->%zu",
+                 loader,int(result),original_size,words.size());
+    }
+#else
+    (void)audited_grass;
+#endif
     if(position_precise && stage<4){
         const size_t marked=xbg_spirv_precise(words);
         if(marked)xbg_logf("NVN position precision shader=%s stage=%u loader=%s marked=%zu",key.c_str(),stage,loader,marked);
@@ -3702,12 +3714,12 @@ bool specialize_integer_buffers(std::vector<uint32_t> &words,const IntegerBuffer
     }
     words.swap(changed);return true;
 }
-bool optimize_runtime_shader(std::vector<uint32_t> &words,uint32_t stage,const std::string &base,const std::string &identity,const char *loader){
+bool optimize_runtime_shader(std::vector<uint32_t> &words,uint32_t stage,const std::string &base,const std::string &identity,const char *loader,bool audited_grass){
     std::vector<uint32_t> reused;
     const bool found=shader_reuse && !ab_off("shreuse") && warm::take_rewritten(identity,words,reused);
     if(found && shader_reuse!=2)words.swap(reused);
     else{
-        optimize_shader_words(words,stage,base,loader);
+        optimize_shader_words(words,stage,base,loader,audited_grass);
         if(found && reused!=words){
             ++shader_reuse_mismatches;
             warm::reject_reuse();
@@ -3784,7 +3796,7 @@ Shader *load_shader(const void *control){
     if(!p->integer_buffer_bindings.empty())p->variant_source=words;
 
     if(h.stage==5)for(size_t i=5;i+5<words.size();){uint32_t wc=words[i]>>16,op=words[i]&0xffffu;if(!wc)break;if(op==16 && wc>=6 && words[i+2]==17u){p->local[0]=words[i+3];p->local[1]=words[i+4];p->local[2]=words[i+5];}i+=wc;}
-    const bool have_reused=optimize_runtime_shader(words,h.stage,key,key,"runtime");
+    const bool have_reused=optimize_runtime_shader(words,h.stage,key,key,"runtime",p->snk_grass_arguments);
     p->filter_independent_bindings=xbg_spirv_filter_independent(words);
     load_t2=timing_clock();
     {bool typed_candidate=false;
@@ -3959,7 +3971,7 @@ Shader *integer_buffer_variant(Shader &base){
     const uint64_t load_monotonic=shader_monotonic_ns(),load_frame=stats.presents.load();
     std::vector<uint32_t> words=base.variant_source;
     need(specialize_integer_buffers(words,formats),"Integer buffer specialization shape changed");
-    const bool reused=optimize_runtime_shader(words,base.stage,base.key,identity,"runtime-variant");
+    const bool reused=optimize_runtime_shader(words,base.stage,base.key,identity,"runtime-variant",base.snk_grass_arguments);
     auto variant=std::make_unique<Shader>();
     variant->key=base.key;variant->identity=identity;variant->stage=base.stage;
     variant->bindings=base.bindings;variant->inputs=base.inputs;variant->input_classes=base.input_classes;
@@ -4573,11 +4585,12 @@ VkShaderModule load_module(const std::string &key,uint32_t vertex_kinds=0){
     size_t off=sizeof(h)+size_t(h.binding_count)*sizeof(xbg_shader_binding)+size_t(h.input_count)*4+h.c1_bytes;if(off+h.spirv_bytes!=b.size())return VK_NULL_HANDLE;
     if(output_kinds && h.stage!=4)return VK_NULL_HANDLE;
     std::vector<uint32_t> w(h.spirv_bytes/4);memcpy(w.data(),b.data()+off,h.spirv_bytes);spv_override(base_key,w);
+    const bool audited_grass=h.stage==5 && base_key==snk_grass_compute_key && snk_grass_arguments_audited(w);
     snk_sort_rewrite(w,h.stage,base_key.c_str(),"warm");snk_exposure_rewrite(w,h.stage,base_key.c_str(),"warm");boss_interface_rewrite(w,h.stage,base_key.c_str(),"warm");snk_counter_rewrite(w,h.stage,base_key.c_str(),"warm");histogram_sync_rewrite(w,h.stage,base_key.c_str(),"warm");stencil_rewrite(w,h.stage,base_key.c_str(),"warm");validate_capabilities(w,h.stage);
     if(!specialize_integer_buffers(w,ib_formats))return VK_NULL_HANDLE;
     std::vector<uint32_t> rewrite_input;
     if(keep_rewritten && !vertex_kinds && !output_kinds && vertex.empty() && linear.empty())rewrite_input=w;
-    optimize_shader_words(w,h.stage,base_key,"warm");
+    optimize_shader_words(w,h.stage,base_key,"warm",audited_grass);
     if(!typed.empty()){
         std::vector<XbgTypedStorageRequest> typed_requests;
         for(const auto &entry:typed)typed_requests.push_back({entry.first,xbg_spirv_image_format(entry.second)});
@@ -6291,7 +6304,6 @@ void pass_prof_draw(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.prof ||
     if(r.first.empty() && r.att==7) xbg_logf("CODEX_VP frame=%llu target=%ux%u fmt=%u viewport=%g,%g,%g,%g scissor=%d,%d,%u,%u",(unsigned long long)s.prof_frame,r.w,r.h,r.fmt,state.viewport.x,state.viewport.y,state.viewport.width,state.viewport.height,state.scissor.offset.x,state.scissor.offset.y,state.scissor.extent.width,state.scissor.extent.height);
     if(r.first.empty())r.first=keys;else if(r.last!=keys)r.mixed=true;r.last=std::move(keys);
 }
-constexpr char snk_grass_compute_key[]="3c2b8a10818baf41";
 int pass_prof_compute_begin(VkCommandBuffer cmd,const p_dispatch &p){
     if(pass_prof_grass_only && state.shader[5]->key!=snk_grass_compute_key)return -1;
     int index=pass_prof_reserve(cmd);if(index<0)return index;
@@ -9303,6 +9315,8 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      std::string base=cut==std::string::npos?directory:directory.substr(0,cut);
      FILE *marker=fopen((base+"/gfx-grass-scalar").c_str(),"rb");
      snk_grass_scalar=!marker || fgetc(marker)!='0';if(marker)fclose(marker);
+     marker=fopen((base+"/gfx-grass-spirv-opt").c_str(),"rb");
+     snk_grass_spirv_opt=marker && fgetc(marker)=='1';if(marker)fclose(marker);
      marker=fopen((base+"/gfx-grass-count-trace").c_str(),"rb");
      grass_count_trace=marker && fgetc(marker)=='1';if(marker)fclose(marker);
      xbg_logf("NVN scalar grass counter=%u (marker gfx-grass-scalar)",unsigned(snk_grass_scalar));}

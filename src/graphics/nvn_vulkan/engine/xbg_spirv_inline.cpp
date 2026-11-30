@@ -46,3 +46,16 @@ XbgInlineResult xbg_trim_unused_vertex_outputs(std::vector<uint32_t> &words) {
     words.swap(rewritten);
     return XbgInlineResult::Changed;
 }
+
+XbgInlineResult xbg_optimize_compute_instructions(std::vector<uint32_t> &words) {
+    constexpr auto target = SPV_ENV_VULKAN_1_1;
+    spvtools::Optimizer optimizer(target);
+    optimizer.RegisterPerformancePasses(true);
+    std::vector<uint32_t> rewritten;
+    if (!optimizer.Run(words.data(), words.size(), &rewritten) ||
+        !spvtools::SpirvTools(target).Validate(rewritten))
+        return XbgInlineResult::Invalid;
+    if (rewritten == words) return XbgInlineResult::Unchanged;
+    words.swap(rewritten);
+    return XbgInlineResult::Changed;
+}

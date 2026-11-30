@@ -98,3 +98,27 @@ python3 "$evidence/summarize-targeted-grass.py" "$evidence/grass-targeted-pass-p
 python3 "$evidence/compare-grass-profile.py" \
   "$evidence/balcony-early-profile.log" "$evidence/grass-targeted-pass-profile.log"
 ```
+
+### 保留实例计数的着色器指令优化
+
+在 `8e02fda` 上应用 `grass-spirv-opt-experiment.patch`，补丁 SHA-256 为 `f0049fde5f912481cdaae233b97f88e2c238e1fab3fe1575f9cdd471286a66d1`。用于独立包的测试 APK SHA-256 与装机回读均为 `c80093c754ade3842e31969adf6fc5a329506d5d1384c818307f2defeba1eb6b`。运行时只对 Adreno 上已审计的草地计算着色器及现有逐实例计数路径做指令优化。保留接口并验证优化后的 SPIR-V，失败时沿用原字节。实际着色器 38,341 → 10,799 字，运行日志记录 `result=1`。9 项定向测试通过。
+
+保持定向采样，每轮 144 帧。从三轮同时存在的 21 种四行实例数向量逐项匹配，按相同 `118×1×1` 调度和相同四行实例数比较。
+
+| 测试 | 21 组同工作量调度耗时中位数 | 采集窗口游戏帧率 | 重调度帧数 |
+|---|---:|---:|---:|
+| 定向采样基线，优化关 | 141.98 ms | 8.14 FPS | 48 |
+| 指令优化开 | 127.01 ms | 7.99 FPS | 57 |
+| 同一个实验 APK 再测，优化关 | 142.04 ms | 9.12 FPS | 38 |
+
+相同实例数的重调度约省 15 ms（10.5%）。各轮起点不同，重镜头占比不同，整窗数据仅记录实际体验，仍有 100 ms 以上的调度。两帧截图可见角色、屋顶与草地，连续草地稳定、主城区、战斗与画质未完成回归。代码保留为默认关闭的实验选项 `gfx-grass-spirv-opt`，正常播放用此前独立包。
+
+对应构建和装机为 `grass-spirv-opt-{build,install,tests}.log`，原始真机采样为 `grass-spirv-opt-pass-profile.*` 和 `grass-spirv-control-rerun-pass-profile.*`。复算如下。
+
+```sh
+evidence=.local/codex-perf-takeover-20261130
+python3 "$evidence/compare-grass-matched-counts.py" \
+  "$evidence/grass-targeted-pass-profile.log" \
+  "$evidence/grass-spirv-opt-pass-profile.log" \
+  "$evidence/grass-spirv-control-rerun-pass-profile.log"
+```
