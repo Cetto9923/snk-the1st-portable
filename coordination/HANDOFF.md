@@ -1758,3 +1758,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 发现两个 Android 入口写 `gfx-depth-aspect=auto`，此前引擎把它误当开启，覆盖荣耀 Adreno 735 的关复用默认值。已改为仅显式 0/1 覆盖。隔离包 `7b7e7287…` 同源装机回读一致，真机日志验证保留 `auto` 且复用为关，6 项已有定向测试通过。
 - 同站位原包 `auto`、原包显式 `0`、修复包 `auto` 三轮为 29.58、29.53、30.18 FPS，帧间隔 P95 45.76、45.24、43.26 ms。修复包仍有 666–900p 内部动态范围，实际 60 FPS、夜间月晕和全部闪动尚未验收。保留诊断原件与临时标记恢复记录见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
 - 修正包已补采真实口琴过肩镜头，阳台入场与过肩、同段对话的截图齐备。118 组草地计算 P95 156.58 ms、58/144 次超过 100 ms，定向采样窗 6.32 FPS，基线 8.14 FPS 只有 2 个四行实例向量相同且窗口起点不同。继续按相同调度及实例向量验证草地计算，户外仍按事件等待与写回的实际依赖推进。原包 APK 哈希与两包存档大小、mtime 前后一致，临时采样标记清理。
+
+## 2026-12-01 T95 荣耀户外异步等待对照
+
+- 基于 `85f6a89` 在隔离包 `7b7e7287…` 做同存档、同输入和同录屏参数对照。默认/延后至批次退休/恢复默认的移动帧率为 29.98/37.95/29.96 FPS。保留事件点提交但异步等待为 38.82 FPS、P95 33.04 ms，采样的内部视口为原生 1600×900。有限站立录像的墙面与天空波动更低。
+- 选模式 1 关闭录屏复测，8 秒站立 41.20 FPS，32.4 秒移动 39.69 FPS、P95 33.42 ms，GPU/CPU 提交约 19 ms。移动 1,287 个工作帧，零失败和重复。SurfaceFlinger 核到 60 Hz，移动后的短站立实际呈现约 40.85 FPS。口琴、夜景、主城区、战斗和切图仍待本模式验证，实际 60 FPS 未达。
+- 隔离包留模式 1 并回到标题，移除该包的 `gfx-defer-events` 即可回归默认。APK 身份和隔离存档逐文件哈希前后一致，原包存档大小和 mtime 复核一致。证据目录为 `.local/codex-perf-takeover-20261130/event-sync-verify.kOF4Of`。从仓库目录执行 `python3 "$evidence/compare-event-sync.py" baseline deferred baseline-rerun signal-submit signal-submit-long` 复算原件，具体工作边界见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
