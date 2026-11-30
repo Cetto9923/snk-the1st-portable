@@ -580,7 +580,9 @@ static void *audio_transport_worker(void *argument) {
             pthread_cond_timedwait(&out->condition,&out->mutex,&when);continue;
         }
         if(ffrs_audio_fifo_size(&out->fifo)<ask)continue;
-        apply_volume(scratch,(size_t)ask*out->channels,out->volume);
+        const char *silent=getenv("SNK_SILENT_OUTPUT");
+        apply_volume(scratch,(size_t)ask*out->channels,
+            silent && silent[0]=='1' ? 0.0f : out->volume);
         out->transport_busy=1;uint64_t begin=audio_timing_begin(out);
         AAudioStream *writing=out->stream;
         pthread_mutex_unlock(&out->mutex);
@@ -670,7 +672,8 @@ static void *audio_worker(void *argument) {
             int32_t ask=(int32_t)(frames-position>1024?1024:frames-position);
             const int16_t *pcm=(const int16_t*)buffer->data+position*out->channels;
             pthread_mutex_lock(&out->mutex);
-            float volume=out->volume;
+            const char *silent=getenv("SNK_SILENT_OUTPUT");
+            float volume=silent && silent[0]=='1' ? 0.0f : out->volume;
             pthread_mutex_unlock(&out->mutex);
             if(volume!=1.0f) {
                 memcpy(scratch,pcm,(size_t)ask*out->channels*sizeof(*pcm));

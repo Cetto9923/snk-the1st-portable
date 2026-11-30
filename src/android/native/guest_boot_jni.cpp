@@ -145,6 +145,15 @@ void* GuestThreadMain(void* opaque) {
         if (slash == std::string::npos) return nullptr;
         path.resize(slash);
         setenv("FFRS_APP_FILES_DIR", path.c_str(), 1);
+        // Silence comes from a marker the tester places, never from the package
+        // id: the same source must behave the same under every application id.
+        const std::string silent_marker = path + "/gfx-silent-output";
+        FILE *silent_file = fopen(silent_marker.c_str(), "rb");
+        const bool silent_output = silent_file && fgetc(silent_file) == '1';
+        if (silent_file) fclose(silent_file);
+        setenv("SNK_SILENT_OUTPUT", silent_output ? "1" : "0", 1);
+        if (silent_output) fprintf(stderr, "[snk-bench] audio output muted by gfx-silent-output\n");
+
         const std::string dump_shaders_marker = path + "/gfx-dump-shaders";
         FILE *dump_shaders_file = fopen(dump_shaders_marker.c_str(), "rb");
         const bool dump_shaders = dump_shaders_file && fgetc(dump_shaders_file) == '1';
