@@ -1895,3 +1895,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 基线 `5383c08`。历史户外 GPU 工作约 19 ms，呈现线程无明显节流。对单采样单层单 mip 的完整原格式颜色清除，保留 GENERAL 并明确同期传输访问，维持原命令槽全局依赖。
 - Mac Vulkan 三种纹理格式清除前后逐像素通过，原版 / 候选 / 关闭候选的布局变化为各 256 / 0 / 256。3,072 项选择、22 项回归和访问范围负控通过，隔离 APK `a4a47e6b…` 构建签名已核对。
 - 候选在 `.local/codex-perf-takeover-20261130/clear-in-general.ncfORH`，运行源码恢复至基线。荣耀仍暂停，恢复后在同一机位核对 `color_clears_in_general`、GPU 时间、实帧和画面。[报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 户外主几何通道分段采样
+
+- 基线 `4293788`。60 个历史帧中的主要混合几何通道每帧中位 4.7465 ms、108 次绘制，占渲染与计算采样约 28.3%。准备每 24 次绘制分段时间戳及只测整通道的扰动对照。
+- Mac Vulkan 源码夹具核对 384 个完整区间和附件内容，20 项回归通过。诊断 APK `c5f8db5f…` 构建和签名已核验。
+- 私有原件在 `.local/codex-perf-takeover-20261130/main-geometry-slices.YmbSNC`，运行树已恢复。荣耀暂停期间未安装。恢复后先对照 `60 geom-base` / `60 geom`，使用窗口和报表校验。[报告](../docs/analysis/codex-honor-display-perf-20261130.md)
