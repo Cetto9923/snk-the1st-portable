@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-11-30T22:37:50.466475+08:00",
+  "updated_at": "2026-11-30T23:17:30.427218+08:00",
   "phase": "2026-11-30 接管：源码/构建/装机不同源已闭环（荣耀平板回读 base.apk 与产物逐字节一致）；真实场景实测约 22 FPS，30/40/60 目标未达成；画质与存档通过",
   "coordinator": "Claude Code",
   "integration_branch": "task/T87-landscape-transform",
@@ -35,7 +35,7 @@
       "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2",
       "branch": "task/T94-unified-v2",
       "acquired_at": "2026-11-30T22:18:59.022830+08:00",
-      "checkpoint": "HEAD 261723d；荣耀装机包 sha256 f1e434cd…（已回读一致）；室内 22.04 FPS / 逐帧 21.97 FPS；RG477M 仍未连接"
+      "checkpoint": "HEAD 3d748e0；验证记录 docs/analysis/verification-20261130.md；主城区 NOT_RUN；存档发生写档"
     }
   ],
   "tasks": [
@@ -1473,6 +1473,7 @@
     }
   ],
   "verified": [
+    "2026-11-30 验证轮：源码去包名硬编码（src/tests 零命中）；产物与装机 SHA-256 一致 f1e434cd…；install_verify_apk 三条负控全部拒绝；wtrack marker 真机双向（enabled 0↔1，日志 host hooks bound 5 次、旧路径 through host hooks 0 次）；静音标记真机生效（0→1 次）；graphics 110 passed vs pristine HEAD 109 passed，同样 7 项既有失败，无回归；户外道路实测 29.37 FPS（P50 33.29 ms）。",
     "2026-11-30 荣耀真机验收（docs/analysis/honor-device-acceptance-20261130.md）：装机 base.apk SHA-256 f1e434cd45be805ea420993c11aa3003a1aaaa6adbc2253ea2f9d23d6b862f01 与产物逐字节一致，lastUpdateTime 11:01:10→22:28:13；真实场景（布莱特家室内，读档进入）三轮各 20 秒，引擎窗口 22.04 FPS、逐帧 21.97 FPS，标题画面 58.6 FPS；画质无黑块/缺面/错位，录屏重影与红色棋盘纹经 screencap 同刻对照判为 screenrecord 伪影；存档两文件大小与 mtime 全程未变。新计数器真机生效：snap_range 42.33 次/帧全为 none，wb_audit nocov 19.97 MB、superseded=0。",
     "已核对独立 SNK GitHub 仓库与 RG477M MT6897 / Android 14 设备身份。",
     "社区预览候选 b5837d53 在 RG477M 覆盖安装成功，原签名 SHA256 0203b980… 一致。",
@@ -1518,6 +1519,7 @@
     "v1.0.3 source45f963e/APKf5e705c9 formal GitHub latest;6public assets/15ZIPmembers verified;18checksums;93graphics pass1skip/runtime10/JNI4/Java exit0."
   ],
   "unverified": [
+    "主城区街道帧率 NOT_RUN：镜头在城门外山坡陷入地形，未能到达；测试期间游戏自动写档（save015 2 097 583→2 097 591 B、新建 save000 2 126 237 B），scoped storage 导致测试前无字节备份，原档无法回滚——违反 AGENTS.md 存档保护要求。",
     "帧率目标 30/40/60 未达成（室内约 22 FPS，相对基线 +5%~+11%）；仅覆盖布莱特家室内一段流程，未做战斗/切图/长流程；存档因 scoped storage 无法逐字节哈希，仅用大小+mtime+读档成功核对；RG477M01445122 仍未连接，天玑设备验收未做。",
     "v1.0.3 Honor installation and actual Qualcomm game test pending USB reconnect explicitly deferred by user. Full stable30 and physical AV/lip sync remain incomplete. Automatic optimization will pause per user after publication.",
     "T76 installed78a1dfc1: save008 SF29.604 max132.319ms;save007 SF28.510 max99.274ms. Overall stable30 remains pending.",
