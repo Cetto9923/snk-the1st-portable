@@ -284,3 +284,35 @@ python3 "$evidence/compare-grass-matched-counts.py" "$evidence/mode1-baseline.lo
 已回装隔离包 `7b7e7287…` 并通过实际 APK 字节回读。采用 `gfx-defer-events=1`、`gfx-grass-spirv-opt=1` 和荣耀深度采样默认关闭，回退草地优化时只需移除隔离包的 `gfx-grass-spirv-opt` 后冷启动。回装前与回装后的应用导出均核验三个存档文件与原测前 SHA-256 一致。另核对原包 APK 哈希和存档大小及 mtime，临时草地采样标记已消费。命令为 `bash "$evidence/restore-tested-ordinary.sh"`，退出码 0。
 
 回装后用 Continue 加载同一户外存档，两个时点直读截图均确认人物站位。9 秒无录屏工作帧为 40.79 FPS、P95 34.08 ms，排队失败和重复为零。最终进程日志再次确认目标 60 FPS、事件模式 1 及普通草地指令优化，SurfaceFlinger 周期 16,666,666 ns。原件 `final-outdoor*`，对照用于检查综合配置下该站位的回归，口琴重调度和其他游戏场景仍待继续优化。
+
+### 荣耀底座的 CPU 与 GPU 帧预算
+
+在荣耀 ROD2-W69、Android 16、Adreno 735、游戏 Build ID `4f4fd1aed39eb96a649aba489ad3767d` 上，以两次同源隔离包 `7b7e7287…` 的冷启动比较原生固定 720p 与动态档。保留事件异步等待、普通草地指令优化和同一户外存档。每次均站立约 8 秒，再用同一触屏脚本实际前后走并转镜头约 20 秒，关闭录屏。两轮都以底座模式和 1920×1080 输出，固定档由游戏原生选择器 3 生效。
+
+| 原生内部档位 | 站立 FPS / 帧间隔 P95 | 移动 FPS / 帧间隔 P95 | 移动 GPU / CPU 提交 | 移动实际视口 |
+|---|---:|---:|---:|---:|
+| 固定 720p 诊断 | 46.84 / 25.63 ms | 44.43 / 26.63 ms | 14.89 / 20.17 ms | 1280×720 |
+| 恢复动态 | 40.43 / 34.99 ms | 39.09 / 33.76 ms | 19.36 / 20.87 ms | 1600×900 |
+
+两轮移动分别有 901 和 791 个工作帧，失败和重复均为零。CPU 时间和 GPU 时间取各窗口中完整 60 帧段的中位数，两者有重叠。固定档降低约 4.47 ms GPU 时间，CPU 提交基本不变，约 20 ms 仍高于 60 FPS 的 16.67 ms。采样帧的描述符计时约 5.64 / 6.01 ms，缓冲快照约 4.75 / 5.36 ms，另见 `outdoor-comparison-detailed.txt`；这些嵌套计时不相加。恢复原生动态档，清理固定 720p 及视口采样标记。数据为 `.local/codex-perf-takeover-20261130/grass-budget.OeHxzY/{fixed720,dynamic}*`，采集和复算退出码均为 0。
+
+主机编译并在同一荣耀用 Vulkan 物理设备查询确认，0x802fa02e 驱动的 `shaderSubgroupClock`、`shaderDeviceClock` 和 `pipelineExecutableInfo` 都为 1。记录在 `vulkan-feature-query.txt`，退出码 0，设备临时程序已删除。这使后续可单独构建带着色器分段计时的诊断版。当前这一步只确认能力，着色器实际启用该能力后仍需验证时钟开销和报表内容。[Khronos 着色器时钟特性](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceShaderClockFeaturesKHR.html) · [Khronos 管线统计特性](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR.html)
+
+### 口琴草地实际循环控制字
+
+沿用 `220 grass` 的定向采样，仅在实际绑定的草地着色器匹配既有已审计模块时附加日志。读取 CPU 已可见的 Vulkan 常量缓冲快照，跳过仍有待完成 GPU 写入或报告的范围。记录绑定 65 的 104、156 两个内层限制，以及 112、120、148 的网格原点和比例位模式。与同一调度的工作组数、GPU 时间戳和四条间接实例数按游戏帧号对应。采样路径不追加 Vulkan 提交或显存读回。普通帧不会记录这些值。
+
+诊断源码以 `a172f04` 为基线，私有补丁 `grass-controls-guarded.patch` SHA-256 为 `ca9362d962e5e638d67ee4db477ae048aadd2cc81a15676f582d1a3e28ed7dff`。最终探针 APK 的构建和实际装机回读 SHA-256 同为 `4b284caaff7dcaeb566878d11a0f6110c2c8c2c1e7d2d6e5185270409fcc37ce`。首次构建检查发现需要排除绑定指向尚未完成的 GPU 写回视图，工具脚本在启动页终止且没有启用采样，随后以加保护检查的版本重跑。已有草地计数、限窗及异步退役定向测试 10 项通过。
+
+实机已进入约书亚过肩吹口琴镜头。220 帧中，76 和 118 组调度各记录 220 次，共 440 次，每条 GPU 计时都有对应的常量缓冲控制字。118 组的网格数据与第一内层限制相同，第二内层限制按负载清楚分层。
+
+| 118 组调度 | 两个内层限制 | 实例总数 | 样本数 |
+|---|---:|---:|---:|
+| 低于 1 ms | 2 / 0 | 1,209–1,452 | 147 |
+| 高于 100 ms | 2 / 1 | 9,283–9,540 | 73 |
+
+118 组调度 P95 为 140.62 ms，整段定向窗口 11.34 FPS / P95 164.00 ms，零失败和重复工作帧。76 组的第二个限制一直是 0，在同一重镜头实例仍会增加，最高调度约 9.08 ms。实测关联把下一轮范围缩小到第二个内层循环启用后的路径及增加的外层工作量。循环内的计算与全局原子操作各占多少仍待分段测量。参考 `controls-{comparison,grass-summary}.txt` 和 `controls.{log,csv,stats.json}`。草地采集脚本先遇到日志换卷后首次 grep 无匹配，修正空计数处理后采集退出码 0。
+
+据实际参数在主机建立了当限制为 0 或 1 时的 SPIR-V 派生候选，并通过 Vulkan 1.1 校验。值为 0 的版本经常量传播后从四个循环、三个原子操作变为三个循环、一个原子操作。值为 1 的通用优化仍保留四个循环。额外核对索引从 0 起、每次加 1、唯一回边和退出条件后，将值为 1 的循环精简为一次，保留三个原子操作，由 10,698 字变为 10,537 字。派生物为 `grass-limit-1-single-iteration.spv`，SHA-256 `f0ad46dfaf93ca0c12215dec040ec5fd9cba98e721343c0046291ec21bd47c0f`。候选尚未装机和测量耗时。运行时选用需要校验精确模块及实际已绑定的参数；其他值仍走原算法。
+
+已验证隔离包回装 `7b7e7287…`，恢复动态画质并保留异步事件与普通草地优化。测试前后隔离存档三个文件 SHA-256 相同，两包 APK 哈希和原档大小及 mtime 核对一致，临时采样标记清理。回装与复核脚本 `restore-after-controls.sh` 退出码 0。

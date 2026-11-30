@@ -997,7 +997,11 @@ struct PendingEvent {uint64_t addr;uint32_t mode,v;const void *slot;};
 std::vector<PendingEvent> pending_events,recording_events;   // recording_events: mode 2, slot not yet submitted
 int defer_events=0;uint64_t events_deferred=0,event_reads=0;
 struct IndirectTemplateBatch {bool snk_instance=false;uint64_t address=0,bytes=0;std::vector<XbgIndirectTemplateRow> rows;std::shared_ptr<OwnedIndirectBuffer> owned;};
-struct IndirectTemplateInput {bool snk_instance=false,snk_particle=false,snk_grass=false,snk_particle_update=false,metadata_exclusive=false;uint64_t metadata_address=0,metadata_bytes=0,metadata_modified_bytes=0;uint32_t params[4]{};bool params_valid=false;std::vector<uint32_t> words;uint64_t address=0,bytes=0,modified_bytes=0;uint64_t compact_address=0,compact_bytes=0,compact_modified_bytes=0;};
+struct IndirectTemplateInput {bool snk_instance=false,snk_particle=false,snk_grass=false,snk_particle_update=false,metadata_exclusive=false;uint64_t metadata_address=0,metadata_bytes=0,metadata_modified_bytes=0;uint32_t params[4]{};bool params_valid=false;std::vector<uint32_t> words;uint64_t address=0,bytes=0,modified_bytes=0;uint64_t compact_address=0,compact_bytes=0,compact_modified_bytes=0;
+    // Grass-only profiling observes the uniform bytes already bound to the dispatch.
+    uint32_t grass_controls[5]{};
+    bool grass_controls_valid=false;
+};
 bool indirect_proof_enabled=false,indirect_diag_enabled=false,gpu_indexed_enabled=true,texture_lifecycle_enabled=true,clear_overwrite_probe=false,owned_input_copy_enabled=true,tmpl_freshness_enabled=true,vivo_indexed_fallback=false,ordered_buffer_clear_enabled=false,thor_compact_memory=false,low_ram_compact=false;uint64_t indirect_proof_checks=0,indirect_proof_mismatches=0,gpu_indexed_draws=0;
 static bool xbg_writeback_slot_resolved(const void *slot);
 bool ordered_clear_device(const char *model, const VkPhysicalDeviceProperties &gpu, const char *soc) {
@@ -5894,6 +5898,16 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                     out.indirect_input->metadata_address=uint64_t(data);
                     out.indirect_input->metadata_bytes=n;
                 }
+                if(pass_prof_grass_only && out.indirect_input && out.indirect_input->snk_grass &&
+                   b.binding==65 && b.source==XBG_SOURCE_UNIFORM && !is_storage && !element &&
+                   copy>=160 && buffer->mapped && indirect_cpu_clean(uint64_t(data),n)){
+                    // Audited grass constants: two inner limits, the grid origin and scale.
+                    constexpr size_t offsets[]={104,156,112,120,148};
+                    const auto *bound=static_cast<const uint8_t*>(buffer->mapped)+buffer_offset;
+                    for(size_t k=0;k<std::size(offsets);++k)
+                        std::memcpy(&out.indirect_input->grass_controls[k],bound+offsets[k],sizeof(uint32_t));
+                    out.indirect_input->grass_controls_valid=true;
+                }
                 if(out.indirect_input && out.indirect_input->snk_particle_update && b.binding==17 &&
                    b.source==XBG_SOURCE_STORAGE && is_storage && element==0){
                     out.indirect_input->metadata_address=uint64_t(data);
@@ -7716,6 +7730,12 @@ void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct
     // so their grid metadata is genuine; no guessed dimensions are published.
     if(!gpu_indirect){need(p.x>=0 && p.y>=0 && p.z>=0,"Negative compute dispatch");if(!p.x||!p.y||!p.z)return;need(uint32_t(p.x)<=properties.limits.maxComputeWorkGroupCount[0] && uint32_t(p.y)<=properties.limits.maxComputeWorkGroupCount[1] && uint32_t(p.z)<=properties.limits.maxComputeWorkGroupCount[2],"Compute dispatch exceeds device limit");}probe_dispatch_begin();
     uint64_t indirect_serial=slot_serial;Commands c;fire_trace_compute_begin();Descriptors &d=acquire_descriptors();descriptors(d,c,true);need(!gpu_indirect || (slot_serial==indirect_serial && slots[slot_index].cmd==c.command),"Indirect dispatch source slot retired during descriptor preparation");if(slot_serial!=indirect_serial || slots[slot_index].cmd!=c.command)c.command=recording_slot().cmd;recording_slot().desc_used.push_back(&d);for(auto *im:storage_rg16_images)need(std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-dispatch sampled/storage feedback requires explicit supported subresource semantics");VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=state.shader[5]->module;ci.stage.pName="main";ci.layout=d.pipeline_layout;PipelineLease pipeline;{CPU_SCOPE(Pipeline);XbgPipelineKey key;bool cacheable=xbg_compute_pipeline_key(key,ci,d.entry->definition.view());pipeline_lookup(pipeline,key,cacheable,nullptr,&ci);}if(!pipeline.pipeline){c.finish();return;}vkCmdBindPipeline(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline.pipeline);if(d.push_desc){pfn_vkCmdPushDescriptorSetWithTemplateKHR(c.command,d.entry->push_tmpl,d.pipeline_layout,0,d.push_data.data());++push_desc_dispatches;}else{vkCmdBindDescriptorSets(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,d.pipeline_layout,0,1,&d.set,uint32_t(d.dynamic_offsets.size()),d.dynamic_offsets.data());}int prof_dispatch=pass_prof_compute_begin(c.command,p);
+    if(pass_prof_grass_only && prof_dispatch>=0 && d.indirect_input && d.indirect_input->grass_controls_valid){
+        const auto &values=d.indirect_input->grass_controls;
+        xbg_logf("CODEX_GRASS_CONTROLS frame=%llu groups=%u,%u,%u inner=%u/%u grid=%08x/%08x/%08x",
+            (unsigned long long)slots[slot_index].prof_frame,unsigned(p.x),unsigned(p.y),unsigned(p.z),
+            values[0],values[1],values[2],values[3],values[4]);
+    }
     capture_cull_copy_indices(d,p,gpu_indirect);
     auto indirect_proof=indirect_template_batch(d,p,gpu_indirect);probe_indirect_template(p);
     // gfx-cs-map: only 3D storage images are reported (that is what the light
