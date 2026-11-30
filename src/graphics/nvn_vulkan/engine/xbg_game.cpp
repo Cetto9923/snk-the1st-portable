@@ -2369,7 +2369,10 @@ Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align){
         if(timing_now() && xbg_wb_range_valid(address,bytes))
             sampled_storage_pages.insert(address>>12,((address+bytes-1)>>12)+1);
     }
-    cpu_access(address,bytes,1);   // a pending GPU result that only partly covers the range (or is misaligned for a view) lands first
+    // A storage view miss already classified by pending_view cannot acquire a
+    // new writeback under the engine lock. CPU snapshot reads ignore reports.
+    if(snap_site!=3 || wb_overlap.match!=SnapshotWritebackMatch::None || !xbg_wb_range_valid(address,bytes))
+        cpu_access(address,bytes,1);   // publish partial or misaligned writebacks before copying
     if(snap_site==3 && storage_cache::mode){Buffer cached;if(storage_cache::snapshot(address,bytes,cached)){snapshots.emplace(key,cached);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return cached;}}
     if(snap_site==3 && bytes>=wtrack::min_bytes && wtrack::enabled && !ab_off("wtrack")){Buffer t;if(wtrack::snapshot(address,bytes,t)){snapshots.emplace(key,t);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return t;}}
     if((snap_site==1 || snap_site==2) && vcache::enabled && !ab_off("vcache")){Buffer v;if(vcache::lookup(address,bytes,v)){snapshots.emplace(key,v);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return v;}}
