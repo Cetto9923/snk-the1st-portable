@@ -431,3 +431,24 @@ Khronos 的分块渲染样例把局部附件读取限定到当前像素，并以
 该诊断的 60 帧中，五附件主几何通道有 60 次，0 次命中，耗时中位 4.754 ms。双附件照明有 23/60 次命中；有一个 1920×1080 单附件通道 60/60 次命中，其 GPU 耗时中位约 0.146 ms。还有多个 1600×900 或更小的后处理通道命中。整帧诊断内的命中从 3 到 41 不等。诊断归属可用 `python3 analyze-guarded-cover.py cover-guarded-gpu/gpu-combined.log` 复算，结果 `guarded-pass-map.txt`。接续优化应针对未受影响的主几何实际工作、同步空档及已测的口琴重计算。
 
 两轮试验配置均已清理，荣耀回装 `7b7e7287…`，实际装机回读匹配。隔离存档三份 SHA-256、全部设置标记、两个 APK SHA-256 和原档大小与修改时间均复核。设备仍使用底座模式，稳定真实 60 FPS 待验。
+
+### 荣耀户外长帧的提交间隔
+
+基线为清洁的 `94b381a`。复盘三轮数据后，将问题缩小到主几何和提交队列。缓冲缓存把 CPU 提交从 20.36 降至 14.80 ms，实帧仍约 40；照明着色器优化在同站位复测中无收益；实际每帧跳过约 41 次附件加载后，GPU 时间仍约 19.1 ms。同步排查沿用 Khronos 样例的逐依赖原则，以及 DXVK 用命令流序列区分已提交、已完成工作的做法。先度量游戏提交之间的空档，再决定改哪一条依赖。[Khronos 等待策略](https://docs.vulkan.org/samples/latest/samples/performance/wait_idle/README.html) · [Khronos 屏障样例](https://docs.vulkan.org/samples/latest/samples/performance/pipeline_barriers/README.html) · [DXVK 命令流实现](https://github.com/doitsujin/dxvk/blob/master/src/dxvk/dxvk_cs.cpp)
+
+荣耀 ROD2-W69、Adreno 735 驱动 `0x802fa02e`、游戏 1.0.7、Build ID `4f4fd1aed39eb96a649aba489ad3767d`。原隔离包 `7b7e7287…` 在布莱特家户外无录屏采样，原地 40.43 FPS / P95 33.62 ms，移动段 39.26 FPS / P95 33.13 ms，零失败或重复工作帧。Perfetto 采集退出 0，解析到 563,238 条 CPU 调度切片。固定站位 8.07 秒内 `dm-gfx` 在 CPU 上运行 6.88 秒，等待调度约 0.34 秒，睡眠约 0.86 秒。系统追踪没有 GPU 硬件渲染数据，记录了 41 个 ftrace 事件配置错误。静止时记录的 Activity FrameTimeline 样本很少，游戏真实工作帧取自引擎自己的呈现与渲染工作记录。[Android GPU Inspector 系统时间线](https://developer.android.com/agi/sys-trace/system-profiler-gui)
+
+私有诊断补丁复用已有 Vulkan 首尾时间戳及退休栅栏，在提交前后和退休读回处记录主机时钟。没有增加 GPU 命令或等待。诊断 APK 与装机回读均为 `2b9c69b15fa9dc8010563da65ecb237e12e9e1b7aeb3a98c43ae37a8ee9312b9`，版本 `0.2-perfqa` / code 11，游戏与配置同源。GPU 时间戳有效 48 位，周期 52.083332062 ns。按帧和连续提交编号分组的结果如下。
+
+| 真实游戏窗口 | 完整匹配帧数 | 实际 FPS / 帧间隔 P95 | 全窗 GPU 提交时长 / 提交间隔 P50 | 最慢 10% 的 GPU 提交时长 / 提交间隔 P50 |
+|---|---:|---:|---:|---:|
+| 原地 | 324 | 40.09 / 34.77 ms | 18.96 / 4.38 ms | 18.14 / 15.99 ms |
+| 移动 | 491 | 39.68 / 34.04 ms | 19.18 / 5.25 ms | 18.82 / 14.06 ms |
+
+窗口内零失败或重复工作帧，SurfaceFlinger 周期为 16,666,666 ns。表中提交时长为游戏各命令缓冲的 GPU 时间戳跨度之和。提交间隔从上一批的 GPU 尾时间戳算到下一批 GPU 首时间戳，并按帧求和。呈现后端的拷贝和其余未打点工作也可能落在间隔内，因此不能把整个间隔当作硬件空闲时间。长帧的 GPU 命令跨度没有拉长，差值主要落在命令之间，可明确定位到主渲染批次排入队列前。
+
+站立窗口有 222 次事件提交后紧接主渲染，其中 153 次在应用已读到前批栅栏完成后才开始提交下一批，主机侧可证明的等待下界 P50 4.86 ms；无事件、直接从上帧呈现过渡到主渲染的 101 次中，71 次也满足这一条件，下界 P50 6.78 ms。主渲染调用 `vkQueueSubmit` 的 P50 仅约 0.06 ms，所以应继续细分主渲染到达 `vkQueueSubmit` 前的游戏线程交付、翻译及锁/栅栏等待。即使去掉提交间隔，现有 GPU 工作约 19 ms，仍需降低重通道开销以满足 16.67 ms。系统时间线未记录面板发光，闪动仍需按用户看到的现象复测。
+
+原件位于 `.local/codex-perf-takeover-20261130/queue-timeline.pTOAsB`。用 `python3 "$evidence/analyze-system-timeline.py" "$evidence"` 和 `python3 "$evidence/analyze-slot-timeline.py" "$evidence"` 复算。包含私有诊断补丁、系统追踪、帧记录、APK 身份以及安装回读。两份采集脚本和分析均退出 0。
+
+已移除临时诊断开关并回装 `7b7e7287…`。两份装机 APK、三个隔离存档、隔离设置的 SHA-256 与测前相同，原档文件大小和修改时间复核相同。回装日志再次核得底座 `operation_mode=1`、游戏输出 1920×1080 与屏幕 60 Hz。

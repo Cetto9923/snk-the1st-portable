@@ -1803,3 +1803,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 扩展单块标量转发、Z=0 的位置证明及可见四角条带识别，真实模块和负控通过 ASan/UBSan；荣耀隔离包 `3e5ddc02…` 装机核验，普通站立每帧约 41 次免加载。
 - 同进程交替复测关闭和开启分别为 40.74 与 40.29 FPS、帧间隔 P95 34.01 与 35.15 ms，GPU 约 19.1 ms。两项优化试验均撤回，保留私有补丁。进一步安全检查的候选 `0eda3224…` 采到 60 条主几何通道均继续加载，照明有 23/60 次免加载。
 - 荣耀恢复 `7b7e7287…`，APK、设置和存档校验通过。原件和精确复算脚本位于 `.local/codex-perf-takeover-20261130/fullscreen-cover.pjGB6I` 及[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。下一轮根据实际绘制和同步数据攻主几何、GPU 空档与口琴重计算。实际稳定 60 FPS 待验。
+
+## 2026-12-01 T95 荣耀长帧时间线
+
+- 复盘缓冲缓存、灯光和附件三轮结果，参考 Khronos 与 DXVK，转测真实提交时间线。原包户外站立 40.43 FPS / P95 33.62 ms，移动 39.26 FPS / P95 33.13 ms。Perfetto 证实站立时图形翻译线程约 85% 时间在 CPU 上运行。荣耀这次追踪没有 GPU 硬件渲染数据。
+- 私有诊断包 `2b9c69b1…` 同源装机，复用已有 GPU 时间戳。324 个完整站立帧的 GPU 提交跨度 / 间隔 P50 为 18.96 / 4.38 ms，最慢 10% 为 18.14 / 15.99 ms。主要间隔出现在主渲染开始前，多数样本可证实应用先观察到前批完成，随后才提交主渲染。实际提交调用 P50 约 0.06 ms。
+- 当前恢复 `7b7e7287…`，底座 1920×1080 / 60 Hz，存档和设置核验通过。证据在 `.local/codex-perf-takeover-20261130/queue-timeline.pTOAsB`。可先用 `python3 "$evidence/analyze-slot-timeline.py" "$evidence"` 复算，再沿 `xbg_submit_now` 和 `gfx_worker_loop` 把主渲染批的入队、取队、命令翻译及锁等待分别打点。约 19 ms 的 GPU 工作也仍超过 60 FPS 预算。实际稳定 60 FPS 与物理屏幕闪动待验。见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
