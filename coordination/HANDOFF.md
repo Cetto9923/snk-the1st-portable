@@ -1777,3 +1777,10 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 同一荣耀隔离包 `7b7e7287…`、同档移动且关闭录屏，原生固定 720p 为 44.43 FPS / P95 26.63 ms，恢复动态档采到 900p、39.09 FPS / P95 33.76 ms。固定档 GPU 14.89 ms，动态档 19.36 ms，CPU 提交仍在 20.17–20.87 ms。继续保留原生动态档。
 - 有限草地探针从实际绑定且无待完成 GPU 写入的常量快照采控制字，采样 APK `4b284caa…` 同源核验，10 项回归。真实口琴过肩 440 次调度与输入全部对应。118 组的 147 个轻调度第二个内层限制为 0，73 个重调度全部为 1。重段为 9,283–9,540 实例，GPU 采样 P95 140.62 ms，整窗 11.34 FPS。
 - 已离线构建并校验限值 1 的单次循环派生，保留三个原子操作，待实际参数守卫及真机对照。本机驱动通过 Vulkan 物理查询支持两种着色器时钟，可继续做实际分段测量。回装旧隔离包保留已证实开关，三个隔离存档哈希核验通过。原始路径 `.local/codex-perf-takeover-20261130/grass-budget.OeHxzY`，复算可运行 `python3 "$evidence/compare-grass-controls.py" "$evidence/controls.log"`。完整证据见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。真实稳定 60 FPS 待验。
+
+## 2026-12-01 T95 荣耀站立呈现复测与口琴候选回撤
+
+- 守卫候选 APK `498d5d5a…` 的 59 个重调度均正确选用单次循环。35 个相同四行实例数向量的 GPU 调度中位数为普通 126.90 ms、候选 128.28 ms，候选源码和试验开关均撤回。
+- 回装经 SHA-256 核验的隔离包 `7b7e7287…`，三份隔离存档逐文件哈希一致。布莱特家户外同站位无录屏 41.55 FPS，游戏 SurfaceView 40.86 FPS / P95 33.26 ms。主场景视口八次采样均为 1600×900，底座输出 1920×1080 / 60 Hz。15.93 秒录像未捕获整屏黑白闪，物理亮度及其他机位待验。
+- 原件在 `.local/codex-perf-takeover-20261130/grass-specialized.Dclogc`。采集脚本按已写完的标记原子重命名，日志核对抓取模式和最后一次窗口。呈现复算用 `python3 check-standing-presents.py standing-mode1-confirm-actual.phase standing-mode1-confirm-layer-[1-6].txt`。见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
+- 当前停在隔离包户外测试站位，实际稳定 60 FPS 待验。继续区分草地重调度内的实例生成和原子更新开销、户外的描述符与快照耗时。
