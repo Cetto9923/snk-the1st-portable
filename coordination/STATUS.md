@@ -1,6 +1,6 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-30T22:18:59.022830+08:00
+状态事件时间：2026-11-30T22:22:29.536331+08:00
 阶段：2026-11-30 接管：源码/构建/装机不同源的三条结构性根因已修复并提交；isolated 变体现可从源码复现构建（同 commit 两次构建 SHA-256 相同）；真机回读与帧率/画质验收因 RG477M 未连接而 BLOCKED
 总控：Claude Code
 更新方式：按事件更新，没有后台自动刷新。
@@ -54,7 +54,7 @@
 
 ## 独占写入
 
-- {"task": "TAKEOVER-20261130", "owner": "Claude Code / 接管", "paths": ["docs/analysis/takeover-20261130.md", "scripts/android/build_isolated_apk.py", "scripts/android/install_verify_apk.py"], "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2", "branch": "task/T94-unified-v2", "acquired_at": "2026-11-30T22:18:59.022830+08:00", "checkpoint": "HEAD af8a8eb；isolated 产物 sha256 14250205b7a342cd76531859f4f3cabfc7c36262a61a370c19bdee88d7e7b6c3；RG477M 未连接，装机回读 NOT_RUN"}
+- {"task": "TAKEOVER-20261130", "owner": "Claude Code / 接管", "paths": ["docs/analysis/takeover-20261130.md", "scripts/android/build_isolated_apk.py", "scripts/android/install_verify_apk.py"], "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2", "branch": "task/T94-unified-v2", "acquired_at": "2026-11-30T22:18:59.022830+08:00", "checkpoint": "HEAD 9f29a10；isolated 产物 sha256 f1e434cd45be805ea420993c11aa3003a1aaaa6adbc2253ea2f9d23d6b862f01（3 954 206 B）；RG477M 未连接，装机回读 NOT_RUN"}
 
 ## 阻塞
 
@@ -62,7 +62,7 @@
 
 ## 已验证
 
-- 2026-11-30 接管：三条结构性根因已修复并提交——(1) 仓库无 isolated 构建定义，现由 scripts/android/build_isolated_apk.py 从 canonical 源派生；(2) 源码按包名硬编码调试行为，改为 gfx-silent-output / gfx-cpu-profile 标记驱动；(3) 构建不可复现，payload 时间戳固定后同 commit 两次构建 SHA-256 均为 14250205b7a342cd76531859f4f3cabfc7c36262a61a370c19bdee88d7e7b6c3。包名 org.snk.the1st.isolated / 0.2-isolated / vc11 / 证书 0203b980…。verify_host 18/19（module-load-info absent-blocked）；graphics 110 passed 7 failed，同样 7 项在 pristine HEAD 2b3de1c 复跑同样失败，属既有问题。
+- 2026-11-30 接管：三条结构性根因已修复并提交——(1) 仓库无 isolated 构建定义，现由 scripts/android/build_isolated_apk.py 从 canonical 源派生；(2) 源码按包名硬编码调试行为，改为 gfx-silent-output / gfx-cpu-profile 标记驱动；(3) 构建不可复现，payload 时间戳固定后同 commit 两次构建哈希相同。包名 org.snk.the1st.isolated / 0.2-isolated / vc11 / 证书 0203b980…。当前 HEAD 9f29a10 产物 sha256 f1e434cd…（3 954 206 B）。verify_host 18/19（module-load-info absent-blocked）；graphics 110 passed 7 failed，同样 7 项在 pristine HEAD 2b3de1c 复跑同样失败，属既有问题。memo 偏移改动经 external-review（cursor 路线）只读复核，采纳其加固建议（失败分支 clear），回执在 .local/external-review-20261130/run1/。
 - 已核对独立 SNK GitHub 仓库与 RG477M MT6897 / Android 14 设备身份。
 - 社区预览候选 b5837d53 在 RG477M 覆盖安装成功，原签名 SHA256 0203b980… 一致。
 - RG477M 触屏菜单、编辑面板与显示切换已截图验证。6611 个着色器设备 SHA256 一致。
