@@ -9276,7 +9276,13 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         FILE *marker=fopen((base+"/gfx-native-render-height").c_str(),"rb");
         if(!marker && properties.vendorID==0x13b5)marker=fopen((base+"/gfx-mali-render-height").c_str(),"rb");
         unsigned height=0;
-        if(marker){native_render_height=0;if(fscanf(marker,"%u",&height)==1 && (height==450 || height==540 || height==720))native_render_height=height;fclose(marker);}
+        if(marker){
+            native_render_height=0;
+            if(fscanf(marker,"%u",&height)==1 &&
+               (height==450 || height==540 || height==720 || (height==900 && properties.vendorID==0x5143)))
+                native_render_height=height;
+            fclose(marker);
+        }
     }
     VkPhysicalDeviceProperties2 pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};pp.pNext=&subgroup;vkGetPhysicalDeviceProperties2(cfg.physical,&pp);
     VkPhysicalDeviceFeatures available;vkGetPhysicalDeviceFeatures(cfg.physical,&available);const VkBool32 *want=reinterpret_cast<const VkBool32*>(&cfg.enabled_core),*have=reinterpret_cast<const VkBool32*>(&available);for(size_t i=0;i<sizeof(available)/sizeof(VkBool32);i++)if(want[i]&&!have[i]){if(error&&bytes)snprintf(error,bytes,"Requested enabled feature %zu is unsupported",i);return -1;}

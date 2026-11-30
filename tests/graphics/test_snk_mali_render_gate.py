@@ -56,6 +56,15 @@ int main(int argc,char **argv) {
         assert(native_render_height==expected);
     }
     unsetenv("FFRS_PROFILE_RENDER_HEIGHT");
+    marker=std::string(argv[1])+"/gfx-native-render-height";
+    FILE *f=fopen(marker.c_str(),"wb");assert(f);fputs("900",f);fclose(f);
+    for(uint32_t vendor:{0x5143u,0x13b5u,0x10deu,0u}) {
+        properties.vendorID=vendor;calls=0;configure();present_boundary();
+        assert(native_render_height==(vendor==0x5143?900u:0u));
+        assert(calls==unsigned(vendor==0x5143));
+        if(calls)assert(requested==900);
+    }
+    remove(marker.c_str());
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

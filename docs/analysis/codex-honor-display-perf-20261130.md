@@ -122,3 +122,20 @@ python3 "$evidence/compare-grass-matched-counts.py" \
   "$evidence/grass-spirv-opt-pass-profile.log" \
   "$evidence/grass-spirv-control-rerun-pass-profile.log"
 ```
+
+### 画面偏软与动态渲染区域
+
+此前记录的 1600×900 是游戏主场景渲染目标的大小。荣耀户外读档后，游戏会在目标的一角实际渲染，再把这一块放大到完整输出。独立包第 1901 帧的两个 1600×900 场景缓冲实读字节显示，非零像素的边界为 (x=0…863, y=0…485)，合计 419,904 个像素，与 864×486 的有效画面匹配。原始图为 `clarity-static-scene-{rt,bt}.bin`，同站位的设备截图为 `clarity-static-honor.png`。缓冲回读会等待设备，采样帧率不作为性能对照。
+
+随后完全关闭缓冲回读，使用 `gfx-scene-viewport` 每 60 个呈现帧记录游戏已提交的视口及裁剪。实际户外移动窗口内视口与裁剪同步在 864×486 至 1120×630 之间变化，每行都记录 `readback=0`。1920×1080 的应用输出和 60 Hz 的面板刷新仍由此前装机检查确认。这解释了 1080p 输出下户外细节仍偏软。轻量采样构建为 `3460bbc` 加 `scene-viewport.patch`，装机 SHA-256 `2c32617ce9c044c665d1154e0df7866aa86d100344e1684749ffb6e79ce19261`，原始证据为 `scene-viewport-readback-off.log` 和 `scene-viewport-{before,after}.png`。
+
+读取同一 Build ID 的既有游戏文件中的原生选择表，确认索引 5 对应 1600×900，原表见 `native-render-selector-table.txt`。试验沿用游戏已有的固定分辨率配置入口，仅在 Adreno 上显式写入独立包的 `gfx-native-render-height=900` 时使用该档。没有设置标记时继续由游戏选择动态分辨率。游戏文件未写入。
+
+| 布莱特家户外同存档，约 12 秒移动与转镜头 | 窗口内实际视口 | 游戏帧率 | P95 | 最大帧间隔 |
+|---|---|---:|---:|---:|
+| 动态渲染 | 800×450、896×504、928×522 | 29.03 FPS | 41.35 ms | 46.66 ms |
+| 原生固定 900p | 1600×900 | 22.73 FPS | 51.44 ms | 57.45 ms |
+
+两组没有排队失败及重复帧，起始截图为同站位，固定档的人物轮廓和栏杆边缘细节更清楚。触控脚本与时长相同，帧率差异导致终点镜头略有不同。本轮只验收这一段的固定档位和画质趋势。固定档帧率下降约 22%，保持默认动态渲染。
+
+固定档基于 `a959550` 加 `native-docked-900.patch`，补丁 SHA-256 `2d9f65b7eaf39ee280c61baf8279a4b256d6cc31de103d5780f1698490b07628`。包与装机回读 SHA-256 `14be2ac76d85f1dbdd13edeb5a8cecbf5bc2fae33c33789f391ca57d0b1f502b`。设备日志确认底座模式、`height=900 selector=5`、实际 1600×900 裁剪以及 `readback=0`。3 项定向主机用例通过。原始测量和截图为 `clarity-native-{dynamic,fixed900}.*` 及对应 `-before.png` 与 `-after.png`。已清理本轮标记，独立包恢复 `0f268578…`，原包及三个原存档的大小、mtime 核对通过，详见 `native-docked-900-restored-state.txt`。

@@ -153,6 +153,7 @@ void guest_process_apply_snk_render_height(unsigned height) {
         case 450: index = 1; break;
         case 540: index = 2; break;
         case 720: index = 3; break;
+        case 900: index = 5; break;
         default: return;
     }
     char build[33];
