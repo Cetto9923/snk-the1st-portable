@@ -139,3 +139,21 @@ python3 "$evidence/compare-grass-matched-counts.py" \
 两组没有排队失败及重复帧，起始截图为同站位，固定档的人物轮廓和栏杆边缘细节更清楚。触控脚本与时长相同，帧率差异导致终点镜头略有不同。本轮只验收这一段的固定档位和画质趋势。固定档帧率下降约 22%，保持默认动态渲染。
 
 固定档基于 `a959550` 加 `native-docked-900.patch`，补丁 SHA-256 `2d9f65b7eaf39ee280c61baf8279a4b256d6cc31de103d5780f1698490b07628`。包与装机回读 SHA-256 `14be2ac76d85f1dbdd13edeb5a8cecbf5bc2fae33c33789f391ca57d0b1f502b`。设备日志确认底座模式、`height=900 selector=5`、实际 1600×900 裁剪以及 `readback=0`。3 项定向主机用例通过。原始测量和截图为 `clarity-native-{dynamic,fixed900}.*` 及对应 `-before.png` 与 `-after.png`。已清理本轮标记，独立包恢复 `0f268578…`，原包及三个原存档的大小、mtime 核对通过，详见 `native-docked-900-restored-state.txt`。
+
+### 站立时的画面波动
+
+用户报告角色站立时仍感到画面闪动。独立包同一布莱特家户外存档和机位，进入后角色与镜头均无输入。用 `14be2ac7…` 的同一 APK，关闭显存回读，动态→固定 720p→动态三轮分别保存约 16 秒录屏、七张设备直读截图及真实呈现记录。录屏与截图期间采集的游戏帧率仅用于三轮同条件对照。
+
+| 档位 | 站立视口采样 | 采集窗口游戏帧率 | P95 帧间隔 | 远景 / 右墙相邻录屏帧平均亮度绝对变化 P95 |
+|---|---|---:|---:|---:|
+| 原生动态 | 864×486–1056×594 | 29.57 FPS | 40.96 ms | 1.400 / 1.231 |
+| 固定 720p | 1280×720 | 25.65 FPS | 51.53 ms | 0.133 / 0.000 |
+| 切回原生动态 | 896×504–1024×576 | 29.64 FPS | 40.45 ms | 1.350 / 1.184 |
+
+录屏解码分别得到 482、416、481 帧。远景和右墙的波动随动态档开关可重复，设备直读截图中这两块的变化方向相同。固定档会令边缘细节更稳定，当前有约 4 FPS 的代价。该机位、该采样时长内未捕获整屏黑白闪，尚未确认用户遇到的全部闪动均由动态渲染引起。原始输出为 `flicker-native-{dynamic,fixed720,dynamic-rerun}*`。复算命令使用证据目录内的 `analyze-static-flicker.py`，脚本选固定背景小块避开人物待机动画。
+
+另在原隔离包 `0f268578…` 用同档、同触控脚本各跑约 12 秒，异步提交开启为 29.02 FPS / P95 40.55 ms，关闭为 26.59 FPS / P95 44.66 ms，均无排队失败和重复工作帧。异步提交继续开启。原始证据为 `submit-async-{on,off}.*`。既有记录和真机分项显示快照复制约 10–11 ms、GPU fence 约 6–10 ms，后续在正常提交路径下分别衡量，不能把关闭异步当提速手段。
+
+菜单原来的「900p (原生画质)」把既有 `render_height=900` 传为动态。荣耀隔离包的初始选中项确实为该值，证据是 `clarity-menu-settings.xml`。现在标明「原生动态（最高 900p）」和三个固定档，旧设置值的含义保持。由真机菜单选择「固定 720p」、确认退出重开并从 Continue 进入户外之后，运行时记录 `operation_mode=1`、`height=720 selector=3` 与 60 FPS 上限，未使用分辨率标记。随后通过同一路径恢复原来的动态档和 60 FPS 上限。截图与原始记录为 `clarity-menu-settings.png`、`clarity-menu-fixed720-outdoor.png`、`clarity-menu-fixed720-runtime.log` 和 `clarity-menu-restored.xml`。
+
+菜单包基于 `4d5120a` 加 `clarity-menu-label.patch`，补丁 SHA-256 `67f7bf98217e627d1bd2f85b0dabe6962369df3a53e963e5567563bbac9cd49c`。APK 与装机字节 SHA-256 `3c82af5afd8077cee5a88fa2b23a3bfcd990b8a963a8fcba86521fc76e082921`，构建与装机核验退出 0。设备配置与底座两组主机用例对干净基线和变更后均为 4 通过、3 个同名失败。三项失败分别为旧内联设备约束和两项旧夹具缺少当前函数，原始日志 `clarity-menu-profile-{pristine,current}.log`。设备保留此菜单包的动态档，原应用与原存档复核见 `clarity-menu-restored-state.txt`。

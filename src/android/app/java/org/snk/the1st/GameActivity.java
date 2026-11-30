@@ -1242,7 +1242,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 new String[]{"沿用原设置", "30 FPS", "40 FPS", "60 FPS"},
                 FRAME_RATE_CHOICES, selectedFrameRate());
         final RadioGroup quality = displayOptions(this, panel, "游戏渲染分辨率（重开游戏后生效）",
-                new String[]{"沿用设备默认", "450p (低功耗掌机)", "540p (掌机均衡)", "720p (高清)", "900p (原生画质)"},
+                new String[]{"沿用设备默认", "固定 450p", "固定 540p", "固定 720p", "原生动态（最高 900p）"},
                 RENDER_HEIGHT_CHOICES, selectedRenderHeight());
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
