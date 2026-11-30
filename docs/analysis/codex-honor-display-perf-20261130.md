@@ -676,3 +676,22 @@ SNK_REPLAY_TRACE_DIR=trace ./replay-trace-adreno game-capture.bin \
 主机仅验证跨提交可见性与查询功能，荣耀帧率及闪动待实景验收。隔离 APK `0.2-perfqa` / code 11 构建和签名校验通过，SHA-256 `6cf7b05ca70b6b681f7fd6435247655d8503a3d9f1045e680d4a63a7977917d4`。荣耀操作按当前工作树记录暂停，候选留在私有证据目录，运行源码恢复至基线。
 
 证据在 `.local/codex-perf-takeover-20261130/slot-entry-barrier.iBCYaS`，包含最终补丁、源码提取检查、主机 Vulkan 复测、负控、APK 身份和 `artifacts.sha256`。主机复算 `"$evidence/barrier-host"`。恢复荣耀测试后，在隔离包用 `gfx-ab-target=slotbarrier` 和 `gfx-ab-toggle=12`，按 `NVN PERF slot_entry_barriers_reused` 核对触发，再比较同场景的真实工作帧、帧间隔、GPU 提交以及背景稳定性。
+
+
+### 户外计算结果回读的同步
+
+清洁基线 `053f9b4`。此前荣耀同档户外的常规日志 `outdoor-cpu.zU1Eqv/base.log` 记录约 14.5 次计算调度每帧。旧版在遇到计算结果写回或抓取时，先记录计算着色器写入到主机读取的屏障，随后对同一着色器写入记录供后续 GPU 命令使用的屏障。
+
+候选仅在两个依赖相邻且使用普通计算屏障时合并，保留相同的源阶段和写访问，目的阶段及访问标记取原两者的并集。提交、栅栏、内存失效或后续 GPU 访问顺序仍沿用原路径。启用严格全屏障、存在尚未关闭的渲染通道或 A/B 关闭候选时，按原顺序各自记录。[Khronos 计算后主机回读](https://docs.vulkan.org/guide/latest/synchronization_examples.html#cpu-read-back-of-data-written-by-a-compute-shader) · [Khronos 队列屏障范围](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdPipelineBarrier.html)
+
+从实际候选和原版源码提取屏障及调用条件。32 种主机路径与一次重新打开渲染通道的回退分支通过。删除候选中的主机读取阶段，负控在阶段逐位对照中按预期退出 134。19 项已有的提交、计算输入复制和读写回归通过。Apple M5 / MoltenVK 上每组执行 96 轮计算链。第一段的缓冲由后续 GPU 调度读取，两段计算输出与复制输出均在栅栏完成后由 CPU 逐字核对。
+
+| 主机条件 | 实际发出的计算源屏障 | 验证一致的 32 位数据 |
+|---|---:|---:|
+| 原版 | 384 | 1,179,648 |
+| 候选 | 192 | 1,179,648 |
+| 同候选的 A/B 关闭阶段 | 384 | 1,179,648 |
+
+隔离 APK `0.2-perfqa` / code 11 构建和签名校验通过，SHA-256 `ee6f3cba66fef23f2d3f8a574d892da913e7e74b864f0dba945e79e76926197a`。荣耀操作按当前工作树记录暂停，候选留在私有证据目录，运行源码恢复至基线。实际触发次数、游戏帧率和静止闪动待荣耀同档复测。
+
+证据在 `.local/codex-perf-takeover-20261130/dispatch-host-visibility.vidVOP`，包含最终补丁、源级提取、主机 Vulkan 复测、负控、APK 身份和 `artifacts.sha256`。主机复算 `"$evidence/dispatch-host" "$evidence/chain.spv"`。恢复荣耀测试后，在隔离包用 `gfx-ab-target=cshostbarrier` 和 `gfx-ab-toggle=12`，按 `NVN PERF compute_host_barriers_merged` 核对触发，再比较同场景的真实工作帧、帧间隔、GPU 时间及固定背景区域变化。

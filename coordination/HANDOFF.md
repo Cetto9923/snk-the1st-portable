@@ -1858,3 +1858,10 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 固定机位 60 帧历史采样的渲染与计算区间合计 P50 16.529 ms；携带未使用深度附件的通道全部工作量约 0.101 ms/帧。候选保留新槽原入口全局依赖，只省略同次首个非绘制构造中的重复屏障。
 - 32 项主机分支检查、18 项已有回归和负控通过。在 Apple M5 Vulkan 跨提交对照中，三组各核对 524,288 个字与 256 对时间戳。原版、候选、关闭候选的全局屏障分别为 512、256、512。
 - 私有补丁、日志、候选 APK `6cf7b05c…` 与校验文件在 `.local/codex-perf-takeover-20261130/slot-entry-barrier.iBCYaS`。荣耀尚未运行，运行源码恢复至基线。恢复真机后用 `gfx-ab-target=slotbarrier`、`gfx-ab-toggle=12`，核对 `slot_entry_barriers_reused` 及真实帧时间。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+
+## 2026-12-01 T95 户外计算回读屏障
+
+- 此前户外实景日志约 14.5 次计算调度每帧。对需要回写或抓取的普通计算调度，将同一着色器写入后紧邻的两条屏障合并，保留主机与后续 GPU 的目的范围。
+- 32 种源级路径、一个开通道回退、负控和 19 项已有回归通过。Apple M5 Vulkan 三组各核对 1,179,648 个 32 位数据，原版、候选和 A/B 关闭候选分别发出 384、192、384 条计算源屏障。
+- 私有补丁、隔离包 `ee6f3cba…`、签名与复测日志在 `.local/codex-perf-takeover-20261130/dispatch-host-visibility.vidVOP`。运行源码恢复至基线。待荣耀真机恢复后用 `gfx-ab-target=cshostbarrier`、`gfx-ab-toggle=12` 核对 `compute_host_barriers_merged` 及实景帧时间。户外站立闪动与口琴过场仍需真机复测。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
