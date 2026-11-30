@@ -9354,8 +9354,13 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         xbg_logf("NVN partial overlay diagnostic=%d",int(partial_overlay_diagnostic));
         FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-depth-aspect").c_str(),"rb");
         depth_aspect_enabled=!honor;depth_aspect_kept=0;
-        if(m){depth_aspect_enabled=fgetc(m)!='0';fclose(m);}
-        xbg_logf("NVN depth-aspect sample reuse=%d (honor=%d; marker overrides)",int(depth_aspect_enabled),int(honor));
+        if(m){
+            const int mode=fgetc(m);
+            fclose(m);
+            // Both Android entry points write "auto" to select the device default.
+            if(mode=='0' || mode=='1')depth_aspect_enabled=mode=='1';
+        }
+        xbg_logf("NVN depth-aspect sample reuse=%d (honor=%d; 0/1 override)",int(depth_aspect_enabled),int(honor));
     }
 #ifdef XBG_HAVE_SPIRV_OPT
     {

@@ -186,3 +186,33 @@ python3 "$evidence/compare-grass-matched-counts.py" \
 最终隔离包基于 `5be365d` 加 `stream-full-pool.patch`，产品源补丁 SHA-256 `8d95305b5d1a48f3733ea412609d6f3e53046181c752fc341256f6fe9d0deaf7`，同源构建与装机回读 SHA-256 `d5da3973ddc0bfbdba5c3fc52bdbe1f5ebd2b06fd4ba5d98e831878273062906`。上传槽、退休顺序、读回保护、间接参数和池回归 7 项通过。运行日志为底座模式，合成图为 1920×1080，内置屏物理活动模式 1 为 60 Hz，SurfaceFlinger 刷新周期 16,666,666 ns。
 
 设备保留组合开启的隔离包，标记 `gfx-stream-chunk-split=1`、`gfx-stream-chunk-pool=2`。计数和视口标记已移除，重新拉起隔离包。原包哈希、原存档与隔离 QA 存档大小和 mtime 复核一致。精确恢复路径为移除上述两个组合标记，或按此前 `clarity-menu-label-install.log` 的包与身份文件回装。验收与设备证据为 `stream-full-pool-{build,install,tests}.log`、`stream-full-final-device.txt`、`stream-full-display.txt`、`stream-full-surface-period.txt`。
+
+### 60 FPS 目标复盘与公开实现对照
+
+截至 `9482a4c`，荣耀隔离包装机回读 SHA-256 为 `d5da3973ddc0bfbdba5c3fc52bdbe1f5ebd2b06fd4ba5d98e831878273062906`。游戏 1.0.7、底座模式、1920×1080 输出和物理 60 Hz 已核对。户外移动最佳同包记录为 29.82 FPS，关闭额外内存计数后为 29.69 FPS。固定 720p 降低背景波动，但该路段掉到约 25.65 FPS。放大普通上传块池上限无可测帧率收益，拆分和复用主要让相近帧率下的有效渲染高度提高。草地逐实例计数仍需保留，组内原子计数合并在荣耀上让重调度变慢，现有指令优化只将同工作量的重调度中位数缩短约 15 ms。任何一项均未达到每帧 16.67 ms 的预算。
+
+- Khronos 的 Vulkan 样例要求按真实依赖选取同步阶段，并展示过宽的屏障如何让渲染队列损失重叠。Adreno 也是分块渲染架构，可以据此检查多余的 render pass 分割和附件读写。实例大小、节省比例需在荣耀上重测。[Vulkan 屏障样例](https://docs.vulkan.org/samples/latest/samples/performance/pipeline_barriers/README.html) · [Mesa Adreno 架构说明](https://docs.mesa3d.org/drivers/freedreno.html)
+- DXVK 的 D3D11 立即上下文以资源和访问方向决定 CPU 映射需要等待的 GPU 工作。这个实现支撑先量出哪个 NVN 事件、报告或回写真的被后续操作读取，再尝试缩小等待范围。直接推迟所有事件会改变访问可见时机，本仓已经有天空闪烁等回归记录。[DXVK 即时上下文](https://github.com/doitsujin/dxvk/blob/master/src/d3d11/d3d11_context_imm.cpp)
+- nxnative 对同类 NVN 事件的公开调查显示，合并每次信号造成的 Metal 分段对不同游戏的效果不同。其维护者记录了保留每个事件的等待关系，复用当前命令段的改动。GPU 已满载的案例没有测到帧率收益。本项目户外采样每帧约一次事件触发的提交，阻塞按连续 60 帧段平均为 9.26–16.60 ms，包含 GPU 本身正在执行的工作。该区间不能直接当成可省的时间。[nxnative 讨论与实现](https://github.com/seedds/nxnative/issues/2112)
+
+这次口琴回放出现两次误入标题页或吸引演示的采样，分别为 `grass-after-stream-pass-profile.*` 和 `grass-stream-live-scene.*`。两段没有目标 118/76 组草地调度，也没有四行实例数据，退出码 0 仅代表采集脚本完成。此前 8–9 FPS 的现场证据仍有效，缓冲优化后同镜头性能待补测。后续先核对截图与目标调度再读取 FPS。
+
+下一轮按两处瓶颈处理。站立闪动采样固定机位，保留原生动态档、原始的事件时序及草地计数，逐项核对背景亮度、有效视口和工作帧。GPU 优先判断当前更细的附件依赖处理是否稳定，再考虑缩小事件等待或报告回写范围。口琴过场继续按相同四条实例参数匹配采样，把昂贵的草地调度与紧随其后的绘制开销分开。
+
+### 荣耀站立复测与深度采样默认值
+
+Android 首次启动和数据安装都写入 `gfx-depth-aspect=auto`。NVN 兼容层之前把首字符非 0 一律识别为开启，覆盖了荣耀 Adreno 735 上用于规避月晕闪烁的设备默认值。本轮只让显式 `0` 和 `1` 覆盖设备默认值，现有 `auto` 及缺省文件沿用设备策略。
+
+三轮使用同一隔离存档、相同站位和原生动态档。记录按各自录屏取帧，视口按同一采样窗口内帧号取值。背景变化为两个固定区域相邻帧的平均绝对亮度差 P95，灰度范围 0–255。
+
+| 版本与标记 | 真机解析复用 | 工作帧率 | 帧间隔 P95 | 有效渲染区域高度 | 远景 / 右墙背景变化 |
+|---|---:|---:|---:|---:|---:|
+| 原 QA 包，`auto` | 开 | 29.58 FPS | 45.76 ms | 630–900p | 0.924 / 0.878 |
+| 原 QA 包，显式 `0` | 关 | 29.53 FPS | 45.24 ms | 648–900p | 0.927 / 0.818 |
+| 修复 QA 包，`auto` | 关 | 30.18 FPS | 43.26 ms | 666–900p | 0.753 / 0.675 |
+
+同包对照中，关闭复用后远景变化仍然存在，现有证据不足以把白天站立细节闪动都归于深度采样。修复包这一轮采集的背景波动较小，仍有动态视口变化。三轮一共解码 1,442 个录屏帧，均无排队失败和重复工作帧，无整屏黑白闪证据。录屏和直读截图只能核对应用合成结果，面板自身亮度波动及夜间月晕仍待验证。
+
+修复包基于 `9482a4c` 加 `still-flash-auto.patch`，源码补丁 SHA-256 为 `e51d75b6bd6dbdf452f2928a14f172a681cf45330ec66ce41785222f62f0aa8e`。荣耀隔离包的构建与装机回读 SHA-256 同为 `7b7e7287a1d63ea0d538a3ffd082a8973b03c09bfc0844c017b83ecdb81e5f88`，对应构建和装机检查退出码 0。运行时记录底座模式、1920×1080 swapchain 和 16,666,666 ns 刷新周期。退役顺序、异步提交和限定采样退出共 6 项现有回归通过。证据保存在 `still-flash-{current,explicit-zero,patched-auto}*`、`still-flash-auto-{build,install,tests,additional-tests}.log`、`still-flash-comparison.txt`。设备临时 `0` 已恢复成原字节 `auto\n`，视口只读采样标记已移除。
+
+原包和隔离包的存档均按原路径比较大小及 mtime，原包 APK SHA-256、原包及隔离包的三个文件与采样前一致。详见 `still-flash-package-and-saves.txt`。
