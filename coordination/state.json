@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-01T00:11:48+08:00",
-  "phase": "荣耀 1080p/60 Hz 与右上菜单真机通过；阳台草地着色器长帧已定位，替代优化和清晰度改善待验",
+  "updated_at": "2026-12-01T00:33:57+08:00",
+  "phase": "荣耀底座模式与 1080p/60 Hz 输出已确认；草地计数候选与独立缓存未改善到交付要求，稳定实帧 60 FPS 与清晰度待验",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
   "baseline": {
@@ -1480,7 +1480,7 @@
         "实际游戏帧时间与清晰度分别核对"
       ],
       "recovery": "原装机包及原存档保留；独立包可按证据目录中的 identity 重新核对和装机。",
-      "checkpoint": "e94e37a 荣耀独立包已装机；同档户外 28.90→29.26 FPS，阳台候选 7.49 FPS；3c2b8a10818baf41 的 118 组调度慢样本 141.62–163.41 ms。"
+      "checkpoint": "荣耀隔离包恢复 e94e37a（0f268578…）；同档户外基线 29.26 FPS，存储缓存 29.77 FPS；3c2b8a10818baf41 的 118 组调度 P95 156.58→187.20 ms，实验已撤回。"
     }
   ],
   "blockers": [
@@ -1536,7 +1536,8 @@
     "T73 v1.0.2-preview已在独立空轨仓公开，标签2867bcf，APKba052997。6附件回下载逐字节一致，社区包解开后17项SHA通过，原游戏数据由用户提供。",
     "v1.0.3 source45f963e/APKf5e705c9 formal GitHub latest;6public assets/15ZIPmembers verified;18checksums;93graphics pass1skip/runtime10/JNI4/Java exit0.",
     "T95 荣耀独立包实测 1920×1080 Vulkan swapchain 与面板 60 Hz，右上菜单点选后引擎实收 40→60 FPS。",
-    "T95 144 帧 GPU 抓取覆盖口琴过场，定位草地 shader 3c2b8a10818baf41 的 118 组慢调度；阳台真实 180° 往返旋转及同 PID 后台恢复通过。"
+    "T95 144 帧 GPU 抓取覆盖口琴过场，定位草地 shader 3c2b8a10818baf41 的 118 组慢调度；阳台真实 180° 往返旋转及同 PID 后台恢复通过。",
+    "T95 荣耀实机底座模式已确认；118 组草地 GPU 调度合并候选 P95 156.58→187.20 ms，候选已撤回；计算子组 32 不可强制。"
   ],
   "unverified": [
     "主城区街道帧率 NOT_RUN：镜头在城门外山坡陷入地形，未能到达；测试期间游戏自动写档（save015 2 097 583→2 097 591 B、新建 save000 2 126 237 B），scoped storage 导致测试前无字节备份，原档无法回滚——违反 AGENTS.md 存档保护要求。",

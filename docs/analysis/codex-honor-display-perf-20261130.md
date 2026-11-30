@@ -44,3 +44,40 @@
 - `ec20b45` 复用待写回区间的判定，保留了部分覆盖、对齐不符和非法范围的原同步/校验路径。合计 5 项定向测试通过。
 - 完整 graphics 回归结果为 111 通过、1 跳过、7 项既有失败，失败名称与交接记录相同。荣耀新配置和 Surface 变换的两项定向主机用例通过。额外运行的既有 profile harness 缺 `guest_process_set_target_fps` 桩，编译失败。
 - 原始证据目录为 `.local/codex-perf-takeover-20261130/`。构建身份、装机回读、显示模式、原始截图和样本的主要入口分别为 `candidate-honor/`、`install-candidate-honor.log`、`honor-display-runtime.log`、`honor-dumpsys-display.txt`、`edge-menu-frame-rate-dialog.png`、`qa-open-area.png`、`joshua-baseline.*`、`final-3d.*`、`qa-outdoor-motion.*` 和 `balcony-candidate.*`。
+
+## 2026-12-01 底座模式调度对照
+
+- 隔离包运行日志为 `operation_mode=1 source=all-device-docked`。游戏保留 1600×900 主场景，输出保留 1920×1080 / 60 Hz。
+- 实验在干净 `745cedd` 上应用 `grass-reservation-experiment.patch`（SHA-256 `ff2db7302e709ed0a99596507dd9da3f72058424270bb3222a064a594a495fd6`）。当 64 个执行线程都活跃且写入同一计数器时，用一次原子操作分配连续实例索引。其他情形沿用逐实例计数。实际 SPIR-V 的校验、带地址及未定义行为检查的主机夹具、6 项定向测试均退出 0。
+- 设备安装核验退出 0。候选 APK SHA-256 和装机回读均为 `de0330096d2d9f769020cfcc1b3d104c259b3c258af6eb58ca8d78c63b45ea16`。荣耀 Vulkan 日志确认重汇合扩展已启用、草地着色器加载时确实用了实验路径。设备独立探针返回可选子组范围 64–128、`require_compute32_supported=0`，32 线程计算子组不可强制使用。
+
+| 阳台口琴段同一草地着色器 | 基线 P95 | 候选 P95 | 基线最大值 | 候选最大值 | 超过 100 ms |
+|---|---:|---:|---:|---:|---:|
+| `118×1×1`，每包 144 次 | 156.58 ms | 187.20 ms | 163.41 ms | 198.08 ms | 56 → 61 |
+| `76×1×1`，每包 144 次 | 8.51 ms | 10.04 ms | 10.02 ms | 12.13 ms | 0 → 0 |
+
+两次抓取都从同一段阳台远景采到过肩镜头，开始的动画时刻略有偏差。GPU 时间戳抓取窗口内，游戏排队帧率为 6.78 → 6.29 FPS。这两个数值仅用于相同抓取条件下的对照。候选撤回，隔离包恢复为 `0f268578…`。证据为 `balcony-early-profile.*`、`reservation-pass-profile.*`、`grass-reservation-comparison.txt`、`grass-reservation-tests.log`、`grass-reservation-install.log`、`grass-reservation-restored-install.log` 和 `adreno-subgroup-capability.log`。
+
+复算以上 GPU 对照可从工作树执行以下命令。
+
+```sh
+evidence=.local/codex-perf-takeover-20261130
+python3 "$evidence/compare-grass-profile.py" \
+  "$evidence/balcony-early-profile.log" "$evidence/reservation-pass-profile.log"
+```
+
+### 独立缓存开关与现场恢复
+
+在恢复的 `e94e37a` APK 上，保持原生底座、60 FPS 上限和 1080p 输出，仅分开切换既有缓存开关。使用独立户外存档和相同的三段移动、转视角输入。单轮样本如下。
+
+| 开关 | 时长 | 游戏帧率 | P95 | 最长间隔 |
+|---|---:|---:|---:|---:|
+| 基线 | 12.00 s | 29.26 FPS | 40.25 ms | 45.88 ms |
+| 顶点与索引缓存 | 12.03 s | 29.85 FPS | 39.59 ms | 53.36 ms |
+| 存储缓存 | 11.99 s | 29.77 FPS | 39.84 ms | 44.41 ms |
+
+三组均无失败或重复呈现。顶点缓存有每帧约 17.4–17.6 MiB 的命中，终点截图中游戏浮层已打开，单轮差值不作为优化验收。存储缓存第一轮仍在标题画面，已剔除。复跑由 Continue 载入真实户外，起止画面证实角色与镜头变化，稳定窗口每帧命中约 8.85 MiB。两项均未达到可交付的性能改善。原始证据为 `vcache-outdoor.*`、`vcache-outdoor-{before,after}.png`、`storage-cache-retry-outdoor.*`、`storage-cache-retry-scene.png` 和 `storage-cache-retry-outdoor-after.png`。
+
+结束后清理本轮新增的三个实验标记并停止独立包。两套装机 APK 哈希回读通过，独立包回到 `0f268578…`，原应用保持 `f1e434cd…`。原三个存档文件大小与 mtime 复核一致，见 `restored-device-state-20261201.txt`。
+
+下一轮先缩小 GPU 计时的干扰范围。目前全帧 GPU 抓取会关闭间接调度参数的 GPU 保留路径，见 `dispatch()` 内的 `can_pin`。对同一草地着色器记录少量 GPU 时间戳和实例计数，保持平时的间接调度路径，逐帧核对 118 组长短调度对应的实例数与前序工作。画面清晰度仍需对同机位的游戏 900p 主场景、游戏合成输出及最终面板画面作逐层对照。
