@@ -1827,3 +1827,10 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 对草地模块临时数组的 24 条地址链验证无跨线程别名、全路径先写后读和指针不外泄。荣耀实际模块由 10,799 字转为 10,090 字，候选 `8bdcc516…` 在过肩口琴的重调度仅约 0.505 ms，但实例中位也由 9,396 变为 6,524，未通过输出一致性。
 - 同进程三路复测的精简包 `1a827bec…` 确认，仅迁移存储便复现差异。重段原版、仅迁移、迁移后 SSA 的实例中位数为 9,391、6,518.5、6,520。两版候选都已撤回。13 项定向回归、5 个变换负控通过。
 - 回装 `195ce303…`，1080p / 60 Hz 与提前提交启用，APK、设置和三个隔离存档哈希核验。原件和复算脚本位于 `.local/codex-perf-takeover-20261130/grass-scratch.tGCMnI`。用 `python3 "$evidence/analyze-scratch-three.py" "$evidence/scratch-three.log"` 复算。后续从绑定 11 的记录 704 和同帧实际描述符缓冲做精确输入复现。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 口琴草地同帧重放
+
+- 在 `90a232a` 的荣耀隔离包诊断构建 `4473b489…` 捕获过肩镜头第 11,156 帧的 13 项有效 Vulkan 缓冲。运行时附加的绑定 5 未被该 SPIR-V 引用。绑定 47 为 56,889,344 字节。原件的设备和本地 SHA-256 一致，原模块四次都复现同帧四项计数 `510/76/8349/348`，绑定 41 的全部字节一致。
+- 同输入六路重放中，全部迁移、迁移后 SSA、仅前半、仅循环更新的 5 处均降至 6,421 个实例。仅迁移后半保留 9,283 个实例，但仍约 127 ms。五处各自迁移及省略组合的十个变体均改了计数。探针和全部候选撤出源码。原模块绑定 47 重放的字节哈希已有差异，下一轮沿槽 0、1、2、3、11 定位循环输入和逻辑，通过实例记录级等价核对后再做游戏对照。
+- 真实口琴窗口仍约 11 FPS。原始日志、装机核验、快照、重放工具和两组结果在 `.local/codex-perf-takeover-20261130/grass-replay.Te1PTg`。用 `python3 "$evidence/check-capture-counter.py" "$evidence/replay-bindings.log" "$evidence/capture-layout.txt"` 核对实际游戏参数，用 `bash "$evidence/run-single-cell-replay.sh"` 重放十种组合。见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
+- 13 项定向回归通过。两份装机 APK、三份隔离存档、设置及原档元数据恢复校验通过。荣耀回装 `195ce303…`，仍为底座 1920×1080 / 60 Hz，户外同档站立 8 秒为 43.33 FPS / P95 27.11 ms。稳定 60 FPS 和面板光输出闪动待验。
