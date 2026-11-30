@@ -95,6 +95,8 @@ int xbg_game_texture_write_rgba(const void *texture,const uint8_t *rgba,size_t b
 /* 宿主管SIGSEGV时先注册use_host_hooks；fault返回是否命中跟踪页，宿主写客体前调用prepare。
  * With host-owned SIGSEGV, register use_host_hooks first; fault reports tracked-page hits and prepare precedes host writes into guest memory. */
 void xbg_wtrack_use_host_hooks(void);
+/* Bind the host fault route without changing the marker or enable state. */
+void xbg_wtrack_bind_host_hooks(void);
 int xbg_wtrack_fault(void *addr);
 void xbg_wtrack_prepare(void *addr,size_t len);
 /* Optional one-frame diagnostics, disabled by default. Call after initialize,

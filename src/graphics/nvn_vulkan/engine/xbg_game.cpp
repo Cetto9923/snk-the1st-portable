@@ -1880,6 +1880,7 @@ Region regions[max_regions];std::atomic<unsigned> nregions{0};struct sigaction p
 // Re-enable writes to the tracked pages in [a,a+len) and mark them dirty. Signal-safe: atomics and mprotect only.
 bool unprotect(uintptr_t a,size_t len){if(!len || a>UINTPTR_MAX-len)return false;bool any=false;unsigned n=nregions.load(std::memory_order_acquire);
     for(unsigned i=0;i<n;i++){uintptr_t b=regions[i].begin.load(std::memory_order_relaxed),e=regions[i].end.load(std::memory_order_relaxed);
+        if(!b)continue; // A fault racing slot removal may still see the old end.
         uintptr_t lo=std::max(a,b),hi=std::min(a+len,e);if(lo>=hi)continue;size_t p0=(lo-b)>>12,p1=(hi-1-b)>>12;
         if(mprotect(reinterpret_cast<void*>(b+(p0<<12)),(p1-p0+1)<<12,PROT_READ|PROT_WRITE))continue;
         for(size_t pg=p0;pg<=p1;pg++)regions[i].dirty[pg].store(1,std::memory_order_release);any=true;}
@@ -1977,10 +1978,75 @@ void release(){
 // xbg_wtrack_use_host_hooks() once and routes faults here instead of letting the engine install a handler;
 // xbg_wtrack_prepare is for host writes into guest memory that do not fault (a syscall gets EFAULT).
 // With the host owning the fault handler, write tracking is on unless a marker turns it off (Redmi K50 Ultra camp A/B: CPU
-// -1.15 ms per frame, no mismatches); without it, it stays opt-in (gfx-wtrack = '1') with the engine's own handler.
+// -1.15 ms per frame, no mismatches). The bind-only entry point keeps the marker policy in control.
 extern "C" void xbg_wtrack_use_host_hooks(void){wtrack::installed=wtrack::host_hooks=true;if(wtrack::marker!=0)wtrack::enabled=true;xbg_logf("NVN wtrack through host hooks enabled=%d",int(wtrack::enabled));}
+extern "C" void xbg_wtrack_bind_host_hooks(void){
+    wtrack::installed=wtrack::host_hooks=true;
+    xbg_logf("NVN wtrack host hooks bound");
+}
 extern "C" int xbg_wtrack_fault(void *addr){return wtrack::unprotect(uintptr_t(addr),1);}
 extern "C" void xbg_wtrack_prepare(void *addr,size_t len){if(len)wtrack::unprotect(uintptr_t(addr),len);}
+
+#if defined(__ANDROID__)
+static const char *xbg_wtrack_probe(){
+    using namespace wtrack;
+    const unsigned n=nregions.load(std::memory_order_acquire);
+    if(n>=max_regions)return "region-table-full";
+
+    constexpr size_t tracking_page_bytes=4096;
+    const long page_bytes=sysconf(_SC_PAGESIZE);
+    if(page_bytes<=0 || page_bytes%tracking_page_bytes)return "unsupported-page-size";
+    const size_t dirty_count=size_t(page_bytes)/tracking_page_bytes;
+    std::unique_ptr<std::atomic<uint8_t>[]> dirty(new(std::nothrow) std::atomic<uint8_t>[dirty_count]);
+    if(!dirty)return "dirty-bitmap-allocation";
+    for(size_t i=0;i<dirty_count;i++)dirty[i].store(0,std::memory_order_relaxed);
+
+    void *page=mmap(nullptr,page_bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    if(page==MAP_FAILED)return "mmap";
+
+    const bool protected_read=mprotect(page,page_bytes,PROT_READ)==0;
+    const char *reason=protected_read?nullptr:"mprotect-read";
+    Region &region=regions[n];
+    if(protected_read){
+        region.dirty=dirty.get();
+        region.begin.store(uintptr_t(page),std::memory_order_relaxed);
+        region.end.store(uintptr_t(page)+page_bytes,std::memory_order_relaxed);
+        nregions.store(n+1,std::memory_order_release);
+
+        // Use the first tracking granule, aligned to the native page even on 16 KiB kernels.
+        auto *target=static_cast<volatile uint8_t*>(page);
+        *target=0x5a;
+        if(*target!=0x5a)reason="first-pattern";
+        else if(!dirty[0].load(std::memory_order_acquire))reason="dirty-bit-missing";
+        *target=0xa5;
+        if(!reason && *target!=0xa5)reason="second-pattern";
+        uint8_t untracked=0;
+        if(xbg_wtrack_fault(&untracked) && !reason)reason="untracked-address";
+    }
+
+    if(mprotect(page,page_bytes,PROT_READ|PROT_WRITE))reason="mprotect-restore";
+    if(protected_read){
+        // This page is private to the initialization thread. Unpublish it before freeing it.
+        region.end.store(0,std::memory_order_relaxed);
+        region.begin.store(0,std::memory_order_relaxed);
+        nregions.store(n,std::memory_order_release);
+        region.dirty=nullptr;
+    }
+    if(munmap(page,page_bytes))reason="munmap";
+    return reason;
+}
+
+static void xbg_wtrack_run_probe(const std::string &base){
+    FILE *file=fopen((base+"/gfx-wtrack-probe").c_str(),"rb");
+    if(!file)return;
+    const bool requested=fgetc(file)=='1';
+    fclose(file);
+    if(!requested)return;
+    if(const char *reason=xbg_wtrack_probe())xbg_logf("NVN wtrack probe fail reason=%s",reason);
+    else xbg_logf("NVN wtrack probe pass");
+}
+#endif
+
 // Texture content checks through the write-protect tracker (nvn_dirty.c), as nvn_mtl.m tex_mtl does on iOS: once a texture
 // has been unchanged for 4 checks its pages are write-protected with the tracker's stamp, and a check then hashes it only if
 // the guest wrote its pages since. The hash checks re-hashed every bound texture on its 16th submission (~0.27 ms of the
@@ -9059,6 +9125,10 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      }{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-async-pool-reset").c_str(),"rb");poolreset::enabled=false;if(w){poolreset::enabled=fgetc(w)!='0';fclose(w);}else if(const char *e=getenv("DM_GFX_ASYNC_POOL_RESET"))poolreset::enabled=atoi(e)!=0;poolreset::start();xbg_logf("NVN async command pool reset=%d (marker gfx-async-pool-reset)",int(poolreset::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-bindcache").c_str(),"rb");if(w){bind_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-imgcache").c_str(),"rb");if(w){img_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pass-profile").c_str(),"rb");if(w){pass_prof_enabled=true;unsigned long long from=0,period=0,count=0;if(fscanf(w,"%llu %llu %llu",&from,&period,&count)>=2){pass_prof_next=from;pass_prof_period=period?period:1;if(count)pass_prof_until=from+count;}fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-descmemo").c_str(),"rb");if(w){desc_memo_enabled=false;fclose(w);}xbg_logf("NVN descmemo enabled=%d",int(desc_memo_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-dynpartial").c_str(),"rb");if(w){dyn_partial_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-xmemo").c_str(),"rb");if(w){xmemo_enabled=false;fclose(w);}xbg_logf("NVN cross-frame memo enabled=%d",int(xmemo_enabled));}{auto marker=[&](const char *name){FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+name).c_str(),"rb");int c=-1;if(w){c=fgetc(w);fclose(w);}return c;};persistent_fb_enabled=marker("/gfx-no-persistent-fb")<0;slot_pools_enabled=marker("/gfx-no-slot-pools")<0;{const int cached_marker=marker("/gfx-readback-cached");
         const char *cached_env=getenv("DM_GFX_READBACK_CACHED");
         readback_cached=cached_marker>=0?cached_marker=='1':cached_env?*cached_env=='1':properties.vendorID==0x13b5;}texel_memo_enabled=marker("/gfx-no-texel-memo")<0;no_occlusion_queries=marker("/gfx-no-occlusion")=='1';occlusion_force_visible=marker("/gfx-occlusion-visible")=='1';samples_report_seen=false;open_occlusion=OpenOcclusion{};occlusion_queries_started=0;occlusion_batch_enabled=marker("/gfx-query-per-draw")!='1' && marker("/gfx-no-query-batch")<0;heavy_timestamps=marker("/gfx-heavy-timestamps")=='1';xbg_logf("NVN persistent framebuffers=%d slot command pools=%d cached readback=%d texel memo=%d no_occlusion=%d occlusion_visible=%d (markers gfx-no-persistent-fb, gfx-no-slot-pools, gfx-readback-cached, gfx-no-texel-memo, gfx-no-occlusion, gfx-occlusion-visible)",int(persistent_fb_enabled),int(slot_pools_enabled),int(readback_cached),int(texel_memo_enabled),int(no_occlusion_queries),int(occlusion_force_visible));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-wtrack").c_str(),"rb");wtrack::marker=properties.vendorID==0x13b5?0:-1;if(w){wtrack::marker=fgetc(w)=='1'?1:0;fclose(w);}wtrack::enabled=wtrack::marker==1;}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-wtrack").c_str(),"rb");if(w){wtrack::enabled=false;wtrack::marker=0;fclose(w);}xbg_logf("NVN wtrack enabled=%d (markers gfx-no-wtrack, gfx-wtrack=0)",int(wtrack::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-images").c_str(),"rb");no_mutable_images=true;if(w){no_mutable_images=fgetc(w)!='1';fclose(w);}xbg_logf("NVN mutable-format images=%d (marker gfx-mutable-images)",int(!no_mutable_images));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-test").c_str(),"rb");mutable_test=0;if(w){if(fscanf(w,"%u",&mutable_test)!=1)mutable_test=0;fclose(w);}if(mutable_test)xbg_logf("NVN mutable upgrade test every %u images (marker gfx-mutable-test)",mutable_test);}
+#if defined(__ANDROID__)
+     xbg_wtrack_bind_host_hooks();
+     xbg_wtrack_run_probe(probe.base);
+#endif
      {FILE *storage_marker=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-storage-cache").c_str(),"rb");
       storage_cache::mode=rg_profile?1:0;
       if(storage_marker){const int request=fgetc(storage_marker);if(properties.vendorID==0x13b5 || properties.vendorID==0x5143)storage_cache::mode=request=='1'?1:request=='2'?2:0;fclose(storage_marker);}

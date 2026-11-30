@@ -679,6 +679,7 @@ static size_t safe_read_mem(uintptr_t addr, void *dst, size_t n) {
 }
 extern int xbg_evguard_fault(void *address, int is_write, void *context) __attribute__((weak));
 extern int xbg_dirty_fault(void *address, int is_write) __attribute__((weak));
+extern int xbg_wtrack_fault(void *address) __attribute__((weak));
 #ifdef __APPLE__
 __attribute__((weak)) void snk_hle_dump_allocators(void) {}
 #else
@@ -688,7 +689,7 @@ extern void snk_hle_dump_allocators(void) __attribute__((weak));
 static void fault_handler(int sig,siginfo_t *si,void *context) {
     ucontext_t *u=context;
 #if defined(__linux__) && defined(__aarch64__)
-    if(sig==SIGSEGV && si && u && (xbg_evguard_fault || xbg_dirty_fault)){
+    if(sig==SIGSEGV && si && u && (xbg_evguard_fault || xbg_dirty_fault || xbg_wtrack_fault)){
         int is_write=0;
         const unsigned char *record=u->uc_mcontext.__reserved;
         size_t remaining=sizeof(u->uc_mcontext.__reserved);
@@ -702,6 +703,7 @@ static void fault_handler(int sig,siginfo_t *si,void *context) {
             record+=header->size;remaining-=header->size;
         }
         if(xbg_dirty_fault && xbg_dirty_fault(si->si_addr,is_write))return;
+        if(xbg_wtrack_fault && xbg_wtrack_fault(si->si_addr))return;
         if(xbg_evguard_fault && xbg_evguard_fault(si->si_addr,is_write,context))return;
     }
 #endif
