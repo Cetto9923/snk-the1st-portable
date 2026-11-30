@@ -9,6 +9,46 @@ ENGINE = ROOT / 'src/graphics/nvn_vulkan/engine'
 
 
 class StorageCacheTests(unittest.TestCase):
+    def test_sampled_storage_page_union_matches_page_set(self):
+        source = (ENGINE / 'xbg_game.cpp').read_text()
+        start = source.index('class StoragePageUnion {')
+        end = source.index('\nStoragePageUnion sampled_storage_pages', start)
+        program = '''
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+''' + source[start:end] + '''
+int main() {
+    StoragePageUnion pages;
+    std::unordered_set<uint64_t> reference;
+    const std::pair<uint64_t, uint64_t> requests[] = {
+        {19, 23}, {8, 11}, {0, 1}, {1, 3}, {17, 21},
+        {4, 6}, {4, 6}, {20, 21}, {10, 17}, {32, 4800}
+    };
+    assert(pages.size() == 0);
+    for (auto [first, end] : requests) {
+        pages.insert(first, end);
+        for (uint64_t page = first; page < end; ++page)
+            reference.insert(page);
+        assert(pages.size() == reference.size());
+    }
+    pages.clear();
+    pages.insert(11, 13);
+    assert(pages.size() == 2);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'storage_page_union.cpp'
+            path.write_text(program)
+            executable = path.with_suffix('')
+            subprocess.run([shutil.which('clang++') or 'c++', '-std=c++17',
+                            '-fsanitize=address,undefined', str(path), '-o', str(executable)],
+                           check=True, capture_output=True)
+            subprocess.run([str(executable)], check=True, capture_output=True)
+
     def test_real_cache_page_updates_and_gpu_reader_lifetime(self):
         source = (ENGINE / 'xbg_game.cpp').read_text()
         start = source.index('namespace storage_cache {\nint mode=0;')

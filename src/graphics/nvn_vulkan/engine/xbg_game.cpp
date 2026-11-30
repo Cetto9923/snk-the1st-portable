@@ -1059,9 +1059,9 @@ extern bool resolving_pending,read_preflight,defer_query_preflight;
 // snap_site_req = bytes asked for, before the vertex cache, write tracking and pending-result views (their copies are logged
 // on their own lines: vcache fills, wtrack copied_kb).
 uint64_t snap_site_bytes[6]={},snap_site_req[6]={};unsigned snap_site=0;
-std::unordered_set<uint64_t> storage_pages;uint64_t storage_snap_count=0;
-// Store contiguous pages as ranges so all-frame sampling does not allocate a node per page.
-class StorageFramePages {
+uint64_t storage_snap_count=0;
+// Both storage page counters only need the union of their recorded ranges.
+class StoragePageUnion {
 public:
     void insert(uint64_t first,uint64_t end){ranges.emplace_back(first,end);}
     uint64_t size(){
@@ -1081,7 +1081,7 @@ public:
 private:
     std::vector<std::pair<uint64_t,uint64_t>> ranges;
 };
-StorageFramePages storage_frame_pages;
+StoragePageUnion sampled_storage_pages,storage_frame_pages;
 namespace wtrack{extern uint64_t copied_bytes,dirty_pages,mismatches,fallbacks;}
 namespace storage_cache {
 extern int mode;
@@ -1729,7 +1729,7 @@ void perf_frame(){
         for(unsigned i=0;i<XbgCpuTiming::Count && at<int(sizeof(line))-48;i++){const auto &c=timing.counters[i];if(c.calls<perf_timing_before[i].calls)perf_timing_before[i]=XbgCpuTiming::Counter{};uint64_t ns=c.exclusive_ns-perf_timing_before[i].exclusive_ns,calls=c.calls-perf_timing_before[i].calls;at+=snprintf(line+at,sizeof(line)-at," %s=%.2f/%.1f",names[i],double(ns)/1e6/tf,double(calls)/tf);perf_timing_before[i]=c;}
         xbg_logf("%s",line);
     }
-    xbg_logf("NVN PERF storage_snapshots_per_frame=%.1f union_mb_per_frame=%.2f",storage_snap_count/f,storage_pages.size()*4096.0/1048576.0/tf);storage_pages.clear();storage_snap_count=0;
+    xbg_logf("NVN PERF storage_snapshots_per_frame=%.1f union_mb_per_frame=%.2f",storage_snap_count/f,sampled_storage_pages.size()*4096.0/1048576.0/tf);sampled_storage_pages.clear();storage_snap_count=0;
     xbg_logf("NVN PERF wtrack copied_kb_per_frame=%.1f dirty_pages_per_frame=%.1f mismatches=%llu fallbacks=%llu",wtrack::copied_bytes/1024.0/f,wtrack::dirty_pages/f,(unsigned long long)wtrack::mismatches,(unsigned long long)wtrack::fallbacks);wtrack::copied_bytes=wtrack::dirty_pages=0;
     xbg_logf("NVN PERF uniform_trimmed_bindings=%llu snap_mb_per_frame other=%.2f vertex=%.2f index=%.2f storage=%.2f texel=%.2f uniform=%.2f requested vertex=%.2f index=%.2f storage=%.2f",(unsigned long long)uniform_trimmed,snap_site_bytes[0]/1048576.0/f,snap_site_bytes[1]/1048576.0/f,snap_site_bytes[2]/1048576.0/f,snap_site_bytes[3]/1048576.0/f,snap_site_bytes[4]/1048576.0/f,snap_site_bytes[5]/1048576.0/f,snap_site_req[1]/1048576.0/f,snap_site_req[2]/1048576.0/f,snap_site_req[3]/1048576.0/f);for(auto &b:snap_site_bytes)b=0;for(auto &b:snap_site_req)b=0;
     const double mib_divisor=1048576.0*f;
@@ -2358,7 +2358,17 @@ Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align){
     if(it!=snapshots.end()){++perf.snapshot_hits;++snap_map_hits;return it->second;}
     SnapshotWritebackOverlap wb_overlap;
     {Buffer view;if(pending_view(address,bytes,align,view,snap_site==3?&wb_overlap:nullptr)){snapshots.emplace(key,view);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return view;}}
-    ++perf.snapshot_misses;perf.snapshot_bytes+=bytes;snap_site_req[snap_site<6?snap_site:0]+=bytes;if(snap_site==3){static unsigned logged=0;if(logged<40 && bytes>=65536){++logged;xbg_logf("NVN PERF storage_snapshot addr=%#llx bytes=%zu frame=%llu",(unsigned long long)address,bytes,(unsigned long long)stats.presents.load());}++storage_snap_count;if(timing_now())for(uint64_t pg=address>>12;pg<=(address+bytes-1)>>12;pg++)storage_pages.insert(pg);}   // page union: timed frames only (~4.8k inserts per D2R frame)
+    ++perf.snapshot_misses;perf.snapshot_bytes+=bytes;snap_site_req[snap_site<6?snap_site:0]+=bytes;
+    if(snap_site==3){
+        static unsigned logged=0;
+        if(logged<40 && bytes>=65536){
+            ++logged;
+            xbg_logf("NVN PERF storage_snapshot addr=%#llx bytes=%zu frame=%llu",(unsigned long long)address,bytes,(unsigned long long)stats.presents.load());
+        }
+        ++storage_snap_count;
+        if(timing_now() && xbg_wb_range_valid(address,bytes))
+            sampled_storage_pages.insert(address>>12,((address+bytes-1)>>12)+1);
+    }
     cpu_access(address,bytes,1);   // a pending GPU result that only partly covers the range (or is misaligned for a view) lands first
     if(snap_site==3 && storage_cache::mode){Buffer cached;if(storage_cache::snapshot(address,bytes,cached)){snapshots.emplace(key,cached);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return cached;}}
     if(snap_site==3 && bytes>=wtrack::min_bytes && wtrack::enabled && !ab_off("wtrack")){Buffer t;if(wtrack::snapshot(address,bytes,t)){snapshots.emplace(key,t);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return t;}}
