@@ -800,3 +800,13 @@ SNK_REPLAY_TRACE_DIR=origin-trace ./replay-owners-adreno game-capture.bin \
 ```
 
 `check-instance-owners.py` 的 `report` 模式可按线程汇总离开本三角形、离开视锥及索引越界。若仅在带探针版消失，先记录探针对荣耀输出的扰动。若重现后发现索引已越界，先验证循环上界候选。若索引在界内但坐标离开本三角形，先对照几何判定和实际插值。真机尚未执行，实帧与原生画面待独立验收。
+
+### 户外完整颜色纹理清除的布局
+
+清洁基线 `5383c08`。复查历史户外时间线，常规站立和移动的 GPU 提交时长中位约 19 ms，仍高于 60 FPS 的 16.67 ms。历史日志里呈现线程节流为 0，最慢帧的批次间隔也会增长。渲染与计算实际区间中位约 16.53 ms，其中最大混合主几何通道约 4.75 ms。接近帧预算时仍需同时改善提交空档和 GPU 工作。
+
+同档日志在 `OP_CLEAR_TEX` 活跃时每帧记约 22 条全局屏障，这是该指令包含的清除、分支及附带操作共用的计数。少量已保存的清除值示例表明存在真正的整通道原格式颜色清除，无法用现有日志确定全部可优化调用数。候选仅在单采样、单 mip、单层的原格式完整颜色清除已处于 `GENERAL` 时生效。沿用 Vulkan 允许的 `GENERAL` 直接清除，以同一图像的全范围读写 → 传输写入、传输写入 → 全范围读写两条内存依赖保证前后顺序。保留现有命令槽的全局屏障、计数及生命周期。深度、三维、重解释视图、局部清除等沿用原路径。[Khronos 颜色图像清除](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdClearColorImage.html) · [Khronos 图像内存依赖](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageMemoryBarrier.html)
+
+Mac Apple M5 / MoltenVK 对同一实际提取代码测试 `R8G8B8A8_UINT`、`R8G8B8A8_UNORM` 与 `R32_SFLOAT`。每种格式用原路径、候选与关闭候选三组各 128 轮。前一提交由图形渲染通道写入并读回颜色，后一提交清除并读回同一图像，中间无主机等待。每种格式每组有 2,097,152 个清除前后像素通过逐字节核对。图像屏障总数均为 256，每组布局变化为 256 / 0 / 256。3,072 项选择检查、22 项项目回归通过，错置传输访问类型负控按预期退出 134。结论限于主机输出与同步范围，荣耀驱动上的实际收益待验。
+
+私有补丁、可复算夹具、原件和签名核验位于 `.local/codex-perf-takeover-20261130/clear-in-general.ncfORH`。APK `0.2-perfqa` / code 11 的 SHA-256 为 `a4a47e6b876b74f870d3a3702d81db64ac286443bb2dfa0e1e2e1d0fb96a5a64`。荣耀操作仍按当前记录暂停，未安装，运行源码恢复至基线。恢复真机后先用隔离包 `gfx-ab-target=clearbarrier`、`gfx-ab-toggle=12` 在同机位对照，以 `color_clears_in_general` 核对实际触发，再看 GPU 工作、真实帧间隔及画面。若无触发或实帧无改善，继续按主几何通道的 4.75 ms 问题定位。

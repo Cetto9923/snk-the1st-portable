@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-01T06:09:33+08:00",
+  "updated_at": "2026-12-01T06:16:52+08:00",
   "phase": "荣耀口琴临时存储变换改变实例量，已撤回并保留提前提交，待精确重放着色器输入",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1481,7 +1481,7 @@
         "实际游戏帧时间与清晰度分别核对"
       ],
       "recovery": "原装机包及原存档保留；独立包可按证据目录中的 identity 重新核对和装机。",
-      "checkpoint": "口琴逐实例来源追踪：Mac 24 轮输出逐字一致，20 轮共 128260 条来源配对，4 个异常组独立重放和负控通过。Android ARM64 已编译，荣耀未执行，实帧与闪动待验。"
+      "checkpoint": "户外完整颜色清除候选：Mac Vulkan 三种格式逐像素通过，避免双向布局切换，22 项回归与负控通过；隔离 APK a4a47e6b… 已构建签名，荣耀未执行。实帧 60 FPS 和闪动待验。"
     }
   ],
   "blockers": [
@@ -1565,7 +1565,8 @@
     "2026-12-01 T95 口琴工作组独立重放：Mac 128 次逐字核对、5 个非法范围、Android ARM64 编译通过，荣耀未执行。原件 grass-group-replay.4v8dm5。",
     "2026-12-01 T95 同帧草地位置：荣耀原始缓冲校验 1180 条越出同一平面，Mac 同源重放为 0。私有位置探针主机验证通过，证据 grass-instance-delta.2651S0。",
     "2026-12-01 T95 草地与三角形比对和两个内层候选：Mac 32 次实例对照、16 次线程对照及负控通过，荣耀未执行。证据 grass-source-triangles.nJSLk2。",
-    "2026-12-01 T95 草地实例来源追踪：主机 24 次输出逐字对照、4 个单组验证、错配负控、Android ARM64 构建通过，荣耀未执行。原件 grass-instance-owners.4A8akV。"
+    "2026-12-01 T95 草地实例来源追踪：主机 24 次输出逐字对照、4 个单组验证、错配负控、Android ARM64 构建通过，荣耀未执行。原件 grass-instance-owners.4A8akV。",
+    "2026-12-01 T95 完整颜色清除布局：主机三种格式、3,072 项选择、22 项回归与负控通过。荣耀未执行，证据 clear-in-general.ncfORH。"
   ],
   "unverified": [
     "主城区街道帧率 NOT_RUN：镜头在城门外山坡陷入地形，未能到达；测试期间游戏自动写档（save015 2 097 583→2 097 591 B、新建 save000 2 126 237 B），scoped storage 导致测试前无字节备份，原档无法回滚——违反 AGENTS.md 存档保护要求。",
