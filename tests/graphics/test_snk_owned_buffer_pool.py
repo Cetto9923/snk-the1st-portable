@@ -27,7 +27,10 @@ struct xbg_game_config {
 xbg_game_config cfg{};
 std::recursive_mutex mutex;
 bool initialized=false,memory_profile_counts=false,owned_pool_enabled=false;
-unsigned readback_keep_chunks=1;
+unsigned stream_chunk_pool_mode=0;
+bool stream_chunk_split_enabled=false;
+unsigned stream_keep_chunks=3,readback_keep_chunks=1;
+struct SlotArenaChurn {} slot_arena_churn;
 void xbg_logf(const char*,...){}
 ''' + initialize + r'''
 int main(int argc,char **argv){

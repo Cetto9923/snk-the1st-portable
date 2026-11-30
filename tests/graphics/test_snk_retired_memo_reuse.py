@@ -28,7 +28,7 @@ class RetiredMemoReuseTests(unittest.TestCase):
         start = source.index('        DescMemo dm{};')
         end = source.index('        {size_t elements=', start)
         rebuild = source[start:end]
-        self.assertIn('void destroy_slots(){\n    desc_memo_spare.clear();', source)
+        self.assertIn('desc_memo_spare.clear();', block(source, 'void destroy_slots()'))
         program = r'''
 #include "nvn_obj.h"
 #include <cassert>

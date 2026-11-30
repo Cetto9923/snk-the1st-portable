@@ -765,12 +765,21 @@ struct Buffer {
     void flush(){if(coherent)return;auto r=cache_range();VK(vkFlushMappedMemoryRanges(cfg.device,1,&r));}
     void invalidate(){if(coherent)return;auto r=cache_range();VK(vkInvalidateMappedMemoryRanges(cfg.device,1,&r));}
 };
+ArenaChunk take_stream_chunk(VkDeviceSize bytes);
+
 struct Arena {
     Arena()=default;
     explicit Arena(VkDeviceSize chunk_size):chunk_bytes(chunk_size){}
     VkDeviceSize chunk_bytes=arena_chunk_bytes;
     std::vector<ArenaChunk> chunks;size_t current=0;bool cached=false;VkDeviceSize used_total=0,peak=0;
+    unsigned stream_reuse_mode=0;
+    bool split_large_stream_chunks=false;
+    uint64_t *profile_allocations=nullptr,*profile_large_allocations=nullptr;
     ArenaChunk make(VkDeviceSize bytes){
+        if(stream_reuse_mode==2 || (stream_reuse_mode==1 && bytes>chunk_bytes)){
+            ArenaChunk reused=take_stream_chunk(bytes);
+            if(reused.buffer)return reused;
+        }
         CPU_SCOPE(Buffer);ArenaChunk c;c.size=bytes;
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};ci.size=bytes;ci.usage=arena_usage;ci.sharingMode=VK_SHARING_MODE_EXCLUSIVE;VK(vkCreateBuffer(cfg.device,&ci,nullptr,&c.buffer));
         VkMemoryRequirements r;vkGetBufferMemoryRequirements(cfg.device,c.buffer,&r);
@@ -780,15 +789,23 @@ struct Arena {
         {static int logged[2];if(!logged[cached]++)xbg_logf("NVN arena chunk cached=%d memoryType=%u flags=%#x heap=%u",int(cached),type,unsigned(memories.memoryTypes[type].propertyFlags),memories.memoryTypes[type].heapIndex);}
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=r.size;ai.memoryTypeIndex=type;c.allocation_size=r.size;
         VK(vkAllocateMemory(cfg.device,&ai,nullptr,&c.memory));VK(vkBindBufferMemory(cfg.device,c.buffer,c.memory,0));
-        void *p=nullptr;VK(vkMapMemory(cfg.device,c.memory,0,VK_WHOLE_SIZE,0,&p));c.mapped=static_cast<uint8_t*>(p);c.generation=++next_buffer_generation;return c;
+        void *p=nullptr;VK(vkMapMemory(cfg.device,c.memory,0,VK_WHOLE_SIZE,0,&p));c.mapped=static_cast<uint8_t*>(p);c.generation=++next_buffer_generation;
+        if(profile_allocations)++*profile_allocations;
+        if(profile_large_allocations && bytes>chunk_bytes)++*profile_large_allocations;
+        return c;
     }
     Buffer alloc(size_t n){
         need(n && n<=256ull*1024*1024,"Invalid or excessive buffer size");
-        for(size_t i=current;;++i){
+        // A large upload gets its own chunk without abandoning unused
+        // space in the ordinary upload sequence.
+        const bool dedicated=split_large_stream_chunks && n>chunk_bytes;
+        for(size_t i=dedicated?chunks.size():current;;++i){
             if(i==chunks.size())chunks.push_back(make(std::max<VkDeviceSize>(chunk_bytes,(n+arena_alignment-1)&~(arena_alignment-1))));
-            ArenaChunk &c=chunks[i];VkDeviceSize at=(c.used+arena_alignment-1)&~(arena_alignment-1);
+            ArenaChunk &c=chunks[i];
+            if(split_large_stream_chunks && !dedicated && c.size>chunk_bytes)continue;
+            VkDeviceSize at=(c.used+arena_alignment-1)&~(arena_alignment-1);
             if(at+n>c.size)continue;
-            current=i; // leftovers in skipped chunks are abandoned until reset
+            if(!dedicated)current=i;
             c.used=at+n;used_total+=n;peak=std::max(peak,used_total);
             Buffer b;b.buffer=c.buffer;b.memory=c.memory;b.offset=at;b.size=n;b.mapped=c.mapped+at;b.coherent=c.coherent;b.allocation_size=c.allocation_size;b.generation=c.generation;return b;
         }
@@ -812,7 +829,54 @@ struct Arena {
 };
 // Small independently owned buffers return only after their final reader lets
 // go. Keep a bounded set of exact-size allocations for subsequent owners.
-unsigned readback_keep_chunks=1;
+unsigned stream_keep_chunks=3,readback_keep_chunks=1;
+struct SlotArenaChurn {
+    uint64_t stream_allocated=0, stream_trimmed=0;
+    uint64_t readback_allocated=0, readback_trimmed=0;
+    uint64_t stream_large_allocated=0, stream_pool_hits=0;
+} slot_arena_churn;
+unsigned stream_chunk_pool_mode=0;
+bool stream_chunk_split_enabled=false;
+constexpr VkDeviceSize stream_pool_budget=64ull<<20, stream_pool_max_chunk=32ull<<20;
+constexpr size_t stream_pool_limit=16;
+std::vector<ArenaChunk> retired_stream_chunks;
+VkDeviceSize stream_pool_bytes=0;
+
+ArenaChunk take_stream_chunk(VkDeviceSize bytes){
+    auto it=std::find_if(retired_stream_chunks.begin(),retired_stream_chunks.end(),
+                         [bytes](const ArenaChunk &chunk){return chunk.size==bytes;});
+    if(it==retired_stream_chunks.end())return {};
+    ArenaChunk chunk=*it;
+    retired_stream_chunks.erase(it);
+    stream_pool_bytes-=chunk.allocation_size;
+    chunk.used=0;
+    chunk.generation=++next_buffer_generation;
+    ++slot_arena_churn.stream_pool_hits;
+    return chunk;
+}
+void recycle_stream_chunks(Arena &arena){
+    size_t kept_standard=0;
+    auto end=std::remove_if(arena.chunks.begin(),arena.chunks.end(),[&](const ArenaChunk &chunk){
+        if(chunk.size==arena.chunk_bytes &&
+           (arena.stream_reuse_mode!=2 || kept_standard++<arena.keep_chunks))return false;
+        if(chunk.allocation_size>stream_pool_max_chunk)return false;
+        while(retired_stream_chunks.size()>=stream_pool_limit || chunk.allocation_size>stream_pool_budget-stream_pool_bytes){
+            ArenaChunk oldest=retired_stream_chunks.front();
+            retired_stream_chunks.erase(retired_stream_chunks.begin());
+            stream_pool_bytes-=oldest.allocation_size;
+            Arena::destroy(oldest);
+        }
+        retired_stream_chunks.push_back(chunk);
+        stream_pool_bytes+=chunk.allocation_size;
+        return true;
+    });
+    arena.chunks.erase(end,arena.chunks.end());
+}
+void release_stream_chunk_pool(){
+    for(auto &chunk:retired_stream_chunks)Arena::destroy(chunk);
+    retired_stream_chunks.clear();
+    stream_pool_bytes=0;
+}
 bool owned_pool_enabled=false;
 constexpr size_t owned_pool_limit=256;
 constexpr VkDeviceSize owned_pool_budget=16ull<<20,owned_pool_max_buffer=1ull<<20;
@@ -1543,6 +1607,13 @@ Slot &recording_slot(){
          s.guard.clear();if(o_pending && xview_guard && !ab_off("xguard"))s.guard.swap(s.viewed);s.viewed.clear();s.pro_ops.clear();s.pro_images.clear();}
         // Pending writebacks still read this slot's readback arena; finish them before trimming.
         for(auto &w:pending_writebacks)if(w.slot==&s){++perf.why_slot;wb_audit_trigger=WB_AUDIT_T_SLOT;resolve_pending();break;}
+        const auto stream_before=s.stream.chunks.size();
+        const auto readback_before=s.readback.chunks.size();
+        s.stream.keep_chunks=stream_keep_chunks;
+        s.stream.stream_reuse_mode=stream_chunk_pool_mode;
+        s.stream.split_large_stream_chunks=stream_chunk_split_enabled;
+        // The slot was retired above and its old stream chunks are idle.
+        if(stream_chunk_pool_mode)recycle_stream_chunks(s.stream);
         s.stream.trim();
         // Keep every buffer referenced by another pending submission, including
         // oversized chunks, while reclaiming unrelated idle allocations.
@@ -1551,6 +1622,13 @@ Slot &recording_slot(){
             return std::any_of(s.guard.begin(),s.guard.end(),
                                [&](const Slot::XRange &range){return range.buffer==buffer;});
         });
+        if(memory_profile_counts){
+            slot_arena_churn.stream_trimmed+=stream_before-s.stream.chunks.size();
+            slot_arena_churn.readback_trimmed+=readback_before-s.readback.chunks.size();
+            s.stream.profile_allocations=&slot_arena_churn.stream_allocated;
+            s.stream.profile_large_allocations=&slot_arena_churn.stream_large_allocated;
+            s.readback.profile_allocations=&slot_arena_churn.readback_allocated;
+        }
         if(texel_memo_enabled && ((slot_serial/slot_count+slot_index)&7)==0){
             texel_evict(slot_index,false); // The previous submission has retired.
             texel_gc_mask|=uint64_t(1)<<slot_index;
@@ -8848,6 +8926,15 @@ void log_memory_profile_counts(){
         for(const auto &chunk:texel_arena[i].chunks)resident_texel_bytes+=chunk.allocation_size;
     }
     add_arena(static_arena);
+    xbg_logf("NVN SLOT_ARENA_CHURN frame=%llu stream_keep=%u stream_alloc=%llu stream_trim=%llu readback_alloc=%llu readback_trim=%llu",
+             (unsigned long long)stats.presents.load(),stream_keep_chunks,
+             (unsigned long long)slot_arena_churn.stream_allocated,(unsigned long long)slot_arena_churn.stream_trimmed,
+             (unsigned long long)slot_arena_churn.readback_allocated,(unsigned long long)slot_arena_churn.readback_trimmed);
+    xbg_logf("NVN STREAM_CHUNK_POOL enabled=%d large_alloc=%llu hits=%llu free_bytes=%llu split=%d",
+             int(stream_chunk_pool_mode),(unsigned long long)slot_arena_churn.stream_large_allocated,
+             (unsigned long long)slot_arena_churn.stream_pool_hits,(unsigned long long)stream_pool_bytes,
+             int(stream_chunk_split_enabled));
+    slot_arena_churn={};
     xbg_logf("NVN OWNED_POOL enabled=%d hits=%llu free_chunks=%zu bytes=%llu",int(owned_pool_enabled),(unsigned long long)owned_pool_hits,owned_pool.size(),(unsigned long long)owned_pool_bytes);
     xbg_logf("NVN MEMORY_COUNTS pools=%zu spare_sets=%zu used_sets=%zu pinned_sets=%zu descriptor_records=%zu free_records=%zu arena_chunks=%zu arena_bytes=%llu image_bytes=%lld memo_entries=%zu",
              pools,spare,used,pinned,desc_all.size(),desc_free.size(),arena_chunks,
@@ -8865,6 +8952,7 @@ void log_memory_profile_counts(){
     }
 }
 void destroy_slots(){
+    release_stream_chunk_pool();
     desc_memo_spare.clear();
     for(auto &retired:desc_memo_retired)retired.clear();
     poolreset::drain();for(auto &s:active_slots())s.reset_queued=false;
@@ -8875,6 +8963,7 @@ void destroy_slots(){
     slot_index=0;snapshot_reset();
 }
 void reclaim_memory_caches(unsigned level,bool preserve_warm=false,bool system_pressure=false){
+    release_stream_chunk_pool();
     const uint64_t start=shader_monotonic_ns();
     size_t warm_count=0;
     if(!preserve_warm)warm_count=warm::trim_for_memory_pressure(false);
@@ -9144,7 +9233,30 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     std::lock_guard<std::recursive_mutex> lock(mutex);if(initialized){if(error&&bytes)snprintf(error,bytes,"Game graphics already initialized");return -1;}
     {std::string dir=c->shader_directory;size_t cut=dir.find_last_of('/');
      std::string path=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-memory-profile";
-     FILE *f=fopen(path.c_str(),"rb");memory_profile_counts=f && fgetc(f)=='1';if(f)fclose(f);}
+     FILE *f=fopen(path.c_str(),"rb");memory_profile_counts=f && fgetc(f)=='1';if(f)fclose(f);
+     slot_arena_churn={};
+     stream_chunk_pool_mode=0;
+     stream_chunk_split_enabled=false;
+     stream_keep_chunks=3;
+#ifdef __ANDROID__
+     const std::string arena_dir=cut==std::string::npos?dir:dir.substr(0,cut);
+     if(FILE *m=fopen((arena_dir+"/gfx-stream-chunk-pool").c_str(),"rb")){
+         const int mode=fgetc(m);
+         if(mode=='1' || mode=='2')stream_chunk_pool_mode=unsigned(mode-'0');
+         fclose(m);
+     }
+     if(FILE *m=fopen((arena_dir+"/gfx-stream-chunk-split").c_str(),"rb")){
+         stream_chunk_split_enabled=fgetc(m)=='1';
+         fclose(m);
+     }
+     const std::string stream_path=arena_dir+"/gfx-stream-keep-chunks";
+     if(FILE *m=fopen(stream_path.c_str(),"rb")){
+         unsigned chunks=0;
+         if(fscanf(m,"%u",&chunks)==1 && chunks>=3 && chunks<=8)stream_keep_chunks=chunks;
+         fclose(m);
+     }
+#endif
+    }
     {std::string dir=c->shader_directory;size_t cut=dir.find_last_of('/');
      FILE *file=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-owned-buffer-pool").c_str(),"rb");
      owned_pool_enabled=file && fgetc(file)=='1';if(file)fclose(file);

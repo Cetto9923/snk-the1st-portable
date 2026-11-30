@@ -58,6 +58,16 @@ int main() {
     assert(large.generation!=stream.generation && large.offset==0);
     slot=Slot{};
     assert(slot.stream.chunk_bytes==4ull<<20 && slot.readback.chunk_bytes==32ull<<20);
+    slot.stream.split_large_stream_chunks=true;
+    auto normal_first=slot.stream.alloc(1024);
+    auto dedicated=slot.stream.alloc(7ull<<20);
+    auto normal_next=slot.stream.alloc(1024);
+    assert(dedicated.buffer!=normal_first.buffer && dedicated.offset==0);
+    assert(normal_next.buffer==normal_first.buffer && normal_next.offset==1024);
+    auto large_first_again=slot.stream.alloc(8ull<<20);
+    auto normal_last=slot.stream.alloc(1024);
+    assert(large_first_again.buffer!=dedicated.buffer);
+    assert(normal_last.buffer==normal_first.buffer && normal_last.offset==2048);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -77,9 +87,12 @@ int main() {
         start_constant = source.index('#ifdef __ANDROID__\nconstexpr VkDeviceSize arena_chunk_bytes=')
         end_constant = source.index('#endif', start_constant) + len('#endif')
         constants = source[start_constant:end_constant]
-        start = source.index('        s.stream.trim();')
+        start = source.index('        const auto stream_before=s.stream.chunks.size();')
         end = source.index('        if(texel_memo_enabled', start)
         recording_trim = source[start:end]
+        declarations_start = source.index('unsigned stream_keep_chunks=')
+        declarations_end = source.index('bool owned_pool_enabled=', declarations_start)
+        declarations = source[declarations_start:declarations_end]
         program = r'''
 #include <algorithm>
 #include <cassert>
@@ -93,17 +106,26 @@ static_assert(arena_chunk_bytes==4ull<<20);
 static_assert(arena_chunk_bytes==32ull<<20);
 #endif
 using VkBuffer=unsigned;
-struct ArenaChunk {uint64_t size;unsigned buffer;};
+struct ArenaChunk {
+    uint64_t size=0;
+    unsigned buffer=0;
+    uint64_t allocation_size=size,used=0,generation=0;
+};
+uint64_t next_buffer_generation=0;
 std::vector<unsigned> destroyed;
 struct Arena {
     VkDeviceSize chunk_bytes=arena_chunk_bytes;
     std::vector<ArenaChunk> chunks;
     size_t current=0,keep_chunks=3;
+    unsigned stream_reuse_mode=0;
+    bool split_large_stream_chunks=false;
+    uint64_t *profile_allocations=nullptr,*profile_large_allocations=nullptr;
     static void destroy(ArenaChunk &chunk){destroyed.push_back(chunk.buffer);}
 ''' + trim + r'''
 };
 struct Slot {struct XRange {VkBuffer buffer;};Arena stream,readback;std::vector<XRange> guard;};
-unsigned readback_keep_chunks=1;
+''' + declarations + r'''
+bool memory_profile_counts=true;
 void begin_recording(Slot &s){
 ''' + recording_trim + r'''
 }
@@ -129,6 +151,43 @@ int main(){
     assert(slot.readback.chunks.size()==2);
     readback_keep_chunks=1;begin_recording(slot);
     assert(destroyed.back()==5 && slot.readback.chunks.size()==1);
+    for(unsigned i=1;i<=9;++i)slot.stream.chunks.push_back({arena_chunk_bytes,10+i});
+    slot.stream.chunks.push_back({arena_chunk_bytes+4096,20});
+    stream_keep_chunks=8;begin_recording(slot);
+    assert(slot.stream.chunks.size()==8 && destroyed.back()==20);
+    assert(slot_arena_churn.stream_trimmed==2 && slot_arena_churn.readback_trimmed==6);
+    assert(slot.stream.profile_allocations==&slot_arena_churn.stream_allocated);
+    stream_keep_chunks=3;begin_recording(slot);
+    assert(slot.stream.chunks.size()==3 && slot_arena_churn.stream_trimmed==7);
+    constexpr VkDeviceSize mib=1ull<<20;
+    {
+        slot.stream.chunk_bytes=4*mib;
+        slot.stream.chunks={{4*mib,21},{4*mib,22},{4*mib,23}};
+        slot.stream.chunks.push_back({10*mib,30});
+        slot.stream.chunks.push_back({11*mib,31});
+        slot.stream.chunks.push_back({33*mib,32});
+        stream_chunk_pool_mode=1;begin_recording(slot);
+        assert(slot.stream.chunks.size()==3 && slot.stream.stream_reuse_mode==1);
+        assert(destroyed.back()==32 && stream_pool_bytes==21*mib);
+        assert(take_stream_chunk(12*mib).buffer==0 && stream_pool_bytes==21*mib);
+        ArenaChunk returned=take_stream_chunk(10*mib);
+        assert(returned.buffer==30 && returned.generation==1 && returned.used==0);
+        assert(stream_pool_bytes==11*mib && slot_arena_churn.stream_pool_hits==1);
+        for(unsigned i=0;i<20;++i)slot.stream.chunks.push_back({8*mib,40+i});
+        begin_recording(slot);
+        assert(stream_pool_bytes<=stream_pool_budget && retired_stream_chunks.size()<=stream_pool_limit);
+        assert(retired_stream_chunks.back().buffer==59);
+        release_stream_chunk_pool();
+        assert(retired_stream_chunks.empty() && stream_pool_bytes==0);
+        stream_chunk_pool_mode=2;
+        slot.stream.chunks.insert(slot.stream.chunks.end(),{{4*mib,81},{4*mib,82}});
+        begin_recording(slot);
+        assert(slot.stream.chunks.size()==3 && slot.stream.stream_reuse_mode==2);
+        assert(stream_pool_bytes==8*mib && retired_stream_chunks.size()==2);
+        assert(take_stream_chunk(4*mib).buffer==81 && stream_pool_bytes==4*mib);
+        release_stream_chunk_pool();
+        assert(retired_stream_chunks.empty() && stream_pool_bytes==0);
+    }
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

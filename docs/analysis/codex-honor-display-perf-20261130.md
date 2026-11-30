@@ -157,3 +157,32 @@ python3 "$evidence/compare-grass-matched-counts.py" \
 菜单原来的「900p (原生画质)」把既有 `render_height=900` 传为动态。荣耀隔离包的初始选中项确实为该值，证据是 `clarity-menu-settings.xml`。现在标明「原生动态（最高 900p）」和三个固定档，旧设置值的含义保持。由真机菜单选择「固定 720p」、确认退出重开并从 Continue 进入户外之后，运行时记录 `operation_mode=1`、`height=720 selector=3` 与 60 FPS 上限，未使用分辨率标记。随后通过同一路径恢复原来的动态档和 60 FPS 上限。截图与原始记录为 `clarity-menu-settings.png`、`clarity-menu-fixed720-outdoor.png`、`clarity-menu-fixed720-runtime.log` 和 `clarity-menu-restored.xml`。
 
 菜单包基于 `4d5120a` 加 `clarity-menu-label.patch`，补丁 SHA-256 `67f7bf98217e627d1bd2f85b0dabe6962369df3a53e963e5567563bbac9cd49c`。APK 与装机字节 SHA-256 `3c82af5afd8077cee5a88fa2b23a3bfcd990b8a963a8fcba86521fc76e082921`，构建与装机核验退出 0。设备配置与底座两组主机用例对干净基线和变更后均为 4 通过、3 个同名失败。三项失败分别为旧内联设备约束和两项旧夹具缺少当前函数，原始日志 `clarity-menu-profile-{pristine,current}.log`。设备保留此菜单包的动态档，原应用与原存档复核见 `clarity-menu-restored-state.txt`。
+
+### 上传缓冲区分配与复用
+
+保持荣耀底座模式、1080p 输出和 60 FPS 上限，沿用同一户外存档与约 12 秒移动、转镜头脚本。两次分配实验均未出现重复工作帧或排队失败。计数按已落在输入窗口内的完整 60 帧段取中位数。
+
+| 单独改变的条件 | 每 60 帧上传缓冲区分配 | 提交 CPU 中位值 | 实际帧率 | P95 |
+|---|---:|---:|---:|---:|
+| 同包保留 3 个普通块 | 533 | 31.86 ms | 28.95 FPS | 41.04 ms |
+| 同包保留 8 个普通块 | 532 | 31.80 ms | 28.99 FPS | 41.33 ms |
+| 同包关闭大块池 | 533 | 31.70 ms | 28.82 FPS | 41.37 ms |
+| 同包开启大块池 | 443 | 31.19 ms | 29.73 FPS | 40.27 ms |
+
+普通块上限 3→8 时，已分配 arena 字节中位值增加约 328 MiB，申请频率几乎不变。大块池只缓存已退休上传槽中的等尺寸块，空闲池上限 64 MiB，单块最多 32 MiB。当前样本每 60 帧约 90 次池命中，大于 4 MiB 的新分配由 88 次降至零。源补丁和对应 APK、装机证据分别为 `stream-arena-retention*`、`stream-oversized-pool*`。原始数据为 `stream-keep{3,8}.*`、`stream-large-pool-{off,on}.*`，复算脚本 `compare-arena-churn.py`。
+
+分大小统计后，默认路径每 60 帧约 533 次新分配中只有约 89 次超过 4 MiB。原因之一是大申请推进上传 arena 的共用分配游标，使之后的小申请跳过原有普通块的空位。把大申请分开后，同包对照的总新分配从 536 降至 360，P95 从 41.50 降到 39.57 ms。等尺寸池再接收退休槽中超出保留数的普通块，块重新租给下一槽时更新代际，整个空闲池仍有 64 MiB 上限。内存压力清理路径同时释放池里的空闲块。
+
+| 同包户外移动，动态分辨率 | 每 60 帧新分配 | 实际帧率 | P95 | 轻量视口采样 |
+|---|---:|---:|---:|---:|
+| 关闭拆分和复用 | 533 | 29.10 FPS | 41.17 ms | 800×450–992×558 |
+| 开启拆分和完整复用 | 0 | 29.82 FPS | 39.28 ms | 1440×810–1600×900 |
+| 完整复用，关闭内存计数再测 | 未开计数 | 29.69 FPS | 39.58 ms | 1440×810–1568×882 |
+
+开关对照均按相同输入脚本，窗口内无重复工作帧和排队失败。复用打开后完整 60 帧段每段约有 360 次命中，GPU 测时也从 9.62 ms 增到 17.69 ms。实测收益主要体现在同等帧率下动态分辨率上升，移动终点镜头仍有少量差异。原件为 `stream-split-{off,on,and-pool}.*`、`stream-full-{control,enabled,production-like}.*`，视口均为关闭显存回读的实际裁剪。
+
+开启组合后，另跑一轮同档站立，录屏解码 474 帧。实际视口仍在 1152×648 至 1600×900 间变化。按上一轮同样的区域与算法，远景和右墙帧间亮度绝对变化 P95 为 0.903 / 0.834，早前两个动态档窗口为 1.400 / 1.231 和 1.350 / 1.184。站立实测 29.40 FPS、P95 帧间隔 46.09 ms，清晰度与背景细节稳定性有所改善，仍有分辨率变化和较长帧。原件 `stream-full-stationary*`。这段尚未覆盖口琴过场、主城区及战斗。
+
+最终隔离包基于 `5be365d` 加 `stream-full-pool.patch`，产品源补丁 SHA-256 `8d95305b5d1a48f3733ea412609d6f3e53046181c752fc341256f6fe9d0deaf7`，同源构建与装机回读 SHA-256 `d5da3973ddc0bfbdba5c3fc52bdbe1f5ebd2b06fd4ba5d98e831878273062906`。上传槽、退休顺序、读回保护、间接参数和池回归 7 项通过。运行日志为底座模式，合成图为 1920×1080，内置屏物理活动模式 1 为 60 Hz，SurfaceFlinger 刷新周期 16,666,666 ns。
+
+设备保留组合开启的隔离包，标记 `gfx-stream-chunk-split=1`、`gfx-stream-chunk-pool=2`。计数和视口标记已移除，重新拉起隔离包。原包哈希、原存档与隔离 QA 存档大小和 mtime 复核一致。精确恢复路径为移除上述两个组合标记，或按此前 `clarity-menu-label-install.log` 的包与身份文件回装。验收与设备证据为 `stream-full-pool-{build,install,tests}.log`、`stream-full-final-device.txt`、`stream-full-display.txt`、`stream-full-surface-period.txt`。
