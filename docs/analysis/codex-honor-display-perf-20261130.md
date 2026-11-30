@@ -778,3 +778,25 @@ SNK_REPLAY_TRACE_DIR=triangle-replay ./replay-trace-adreno game-capture.bin \
 ```
 
 荣耀操作仍按当前工作树暂停。候选没有进入运行源码或上机，以上结果仅验证主机的等价性及原捕获的坐标差异。稳定 60 FPS、口琴过场的速度与画面、站立闪动仍需荣耀验收。
+
+### 复盘草地差异并按实例记录生成线程
+
+清洁基线 `ee4a189`。最近三轮先后完成拆分工作组、复算世界坐标和对照输入三角形。原捕获确有 1,180 条远出视锥的实例，静态几何无法确认它们的生成线程。现有循环上界、几何判定等候选只有主机证据。后续先从荣耀同一快照取得原模块的逐实例来源，据此判断先改哪一项，避免再以跨设备计数差和亮度现象推断候选收益。
+
+Khronos GPU 辅助验证通过给现有 SPIR-V 增加调试指令观察运行时数据，Debug Printf 的变量也可明确带上调用编号。本轮沿用独立回读思路。对游戏实际输出槽，在私有的绑定 90 记录工作组和线程编号、两个网格索引、当次内层上下界及世界位置原始位。诊断缓冲按实际实例容量分配。写入前检查范围，以原子操作认领记录，单独记录重复认领和越界。原间接计数和绑定 47 的实际实例写入保留。[Khronos 着色器插桩](https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/gpu_av_shader_instrumentation.md) · [Khronos Debug Printf](https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/debug_printf.md)
+
+在 Apple M5 / MoltenVK 同帧重放中，原版和五个带来源追踪的原版或候选各四次，24 次的四类 128 字节着色器记录排序后与无探针原版逐字一致。20 次带来源追踪的重放每次都得到 6,413 条配对记录，共 128,260 条。写入坐标与实际输出逐位一致，无重复认领、缺失或越界。已知的 1 条非有限位置也有有效线程记录。其余 6,412 条均能匹配自己生成线程对应的三角形，编号直接来自着色器。带逐线程统计的重放中，每个线程实际写入数量和按实例来源归类得到的数量完全吻合。
+
+第 11、52、63、91 工作组分别用原编号独立运行四次。每组的完整实例和来源均逐字匹配该组从完整调度提取的记录。故意交换诊断位置的 X / Z 后，回读按预期以坐标错配拒绝。SPIR-V 校验、Mac ASan/UBSan 和 Android API 29 ARM64 构建退出 0。查询已授权的 RG477M 时 ADB 返回设备未找到。荣耀仍按现有工作树记录暂停。
+
+证据在 `.local/codex-perf-takeover-20261130/grass-instance-owners.4A8akV`。参考 `artifacts.sha256` 核对输入，将 Android 重放器、同一份 `game-capture.bin` 和五份探针放在同一个设备私有目录，执行：
+
+```sh
+mkdir -p origin-trace
+SNK_REPLAY_TRACE_DIR=origin-trace ./replay-owners-adreno game-capture.bin \
+  game-original-owner.spv game-original-position-owner.spv \
+  grass-grid-bound-position-owner.spv grass-grid-conditioned-position-owner.spv \
+  grass-grid-both-position-owner.spv
+```
+
+`check-instance-owners.py` 的 `report` 模式可按线程汇总离开本三角形、离开视锥及索引越界。若仅在带探针版消失，先记录探针对荣耀输出的扰动。若重现后发现索引已越界，先验证循环上界候选。若索引在界内但坐标离开本三角形，先对照几何判定和实际插值。真机尚未执行，实帧与原生画面待独立验收。
