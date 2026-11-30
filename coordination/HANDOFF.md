@@ -1784,3 +1784,10 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 回装经 SHA-256 核验的隔离包 `7b7e7287…`，三份隔离存档逐文件哈希一致。布莱特家户外同站位无录屏 41.55 FPS，游戏 SurfaceView 40.86 FPS / P95 33.26 ms。主场景视口八次采样均为 1600×900，底座输出 1920×1080 / 60 Hz。15.93 秒录像未捕获整屏黑白闪，物理亮度及其他机位待验。
 - 原件在 `.local/codex-perf-takeover-20261130/grass-specialized.Dclogc`。采集脚本按已写完的标记原子重命名，日志核对抓取模式和最后一次窗口。呈现复算用 `python3 check-standing-presents.py standing-mode1-confirm-actual.phase standing-mode1-confirm-layer-[1-6].txt`。见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
 - 当前停在隔离包户外测试站位，实际稳定 60 FPS 待验。继续区分草地重调度内的实例生成和原子更新开销、户外的描述符与快照耗时。
+
+## 2026-12-01 T95 荣耀户外 CPU 与 GPU 帧预算
+
+- 同一隔离包 `7b7e7287…`、原生动态 900p 实际视口，先关缓存、启用顶点索引与存储缓存、再关的移动轮次，CPU 提交为 20.36 / 14.80 / 20.59 ms，GPU 为 19.47 / 19.20 / 19.48 ms，实际为 39.62 / 40.31 / 39.38 FPS。缓存轮站立长帧增加，已恢复原设置。缓存配置作为后续缩小 CPU 变量的证据保留。
+- 描述符绑定预计数候选 `066a6633…` 装机回读通过；4,096 组主机 ASan/UBSan 对照及五项已有回归通过。候选移动 39.36 FPS，未超过基线，源码及 APK 试验撤回。
+- 60 帧 GPU 定向窗口中，主几何五附件、约 107 次绘制，整组中位 4.75 ms，后续单次全屏照明 `183334461b277951` 中位 3.00 ms。原始输入从实际荣耀资源只读取证，后续查该片元的重复工作，并对混合几何通道先做逐阶段归因。数据和复算在 `.local/codex-perf-takeover-20261130/outdoor-cpu.zU1Eqv` 与[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
+- 荣耀回装校验通过，停在隔离包布莱特家户外站位。隔离存档与设置逐文件核验通过，原安装包哈希和原存档大小、修改时间复核一致。真实稳定 60 FPS 待验。
