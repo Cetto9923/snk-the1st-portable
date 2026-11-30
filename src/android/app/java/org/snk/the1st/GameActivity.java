@@ -99,7 +99,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private TextView setupText;
     private DataBundleInstaller dataInstaller;
     private Button importButton, storageButton, recoverButton, cancelButton;
-    private static File liveSaveRoot;
+    // One immutable root for the runtime, export, restore and quick-save.
+    private static volatile File guestSaveExportRoot;
     private static final int PICK_DATA_BUNDLE = 4701;
     private static final GuestStartState GUEST_START = new GuestStartState();
     private static int runningRenderHeight;
@@ -1853,8 +1854,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         Log.i(TAG, "guest_start hide_setup_view game_dir=" + game_dir);
         if (setupView != null) setupView.setVisibility(View.GONE);
-        String saveRoot = managed ? new File(getFilesDir(), "saves").getAbsolutePath() : null;
-        liveSaveRoot = resolveLiveSaveRoot(saveRoot, files);
+        // Use one immutable path for both the runtime and the export UI. It is
+        // also what the native loader derives when no root is passed, so export,
+        // restore and quick-save always point at the directory the guest writes.
+        File runtimeSaveRoot = SaveExporter.runtimeRoot(managed, getFilesDir(), files);
+        guestSaveExportRoot = runtimeSaveRoot;
         int prefHeight = selectedRenderHeight();
         runningRenderHeight = prefHeight;
         int effectiveNativeHeight = prefHeight == 0 ? selectedDeviceProfile.nativeRenderHeight()
@@ -1865,7 +1869,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         GameWindowNative.setProfileRenderHeight(effectiveNativeHeight);
         GameWindowNative.setProfileGraphicsTuning(selectedDeviceProfile.id.equals("rg477m"));
         String log_path = files == null ? null : new File(files, "guest_boot.log").getAbsolutePath();
-        Thread guest = new Thread(new GuestBootTask(image, romfs, log_path, saveRoot), "ffrs-guest");
+        Thread guest = new Thread(new GuestBootTask(image, romfs, log_path,
+                runtimeSaveRoot == null ? null : runtimeSaveRoot.getAbsolutePath()), "ffrs-guest");
         guest.start();
     }
 
@@ -1888,26 +1893,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 }));
     }
 
-    private File resolveLiveSaveRoot(String saveRoot, File files) {
-        if (saveRoot != null && !saveRoot.isEmpty()) {
-            File explicitRoot = new File(saveRoot);
-            if (explicitRoot.isDirectory() || explicitRoot.mkdirs()) return explicitRoot;
-        }
-        if (files == null) return null;
-        File derived = new File(files, "saves");
-        if (derived.isDirectory() || derived.mkdirs()) return derived;
-        return files;
-    }
-
     private void exportSaves() {
-        File root = liveSaveRoot;
-        if (root == null) {
-            File dir = getExternalFilesDir(null);
-            if (dir != null) {
-                File candidate = new File(dir, "saves");
-                root = candidate.isDirectory() ? candidate : dir;
-            }
-        }
+        File root = guestSaveExportRoot;
         if (root == null) {
             toast("找不到存档目录，请等游戏进入标题画面后再试");
             return;
@@ -1940,14 +1927,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     void restoreSave() {
-        File root = liveSaveRoot;
-        if (root == null) {
-            File dir = getExternalFilesDir(null);
-            if (dir != null) {
-                File candidate = new File(dir, "saves");
-                root = candidate.isDirectory() ? candidate : dir;
-            }
-        }
+        File root = guestSaveExportRoot;
         if (root == null) {
             toast("找不到存档目录，请等游戏进入标题画面后再试");
             return;
@@ -2002,7 +1982,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     void quickSave() {
-        File root = liveSaveRoot;
+        File root = guestSaveExportRoot;
         File[] files = root == null ? null : root.listFiles();
         if (files == null || files.length == 0) {
             showFlowMessage("备份未完成", "还没有可备份的存档。请先在游戏内保存进度。");
@@ -2149,7 +2129,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     void loadSnapshot(File snap) {
-        File root = liveSaveRoot;
+        File root = guestSaveExportRoot;
         File[] files = snap == null ? null : snap.listFiles();
         if (root == null || files == null) {
             showFlowMessage("恢复未完成", "找不到存档或备份目录，请重试。");
