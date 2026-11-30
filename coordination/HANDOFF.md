@@ -1815,3 +1815,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 荣耀户外线程与 GPU 时间线匹配，325 个站立帧的完整样本中 324 个主渲染由有序 Flush 提交。最慢 32 个站立帧里，主机可确认的间隔 P50 13.73 ms，其中图形线程已翻译 13.35 ms，锁等待 P95 仅 0.017 ms。站立与移动的翻译 P50 为 18.00 / 19.56 ms。
 - 沿用普通 Vulkan 提交生命周期，遇到无开放渲染通道、已录至少 64 个工作单元且超过 6 ms 时，每帧至多提前提交一次。同进程站立对照为 40.45→42.96 FPS、P95 34.64→26.35 ms。精简包 `195ce303…` 直接在荣耀同进程四段移动转镜对照为 39.63→40.59 FPS、P95 33.33→27.92 ms，保持 1600×900 视口和 1920×1080 / 60 Hz 输出。
 - ASan/UBSan 条件验证和 14 项定向回归通过。测试包现采用 `gfx-codex-early-flush-ms=6`，设置只在隔离包内启用。通过关闭该标记并冷启动可回到同 APK 的原提交策略。原件在 `.local/codex-perf-takeover-20261130/host-submit-timeline.gljF3R`，复算 `python3 "$evidence/analyze-early-min-motion.py" "$evidence"`。下一步降低图形翻译与实际 GPU 工作量，并单独验口琴和闪动。真实稳定 60 FPS 待验。[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 口琴实例分配归因
+
+- 提前提交基线上的真机口琴探针包 `8b5c1594…` 回读一致。实际 220 帧采样窗为 11.21 FPS / P95 162.34 ms，低负载探针 12 份、重负载 34 份，实例分配计数全部与四行实际间接参数吻合。
+- 重段分配 P50 9,396 次，分配线程约 575 / 7,552。最重始终为工作组 11、线程 0，单线程 781 次；10 个线程承担约 34.6% 的分配，两条掩码原子操作无样本命中。游戏时钟差全为零，独立 Device/Subgroup 原始时钟烟测各 64 线程通过，未得出原子操作的耗时占比。
+- 已回装 `195ce303…`，设置和三份隔离存档核验通过，保留提前提交。原始证据 `.local/codex-perf-takeover-20261130/grass-clock.HyVhRi`。从该证据目录执行 `python3 rank-clock-counts.py clock-balcony.bin`，随后定位组 11、线程 0 的串行循环及其读写关系。稳定 60 FPS 待验。见[真机报告](../docs/analysis/codex-honor-display-perf-20261130.md)。
