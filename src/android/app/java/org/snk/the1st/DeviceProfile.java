@@ -7,11 +7,17 @@ final class DeviceProfile {
     final String id;
     final int targetFps;
     final int targetShortEdge;
+    final boolean fixedPresentation;
 
     private DeviceProfile(String id, int targetShortEdge, int targetFps) {
+        this(id, targetShortEdge, targetFps, false);
+    }
+
+    private DeviceProfile(String id, int targetShortEdge, int targetFps, boolean fixedPresentation) {
         this.id = id;
         this.targetShortEdge = targetShortEdge;
         this.targetFps = targetFps;
+        this.fixedPresentation = fixedPresentation;
     }
 
     int nativeRenderHeight() {
@@ -43,16 +49,19 @@ final class DeviceProfile {
     static DeviceProfile select(String soc, String model, int smallestWidthDp,
                                 int displayShortEdge, String override) {
         String id = override == null ? "" : override.trim().toLowerCase(Locale.ROOT);
+        String device = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
+        boolean honorGtPro = device.contains("rod2-w69");
         if (id.equals("rg477m")) return new DeviceProfile(id, 450, 30);
         if (id.equals("handheld_mid")) return new DeviceProfile(id, 540, 30);
-        if (id.equals("tablet_sd8s")) return new DeviceProfile(id, 900, 60);
+        if (id.equals("tablet_sd8s"))
+            return new DeviceProfile(id, honorGtPro ? 1080 : 900, 60, honorGtPro);
         if (id.equals("tablet_elite")) return new DeviceProfile(id, 900, 60);
         if (id.equals("odin_elite")) return new DeviceProfile(id, 900, 30);
         if (id.equals("phone_mali")) return new DeviceProfile(id, 720, 30);
         if (id.equals("phone_adreno") || id.equals("phone_sd8g3") || id.equals("phone_mali_high"))
             return new DeviceProfile(id, 900, 60);
 
-        String device = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
+        if (honorGtPro) return new DeviceProfile("tablet_sd8s", 1080, 60, true);
         if (device.contains("rg477m") || device.contains("rg-477m") || device.contains("anbernic"))
             return new DeviceProfile("rg477m", 450, 30);
         if (device.contains("tb322fc") || device.contains("y700"))

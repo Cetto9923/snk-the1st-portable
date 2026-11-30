@@ -10,6 +10,32 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ProfileEnvironment(unittest.TestCase):
+    def test_honor_1080p_presentation_preserves_guest_resolution(self):
+        source = ROOT / 'src/android/app/java/org/snk/the1st/DeviceProfile.java'
+        fixture = '''
+package org.snk.the1st;
+final class HonorPresentationContract {
+    public static void main(String[] args) {
+        DeviceProfile honor = DeviceProfile.select("SM8635", "ROD2-W69", 768, 1920, "");
+        if (!honor.fixedPresentation || honor.renderTierWidth() != 1920
+                || honor.renderTierHeight() != 1080 || honor.targetFps != 60
+                || honor.nativeRenderHeight() != 0)
+            throw new AssertionError("Honor presentation or original guest resolution");
+        DeviceProfile generic = DeviceProfile.select("SM8635", "Tablet", 768, 1920, "");
+        if (generic.fixedPresentation || generic.renderTierHeight() != 900)
+            throw new AssertionError("Generic tablet profile");
+        DeviceProfile override = DeviceProfile.select("SM8635", "ROD2-W69", 768, 1920, "handheld_mid");
+        if (override.fixedPresentation || override.nativeRenderHeight() != 540)
+            throw new AssertionError("Explicit profile override");
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            test = Path(directory) / 'HonorPresentationContract.java'
+            test.write_text(fixture)
+            subprocess.run(['javac', '-d', directory, str(source), str(test)], check=True)
+            subprocess.run(['java', '-cp', directory, 'org.snk.the1st.HonorPresentationContract'], check=True)
+
     def test_rg477m_graphics_switch_and_450_native_height(self):
         source = (ROOT / 'src/android/native/guest_boot_jni.cpp').read_text()
         bodies = []

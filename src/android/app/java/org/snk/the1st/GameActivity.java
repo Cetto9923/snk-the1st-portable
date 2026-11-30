@@ -555,7 +555,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private int selected = -1, dragMode, menuSelected;
         private float dragDx, dragDy;
         private final RectF panel = new RectF(), opTrack = new RectF(), scTrack = new RectF();
-        private final RectF menuBtn = new RectF();
+        private final RectF menuBtn = new RectF(), menuHitTarget = new RectF();
         private final RectF btnReset = new RectF(), btnDone = new RectF(), btnVisibility = new RectF(), btnSelectedVisibility = new RectF();
         private final RectF menuPanel = new RectF();
         private final RectF[] menuItems = new RectF[13];
@@ -650,14 +650,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             vw = w; vh = h; u = Math.min(w, h) / 15f;
             defaults();
             loadConfig();
-            // Android can reserve the top center for the split-screen handle.
-            float menuCenter = w * 0.78f;
             float density = getResources().getDisplayMetrics().density;
-            float menuHalfWidth = Math.min(w * 0.16f, Math.max(0.7f * u, 36f * density));
-            float menuTop = 0.12f * u;
-            float menuHeight = Math.max(0.62f * u, 48f * density);
-            menuBtn.set(menuCenter - menuHalfWidth, menuTop,
-                    menuCenter + menuHalfWidth, menuTop + menuHeight);
+            // Keep the visible button in the upper-right margin while retaining a full touch target.
+            float menuRight = w - 8f * density;
+            float menuTop = 5f * density;
+            menuBtn.set(menuRight - 36f * density, menuTop, menuRight, menuTop + 22f * density);
+            menuHitTarget.set(menuRight - 44f * density, 0,
+                    Math.min(w, menuRight + 4f * density), Math.min(h, 48f * density));
             float pw = Math.min(0.46f * w, 18f * u), ph = 8.2f * u;
             panel.set(w / 2f - pw / 2f, h / 2f - ph / 2f, w / 2f + pw / 2f, h / 2f + ph / 2f);
             opTrack.set(panel.left + 4.2f * u, panel.top + 2.6f * u - 0.15f * u, panel.right - 1.0f * u, panel.top + 2.6f * u + 0.15f * u);
@@ -878,7 +877,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int act = e.getActionMasked(), idx = e.getActionIndex();
             if (menuOpen) return onMenuTouch(e);
             if ((act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN)
-                    && menuId < 0 && menuBtn.contains(e.getX(idx), e.getY(idx))) {
+                    && menuId < 0 && menuHitTarget.contains(e.getX(idx), e.getY(idx))) {
                 menuId = e.getPointerId(idx);
                 invalidate();
                 return true;
@@ -955,7 +954,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private int col(int alpha) { return (Math.max(0, Math.min(255, Math.round(alpha * opacity))) << 24) | 0xFFFFFF; }
 
         @Override protected void onDraw(Canvas c) {
-            line.setColor(0x50FFFFFF); text.setColor(0x80FFFFFF); text.setTextSize(0.4f * u);
+            line.setColor(0x50FFFFFF); text.setColor(0xA0FFFFFF);
+            text.setTextSize(11f * getResources().getDisplayMetrics().scaledDensity);
             fill.setColor(menuOpen ? 0x50FFFFFF : 0x20FFFFFF);
             c.drawRoundRect(menuBtn, menuBtn.height() / 3f, menuBtn.height() / 3f, fill);
             c.drawRoundRect(menuBtn, menuBtn.height() / 3f, menuBtn.height() / 3f, line);
@@ -1134,7 +1134,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             GameWindowNative.setDisplaySettings(requestedGameFps(), initHeight);
         }
         configureWindow();
-        surface_view = new SurfaceView(this);
+        if (selectedDeviceProfile.fixedPresentation) {
+            surface_view = new AspectFitSurfaceView(this);
+            surface_view.getHolder().setFixedSize(
+                    selectedDeviceProfile.renderTierWidth(), selectedDeviceProfile.renderTierHeight());
+        } else {
+            surface_view = new SurfaceView(this);
+        }
         boolean opaqueSurface = true;
         try (FileInputStream marker = new FileInputStream(new File(getExternalFilesDir(null), "gfx-surface-rgba"))) {
             opaqueSurface = marker.read() != '1';
@@ -1142,7 +1148,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         surface_view.getHolder().setFormat(opaqueSurface ? PixelFormat.RGBX_8888 : PixelFormat.RGBA_8888);
         FrameLayout root = new FrameLayout(this);
         rootLayout = root;
-        root.addView(surface_view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setBackgroundColor(0xFF000000);
+        root.addView(surface_view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         touchPad = new TouchPad(this);
         root.addView(touchPad, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         buildSetupView();
@@ -1154,6 +1162,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         surface_view.getHolder().addCallback(this);
         IntentFilter filter = new IntentFilter("org.snk.the1st.PAD_INPUT");
         registerReceiver(padReceiver, filter, Context.RECEIVER_EXPORTED);
+    }
+
+    private static final class AspectFitSurfaceView extends SurfaceView {
+        AspectFitSurfaceView(Context context) { super(context); }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int availableWidth = MeasureSpec.getSize(widthSpec);
+            int availableHeight = MeasureSpec.getSize(heightSpec);
+            int width = Math.min(availableWidth, availableHeight * 16 / 9);
+            setMeasuredDimension(width, width * 9 / 16);
+        }
     }
 
     private DeviceProfile deviceProfile() {
@@ -1360,7 +1379,21 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int target = requestedGameFps();
             requestedDisplayHz = 0.0f;
             Display display = getWindowManager().getDefaultDisplay();
-            if ((target == 0 || target > 30) && display != null) {
+            if (selectedDeviceProfile != null && selectedDeviceProfile.fixedPresentation && display != null) {
+                requestedDisplayHz = requestedDisplayHzMarker();
+                if (requestedDisplayHz <= 0.0f) requestedDisplayHz = selectedDeviceProfile.targetFps;
+                Display.Mode current = display.getMode();
+                lp.preferredDisplayModeId = 0;
+                for (Display.Mode mode : display.getSupportedModes()) {
+                    if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                            && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                            && Math.abs(mode.getRefreshRate() - requestedDisplayHz) < 0.5f) {
+                        lp.preferredDisplayModeId = mode.getModeId();
+                        break;
+                    }
+                }
+                lp.preferredRefreshRate = requestedDisplayHz;
+            } else if ((target == 0 || target > 30) && display != null) {
                 Display.Mode current = display.getMode();
                 boolean compatibleOnly = false;
                 File dataDir = getExternalFilesDir(null);
