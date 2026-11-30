@@ -1,8 +1,8 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-11-30T23:17:30.427218+08:00
-阶段：2026-11-30 接管：源码/构建/装机不同源已闭环（荣耀平板回读 base.apk 与产物逐字节一致）；真实场景实测约 22 FPS，30/40/60 目标未达成；画质与存档通过
-总控：Claude Code
+状态事件时间：2026-12-01T00:11:48+08:00
+阶段：荣耀 1080p/60 Hz 与右上菜单真机通过；阳台草地着色器长帧已定位，替代优化和清晰度改善待验
+总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
 
 | 任务 | 角色 | 状态 | 实际负责人 | 启动依赖 | 验收门禁 | 分支 |
@@ -51,10 +51,11 @@
 | T91 | COORDINATION | passed | Codex | 无 | 无额外门禁 | task/T87-landscape-transform |
 | T92 | RUNTIME | passed | Codex | 无 | 无额外门禁 | task/T87-landscape-transform |
 | T93 | GPU_COMPAT_CACHE | ready_for_review | Codex /root/battle_performance_fix | 无 | 无额外门禁 | task/T87-landscape-transform |
+| T95 | ANDROID/GRAPHICS | in_progress | Codex | 无 | 无额外门禁 | task/T94-unified-v2 |
 
 ## 独占写入
 
-- {"task": "TAKEOVER-20261130", "owner": "Claude Code / 接管", "paths": ["docs/analysis/takeover-20261130.md", "scripts/android/build_isolated_apk.py", "scripts/android/install_verify_apk.py"], "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/unified-v2", "branch": "task/T94-unified-v2", "acquired_at": "2026-11-30T22:18:59.022830+08:00", "checkpoint": "HEAD 3d748e0；验证记录 docs/analysis/verification-20261130.md；主城区 NOT_RUN；存档发生写档"}
+- 无
 
 ## 阻塞
 
@@ -106,6 +107,8 @@
 - T72 RG477M专属底座450/30及缓存/4槽/FIFO/显示时间戳/BC2已打包，0dfca4a6实际13调参文件备份重命名后启动配置一致。90图形89通过1私有跳过、运行时9通过、profile4与Java合约及10实际负控通过，HOME3同PID26945。
 - T73 v1.0.2-preview已在独立空轨仓公开，标签2867bcf，APKba052997。6附件回下载逐字节一致，社区包解开后17项SHA通过，原游戏数据由用户提供。
 - v1.0.3 source45f963e/APKf5e705c9 formal GitHub latest;6public assets/15ZIPmembers verified;18checksums;93graphics pass1skip/runtime10/JNI4/Java exit0.
+- T95 荣耀独立包实测 1920×1080 Vulkan swapchain 与面板 60 Hz，右上菜单点选后引擎实收 40→60 FPS。
+- T95 144 帧 GPU 抓取覆盖口琴过场，定位草地 shader 3c2b8a10818baf41 的 118 组慢调度；阳台真实 180° 往返旋转及同 PID 后台恢复通过。
 
 ## 未验证
 
@@ -119,5 +122,6 @@
 - 高端机先使用原生底座渲染配置，1080p场景原生分辨率与60帧仍待验证。其他主流高通/天玑只有分档与通用代码覆盖，逐机实测未完成，荣耀仍暂停真机。
 - RG477M缓存/defer2/450/4槽/FIFO/timing/BC2已固化并发布1.0.2-preview，草叶/天空更多场景、过图和长流程仍待回归，物理约99ms长间隔继续定位。
 - Swappy2.1.3实验SIGABRT/signal11根因仍未确认，产品已完整移除。当前原生呈现候选T69已通过三轮HOME，但GPU间接调度参数CPU回读触发全批同步的长停顿仍待优化。两帧呈现余量约66ms是当前实验选择，实际端到端输入延迟尚未测量，默认未固化到其他设备。
+- T95 序章阳台草地着色器的性能修复、清晰度实质改善、主城区与战斗尚未通过。
 
 具体恢复命令与未完成修改见 HANDOFF.md。

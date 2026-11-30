@@ -1706,3 +1706,11 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - **性能构成（新计数器首份真机数据）**：`parts_ms_per_frame` 中 snapshot 11.00、fence 9.81、descriptor 3.78 ms 为大项。`snap_range storage_miss=42.33` 全部为 `none`（ok/align/partial 均为 0），`storage_miss_hist` 以 64K 段最多（16.4 次/帧），`storage_page_union_corrected=38.3 MB/帧`；`wb_audit` 每帧 18.5 次、20.12 MB，`nocov 19.97 MB / 15.5 次`、`superseded=0`。指向 snapshot 的 11 ms 是"42 次/帧整段复制"，不是待写回覆盖重拷。
 - **证据目录**：`.local/honor-test-20261130/`（backup / rounds / ghost / shots）；报告 `docs/analysis/honor-device-acceptance-20261130.md`。
 - **下一步**：攻 snapshot 的 42 次/帧整段复制（64K 段占多数）；RG477M 连回后补天玑设备验收。
+
+## 2026-11-30 T95 Codex 接力 · 荣耀显示与掉帧
+
+- Claude 的操作会话已中断，接管点 `task/T94-unified-v2@4c5b02a`。从独立包 `org.snk.the1st.perfqa` 运行和录帧，原应用包和原存档保留。测试资源为游戏 1.0.7，实际 Build ID `4f4fd1aed39eb96a649aba489ad3767d`。
+- 代码检查点 `e94e37a`，独立候选装机回读与产物 SHA-256 均为 `0f268578…`。荣耀前台实际 60 Hz，Surface 和 Vulkan swapchain 均为 1920×1080、16:9。游戏菜单缩至右上黑边，真机触摸 40→60 FPS 已写入偏好且原生引擎日志确认。
+- 布莱特家户外独立测试档已建好，可由标题画面 Continue 读取。同档同操作对照实测 28.90→29.26 FPS、P95 41.20→40.25 ms，窗口各 12 秒。实际阳台候选 7.49 FPS、P95 248.28 ms。第二次提前抓取 144 帧，实测草地着色器 `3c2b8a10818baf41` 的 `118×1×1` 调度有 56 次超 100 ms，慢样本为 141.62–163.41 ms。保留草地逐实例计数，旧的关闭负控已知会掉草或闪烁。
+- 报告为 `docs/analysis/codex-honor-display-perf-20261130.md`，原始日志、截图、APK 和身份文件在 `.local/codex-perf-takeover-20261130/`。本轮未更改原版内部渲染档位，尚无清晰度改善、主城区、战斗或稳定 60 FPS 的验收结论。
+- 复跑阳台可从独立包新游戏进入，首次屋内剧情用 +/Y 略过，播放片头，早餐过场用 +/X 跳到下一场。跳场约 5 秒后在独立包 `files/gfx-pass-live` 写 `144`，覆盖木台远景至过肩镜头。优化候选需在同镜头同时核对 118 组耗时、实例计数与草地稳定。原始逐帧采样和 Vulkan pass 抓取分别记录。
