@@ -1920,3 +1920,10 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 回写池以 `b912352b…` 同进程四臂核对。户外 42.40–43.00 FPS，口琴稳态 17.66–17.94 FPS。两场景池命中均为零，阳台约 120 次新分配/60 帧。户外主几何同序列 5.2155 / 5.259 ms，前 48 绘制区间约 1.92 ms，部分间接批次约 0.9 ms。
 - 阳台 3,798 个 CPU 样本中 61.81% 的周期样本属于图形线程的 `memmove`，见 `balcony-simpleperf-callees.txt`。先按着色器、绑定、尺寸和 GPU 消费者区分上传、可写缓冲初始化、退休回写，再做候选。
 - 荣耀已回装常规隔离包 `5bb1bad9…`，权限、14 项设置与三份存档复核。留在原存档户外 43.16 FPS，1080p/60 Hz，小菜单可达。下一轮目标仍为稳定游戏 60 FPS 与两设备视觉/稳定性复测。[报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 阳台草地缓冲复制定位
+
+- 来源 `0b3f6f1`，隔离诊断 APK `d4c2aa82…` 装机回读一致。约书亚「早安，艾絲蒂爾。」第 12542–12549 帧连续记录 4,884 条，零丢失。绑定 47 的同一个 56,889,344 字节范围每帧先初始化、后回写、再上传给绘制，累计约 162.76 MiB/帧。首趟匹配失败，指引画面另存，未混入阳台数据。
+- 对留存的第 11156 帧，从 29、41、65 号绑定的实际值重建四段，复制 1,188,224 字节即可得到逐字节相同的完整输出。交付源码没有改变。后续优先验证实际完成槽的四段与全量比较，保留全 GPU 视图、完整回退和别名保护，然后再同机位做候选对照。
+- 在隔离工作树执行 `p=.local/codex-perf-takeover-20261130; e=$(cat "$p/current-honor-resumed-path"); u=$(cat "$e/current-copy-audit.path"); python3 "$u/parse-copy-audit.py" "$u/copy-audit.log"; python3 "$u/check-sparse-replay.py" "$p/grass-replay.Te1PTg/game-capture.bin"` 可复算。
+- 荣耀回装并回读 `5bb1bad9…`，14 项设置及三份存档哈希一致。原存档户外 42.76 FPS / P95 26.69 ms，346 独立绘制帧，1920×1080 / 60 Hz。已退出诊断状态。[报告](../docs/analysis/codex-honor-display-perf-20261130.md)

@@ -874,3 +874,21 @@ Mac Vulkan 用源代码提取的计时逻辑在真实渲染通道中重复 128 �
 另在同句对话用 `simpleperf record --app org.snk.the1st.perfqa -g -f 199 --duration 12` 获得 3,798 个 CPU 周期样本、零丢失。图形线程的 `__memmove_aarch64_simd` 占该进程采样周期的 61.81%。调用链覆盖绘制时 `snapshot` 上传、计算描述符准备时 `readback_buffer` 初始化，以及完成槽退休时 `apply_writeback`。周期采样用于归因，不能作为整帧时长比例。优先按着色器、绑定、写入范围和实际消费者审计重复上传与回写，再做缩小复制范围或版本化复用的候选。原件 `usb-resume/balcony-ab.*`、`balcony-simpleperf*.{txt,log,data}`。
 
 收尾回装 `5bb1bad9…` 常规隔离包，装机 SHA-256 回读一致。原有共享目录权限、14 项设置逐文件核验，三个导出存档哈希与测试前一致。读同一存档回户外，8 秒无录屏有 349 个独立工作帧，43.16 FPS / P95 27.19 ms，零重复和失败，游戏确认原生底座模式、1920×1080 交换链、线程私有化已加载，刷新周期 16,666,666 ns。源代码检查点 `08651e7`。持续保留 60 FPS、实体屏闪动与跨设备目标。设备复现文件为 `usb-resume/final-{baseline-install.log,outdoor.stats.json,device-hooks.log,display-period.txt,scene-before.png}`。
+
+### 约书亚阳台存储缓冲三次复制
+
+以 `0b3f6f1` 工作树的图形运行源码做独立有界记录，诊断包 `d4c2aa82ed94bf2fc94fdf52c9f3bee529fb75587c60b8014f07f2266d82f649` 签名和荣耀装机回读一致。首趟未与「早安，艾絲蒂爾。」匹配，另行保留指引画面第 18482–18489 帧的 8,659 条事件。第二趟在确认厨房镜头后进入目标对话，采样前后截图匹配分数 10.997 / 9.301。第 12542–12549 帧记录 4,884 条，零丢失。两段采样仅作复制归因。
+
+| 实际复制阶段 | 阳台每帧合计 | 其中同一个草地缓冲 |
+| --- | ---: | ---: |
+| 初始化 GPU 可写存储 | 85.62 MiB | 54.25 MiB |
+| 槽完成后的 CPU 回写 | 74.71 MiB | 54.25 MiB |
+| 描述符快照上传 | 113.40 MiB | 54.25 MiB |
+
+8 帧均按上述顺序处理同一 56,889,344 字节地址区间。计算模块 `3c2b8a10818baf41` 写绑定 47，回写发生在绘制模块 `bf50bc6edbdc9e6e` 首次请求该范围之前。另有三个顶点或片元模块绑定同一范围。绑定视图的字节数只表示描述符覆盖，不重复计入实际复制。两次新 Vulkan 分配每帧合计 86.25 MiB，其中一块正好等于草地输出，另一块是由 64 字节请求触发的 32 MiB arena 块。两者均超过先前回写池的单块上限。
+
+对留存的真机第 11156 帧，按原模块 `caa76350…` 的原子计数和实际绑定值，从 29 号绑定读分区基址、从 41 号绑定读四行实例计数、从 65 号绑定读每段容量和分区数。仅覆盖 510、76、8349、348 条记录，合计 1,188,224 字节，占 56,889,344 字节的 2.09%。全长与 GPU 回读逐字节一致，诊断未省略初始化、回写或上传。留存帧只证明这笔回写可能缩小，交付路径仍需验证不同控制值、消费者访问边界、地址别名和 CPU 写入。若采用仅写部分区间，保留完整 GPU 视图和宿主可见性，并验证写回合并不会误判较早区间被完整覆盖。后续可先在隔离包记录完整比较，再按同机位做性能和画面对照。[Vulkan 同步与缓存控制](https://docs.vulkan.org/spec/latest/chapters/synchronization.html) [DXVK 映射与缓冲版本处理](https://github.com/doitsujin/dxvk/blob/master/src/d3d11/d3d11_context_imm.cpp)
+
+原件定位 `.local/codex-perf-takeover-20261130/honor-resumed.bekQjo/current-copy-audit.path`。执行该目录的 `parse-copy-audit.py copy-audit.log` 可复算分段，`check-sparse-replay.py <grass-replay.Te1PTg/game-capture.bin>` 可复算留存帧。采样代码和 APK 均留在隔离目录。
+
+已回装隔离基线 `5bb1bad9…`，装机 SHA-256 回读一致。回装前后完整导出目录及三份存档 SHA-256 相同，14 项原设置一致。恢复原存档户外站立，8.07 秒、346 个独立绘制帧，42.76 FPS、P95 26.69 ms，零重复、零排队失败。游戏 Build ID `4f4fd1aed39eb96a649aba489ad3767d` 以原生底座模式运行，实测交换链 1920×1080、刷新周期 16,666,666 ns。原始文件 `restore-{install.log,boot.txt,period.txt,outdoor.png,outdoor.stats.json}`。当前仍需验证真机持续 60 FPS、人物清晰度、实体屏闪动和其他设备。
