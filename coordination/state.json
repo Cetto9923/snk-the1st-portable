@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T07:13:13+08:00",
+  "updated_at": "2026-12-02T07:21:40+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 在工作树使用 /opt/anaconda3/bin/python3 .local/t97/vertex-proof/compare-field-memo.py 复算呈现，check-field-warm.py 加报告中的七个测试名复算着色器。下一轮以 /opt/anaconda3/bin/python3 .local/t97/turn-reuse/field-compute.py 分别执行 FieldMixedOff、FieldMixedOn、FieldMixedReturn 核对 2f58a18e6bd9a072 的实际混合预热。持续 CPU/GPU 预算、实屏轻闪、原速、稳定60 FPS和跨设备验收继续。",
-      "checkpoint": "4f42711 荣耀城门与草坪，19 个三刷新实际间隔均有邻域游戏长帧，两种描述符设置均在草坪触发过450p。城门着色器逐字审计和复用各372次命中无差异，关闭／开／回切改写10.91／0.59／8.66 ms，城门实帧仍37 FPS。捕获并离线校验423条混合清单，未装机。22包和档已核验，荣耀回原窗口亮度修正版。"
+      "recovery": "T97 工作树执行 /opt/anaconda3/bin/python3 .local/t97/sewer-light/compare-field-compute.py 和 summarize-field-cpu.py 复算荣耀城门与主街。先用 .local/t97/city-reuse3/remaining-uploads.py 核对既有范围来源，再用实际写入代际与后续消费者取证安全省上传条件，保留 CPU 发布和跨设备回退，同时推进 GPU 通道预算。轻闪、原速及跨设备验收仍待。",
+      "checkpoint": "1703f9b 的混合计算清单已在荣耀隔离 v40 真机运行，启动预建 4.08 ms，实际呈现约37.4–37.6 FPS，未推广。主街7秒35.00工作帧FPS和26.67/19.92ms CPU/GPU块，采样4984个，图形线程内存搬移30.17%，明确快照和槽退休热点。恢复22包、原档和窗口亮度修正版通过，稳定60 FPS及轻闪待验收。"
     }
   ],
   "blockers": [
