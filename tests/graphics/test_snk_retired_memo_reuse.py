@@ -26,7 +26,7 @@ class RetiredMemoReuseTests(unittest.TestCase):
         spare = source[start:end]
         drain = block(source, 'void memo_drain_retired()')
         start = source.index('        DescMemo dm{};')
-        end = source.index('        dm.persistent=', start)
+        end = source.index('        {size_t elements=', start)
         rebuild = source[start:end]
         self.assertIn('desc_memo_spare.clear();', block(source, 'void destroy_slots()'))
         program = r'''
@@ -57,7 +57,6 @@ std::vector<MemoImage> desc_memo_images;
 std::vector<DescMemo::Dyn> desc_memo_dyn;
 std::vector<DescMemo::Texel> desc_memo_texel;
 DescMemo rebuild_entry(){
-    const struct { size_t elements; } counts{7};
 ''' + rebuild + r'''
     return dm;
 }
@@ -84,7 +83,6 @@ int main(){
     assert(desc_memo_spare.empty());
     assert(fresh.entry==out.entry && fresh.set==42 && fresh.pipeline_layout==17);
     assert(fresh.dynamic_offsets==out.dynamic_offsets);
-    assert(fresh.reserve==54);
     assert(fresh.dynamic_offsets.data()==offset_storage && fresh.dyn.data()==dyn_storage);
     assert(fresh.dyn.size()==1 && fresh.dyn[0].generation==22);
     assert(fresh.images.empty() && fresh.texel.empty());

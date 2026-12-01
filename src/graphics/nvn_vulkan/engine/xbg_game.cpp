@@ -3604,20 +3604,17 @@ std::string control_key(const void *data){char key[17];need(xbg_shader_control_k
 using IntegerBufferFormats=std::vector<std::pair<uint32_t,uint32_t>>;
 using TypedStorageFormats=std::vector<std::pair<uint32_t,uint32_t>>;
 using VertexInputFormats=std::vector<std::pair<uint32_t,uint32_t>>;
-struct DescriptorCounts {
-    size_t elements=0, uniforms=0, varying_uniforms=0;
-};
 struct Shader {std::string key;std::string identity;uint32_t stage;VkShaderModule module{};uint32_t local[3]{}; /* declared workgroup size (LocalSize) */std::vector<xbg_shader_binding> bindings;std::vector<uint32_t> inputs,input_classes;std::vector<uint8_t> c1;
-    DescriptorCounts descriptor_counts;
+    uint16_t total_elements=0,ubo_static=0,ubo_varying=0;
     bool has_uniform_texel=false,has_storage_texel=false,has_storage_image=false,has_storage_buffer=false,has_storage_write=false;
     inline void count_uniform_bindings(){
-        descriptor_counts={};
+        total_elements=ubo_static=ubo_varying=0;
         has_uniform_texel=has_storage_texel=has_storage_image=has_storage_buffer=has_storage_write=false;
         for(const auto &b:bindings){
-            descriptor_counts.elements+=b.count;
+            total_elements+=b.count;
             if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER){
-                descriptor_counts.uniforms+=b.count;
-                if(b.source==XBG_SOURCE_UNIFORM || b.source==XBG_SOURCE_DRIVER0 || b.source==XBG_SOURCE_DRIVER2)descriptor_counts.varying_uniforms+=b.count;
+                if(b.source==XBG_SOURCE_SUPPORT || b.source==XBG_SOURCE_C1)ubo_static+=b.count;
+                if(b.source==XBG_SOURCE_UNIFORM || b.source==XBG_SOURCE_DRIVER0 || b.source==XBG_SOURCE_DRIVER2)ubo_varying+=b.count;
             }else if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)has_uniform_texel=true;
             else if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)has_storage_texel=true;
             else if(b.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)has_storage_image=true;
@@ -5835,28 +5832,15 @@ uint64_t memo_mod_gen=1,memo_front_gen=0,memo_front_hits=0;unsigned memo_front_s
 uint64_t desc_ns[6]={};bool desc_memo_enabled=true;uint64_t desc_memo_hits=0,desc_memo_misses=0,desc_memo_why[6]={};
 std::vector<MemoImage> desc_memo_images;std::vector<DescMemo::Dyn> desc_memo_dyn;bool desc_memo_recording=false;
 std::vector<DescMemo::Texel> desc_memo_texel;bool desc_memo_texel_fail=false;
-void descriptors_build(Descriptors &out,Commands &commands,bool compute,size_t total_elements,unsigned raw_dmode);
+void descriptors_build(Descriptors &out,Commands &commands,bool compute);
 // Dynamic uniform buffers (Claude C151): Maleoon allows 8 per pipeline layout. Mode 1 = every uniform buffer dynamic (fits);
 // mode 2 = only the per-draw ones (guest uniform buffers, driver blocks) dynamic, the support block (depends on the viewport
 // only, kept in the static arena) and c1 constants (static) bound at fixed offsets; mode 0 = none dynamic.
 #define UBO_DYN(mode,b) ((b).type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && ((mode)==1 || ((mode)==2 && ((b).source==XBG_SOURCE_UNIFORM||(b).source==XBG_SOURCE_DRIVER0||(b).source==XBG_SOURCE_DRIVER2))))
-DescriptorCounts active_descriptor_counts(bool compute){
-    DescriptorCounts counts;
-    for(unsigned stage=compute?5u:0u;stage<(compute?6u:5u);++stage){
-        const Shader *shader=state.shader[stage];
-        if(!shader)continue;
-        counts.elements+=shader->descriptor_counts.elements;
-        counts.uniforms+=shader->descriptor_counts.uniforms;
-        counts.varying_uniforms+=shader->descriptor_counts.varying_uniforms;
-    }
-    return counts;
-}
-unsigned dynamic_uniform_mode(const DescriptorCounts &counts){
-    const uint32_t limit=properties.limits.maxDescriptorSetUniformBuffersDynamic;
-    if(counts.uniforms && counts.uniforms<=limit)return 1;
-    if(dyn_partial_enabled && counts.varying_uniforms && counts.varying_uniforms<=limit)return 2;
-    return 0;
-}
+unsigned dyn_mode_for(bool compute,bool *no_ubo=nullptr){unsigned all=0,vary=0;
+    for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings)if(b.type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER){all+=b.count;if(b.source==XBG_SOURCE_UNIFORM||b.source==XBG_SOURCE_DRIVER0||b.source==XBG_SOURCE_DRIVER2)vary+=b.count;}
+    if(no_ubo)*no_ubo=all==0;unsigned lim=properties.limits.maxDescriptorSetUniformBuffersDynamic;
+    return all && all<=lim?1:(vary && vary<=lim && dyn_partial_enabled?2:0);}
 void memo_drain_retired(){
     size_t remaining=512;
     for(unsigned si=0;si<kMaxSlots && remaining;++si){
@@ -5985,11 +5969,9 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
     // A one-time metadata capture resolves the target draw through the existing
     // descriptor builder so its actual VkImageView is observable even on a memo hit.
     bool ok=desc_memo_enabled && !fire_trace_active() && !compute && !capture.active && !capture.probe && !provenance_file && g_ui_moff==0 && !tone_metadata_pending(compute);
-    const DescriptorCounts counts=active_descriptor_counts(compute);
-    const unsigned dmode=dynamic_uniform_mode(counts);
     if(ok){CPU_SCOPE(Descriptor);
         static std::vector<DynUbo> dyn_ubos;dyn_ubos.clear();
-        memo_dyn_ok=dmode!=0 || counts.uniforms==0;
+        bool no_ubo=false;const unsigned dmode=dyn_mode_for(false,&no_ubo);memo_dyn_ok=dmode!=0 || no_ubo;
         for(unsigned st=0;st<5;st++){key.push_back(uint64_t(uintptr_t(state.shader[st])));if(tags)ktag.push_back(0);}
         key.push_back(state.texture_pool.pool?uint64_t(uintptr_t(state.texture_pool.pool->mem)):0);key.push_back(uint64_t(state.texture_pool.off));key.push_back(uint64_t(state.texture_pool.n));if(tags)ktag.insert(ktag.end(),3,1);
         key.push_back(state.sampler_pool.pool?uint64_t(uintptr_t(state.sampler_pool.pool->mem)):0);key.push_back(uint64_t(state.sampler_pool.off));if(tags)ktag.insert(ktag.end(),2,1);
@@ -6083,7 +6065,7 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
     }
     desc_ns[0]+=perf_clock()-tm0;
     desc_memo_images.clear();desc_memo_dyn.clear();desc_memo_texel.clear();desc_memo_texel_fail=false;desc_memo_recording=ok;
-    {uint64_t tb=perf_clock();descriptors_build(out,commands,compute,counts.elements,dmode);desc_ns[4]+=perf_clock()-tb;}
+    {uint64_t tb=perf_clock();descriptors_build(out,commands,compute);desc_ns[4]+=perf_clock()-tb;}
     desc_memo_recording=false;
     if(ok && desc_memo_texel_fail){ok=false;++desc_memo_why[0];}
     if(ok && !(out.written.empty() && out.buffer_views.empty() && out.set && out.dynamic_offsets.size()==desc_memo_dyn.size()))++desc_memo_why[4];
@@ -6104,7 +6086,7 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
         dm.stor.clear();
         dm.tex_ids.clear();
         dm.checked_gen=0;
-        dm.reserve=counts.elements*2+40;
+        {size_t elements=0;for(unsigned st=0;st<5;st++)if(state.shader[st])for(auto &b:state.shader[st]->bindings)elements+=b.count;dm.reserve=elements*2+40;}
         dm.persistent=xmemo_enabled && memo_dyn_ok && out.written.empty();
         for(auto &st:out.storage)dm.stor.push_back({st.first.first,st.first.second,st.second->buffer,st.second->offset,st.second->generation});
         for(auto &ti:dm.images)dm.tex_ids.push_back({ti.first->serial,ti.first->mem});
@@ -6149,7 +6131,7 @@ bool storage_writeback_overlay(uint64_t address,uint64_t bytes,Buffer &out){
     }
     return true;
 }
-void descriptors_build(Descriptors &out,Commands &commands,bool compute,size_t total_elements,unsigned raw_dmode){CPU_SCOPE(Descriptor);DescriptorRoot descriptor_measurement(&cpu_scope);
+void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCOPE(Descriptor);DescriptorRoot descriptor_measurement(&cpu_scope);
     const bool capture_lut_inputs=begin_lut_input_capture(compute);
     const bool capture_tone_metadata=tone_metadata_pending(compute);
     if(capture_tone_metadata){
@@ -6171,6 +6153,8 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute,size_t t
             (unsigned long long)stats.presents.load(),state.shader[5]->key.c_str());
     // Uniform buffers use dynamic offsets (when the set fits the device limit) so per-draw constants do not change set contents.
     out.push_desc=false;out.push_data.clear();out.dynamic_offsets.clear();
+    size_t total_elements=0;for(unsigned st=0;st<6;st++)if(state.shader[st] && (st==5)==compute)for(auto &b:state.shader[st]->bindings)total_elements+=b.count;
+    const unsigned raw_dmode=dyn_mode_for(compute);
     bool use_push=!desc_memo_recording && push_descriptor_supported && push_descriptor_enabled && !ab_off("pushdesc") &&
         total_elements>0 && total_elements<=max_push_descriptors && !capture.active && !capture.probe && !provenance_file;
     unsigned dmode=use_push?0u:raw_dmode;
