@@ -767,6 +767,8 @@ struct Buffer {
     void invalidate(){if(coherent)return;auto r=cache_range();VK(vkInvalidateMappedMemoryRanges(cfg.device,1,&r));}
 };
 ArenaChunk take_stream_chunk(VkDeviceSize bytes);
+ArenaChunk take_readback_chunk(VkDeviceSize bytes);
+bool recycle_readback_chunk(const ArenaChunk &chunk);
 
 struct Arena {
     Arena()=default;
@@ -774,9 +776,13 @@ struct Arena {
     VkDeviceSize chunk_bytes=arena_chunk_bytes;
     std::vector<ArenaChunk> chunks;size_t current=0;bool cached=false;VkDeviceSize used_total=0,peak=0;
     unsigned stream_reuse_mode=0;
-    bool split_large_stream_chunks=false;
+    bool split_large_stream_chunks=false,reuse_readback_chunks=false;
     uint64_t *profile_allocations=nullptr,*profile_large_allocations=nullptr;
     ArenaChunk make(VkDeviceSize bytes){
+        if(reuse_readback_chunks){
+            ArenaChunk recycled=take_readback_chunk(bytes);
+            if(recycled.buffer)return recycled;
+        }
         if(stream_reuse_mode==2 || (stream_reuse_mode==1 && bytes>chunk_bytes)){
             ArenaChunk reused=take_stream_chunk(bytes);
             if(reused.buffer)return reused;
@@ -815,12 +821,12 @@ struct Arena {
     // of it); trim() releases oversized/extra chunks before the next recording.
     size_t keep_chunks=3;
     void reset(){for(auto &c:chunks)c.used=0;current=0;used_total=0;}
-    template<class Protected> void trim(Protected protect){
+    template<class Protected> void trim(Protected protect,bool recycle_readback=false){
         size_t kept=0;std::vector<ArenaChunk> keep;
         for(auto &c:chunks){
             if(protect(c.buffer))keep.push_back(c);
             else if(c.size==chunk_bytes && kept<keep_chunks){keep.push_back(c);++kept;}
-            else destroy(c);
+            else if(!recycle_readback || !recycle_readback_chunk(c))destroy(c);
         }
         chunks.swap(keep);current=0;
     }
@@ -834,10 +840,10 @@ unsigned stream_keep_chunks=3,readback_keep_chunks=1;
 struct SlotArenaChurn {
     uint64_t stream_allocated=0, stream_trimmed=0;
     uint64_t readback_allocated=0, readback_trimmed=0;
-    uint64_t stream_large_allocated=0, stream_pool_hits=0;
+    uint64_t stream_large_allocated=0, stream_pool_hits=0, readback_pool_hits=0;
 } slot_arena_churn;
 unsigned stream_chunk_pool_mode=0;
-bool stream_chunk_split_enabled=false;
+bool stream_chunk_split_enabled=false,readback_chunk_pool_enabled=false;
 constexpr VkDeviceSize stream_pool_budget=64ull<<20, stream_pool_max_chunk=32ull<<20;
 constexpr size_t stream_pool_limit=16;
 std::vector<ArenaChunk> retired_stream_chunks;
@@ -873,10 +879,49 @@ void recycle_stream_chunks(Arena &arena){
     });
     arena.chunks.erase(end,arena.chunks.end());
 }
+// Separate readback arena pool. Reuse starts at the same point as ordinary
+// destruction, after the producing slot and all protected readers are clear.
+std::vector<ArenaChunk> retired_readback_chunks;
+VkDeviceSize readback_pool_bytes=0;
+constexpr VkDeviceSize readback_pool_budget=96ull<<20;
+constexpr VkDeviceSize grass_large_readback=56889344;
+constexpr VkDeviceSize ordinary_readback_chunk=32ull<<20;
+constexpr size_t readback_pool_limit=2;
+ArenaChunk take_readback_chunk(VkDeviceSize bytes){
+    auto it=std::find_if(retired_readback_chunks.begin(),retired_readback_chunks.end(),
+                         [bytes](const ArenaChunk &chunk){return chunk.size==bytes;});
+    if(it==retired_readback_chunks.end())return {};
+    ArenaChunk chunk=*it;
+    retired_readback_chunks.erase(it);
+    readback_pool_bytes-=chunk.allocation_size;
+    chunk.used=0;
+    chunk.generation=++next_buffer_generation;
+    ++slot_arena_churn.readback_pool_hits;
+    return chunk;
+}
+bool recycle_readback_chunk(const ArenaChunk &chunk){
+    if((chunk.size!=grass_large_readback && chunk.size!=ordinary_readback_chunk) ||
+       chunk.allocation_size>readback_pool_budget)return false;
+    while(retired_readback_chunks.size()>=readback_pool_limit ||
+          chunk.allocation_size>readback_pool_budget-readback_pool_bytes){
+        ArenaChunk oldest=retired_readback_chunks.front();
+        retired_readback_chunks.erase(retired_readback_chunks.begin());
+        readback_pool_bytes-=oldest.allocation_size;
+        Arena::destroy(oldest);
+    }
+    retired_readback_chunks.push_back(chunk);
+    readback_pool_bytes+=chunk.allocation_size;
+    return true;
+}
 void release_stream_chunk_pool(){
     for(auto &chunk:retired_stream_chunks)Arena::destroy(chunk);
     retired_stream_chunks.clear();
     stream_pool_bytes=0;
+}
+void release_readback_chunk_pool(){
+    for(auto &chunk:retired_readback_chunks)Arena::destroy(chunk);
+    retired_readback_chunks.clear();
+    readback_pool_bytes=0;
 }
 bool owned_pool_enabled=false;
 constexpr size_t owned_pool_limit=256;
@@ -1625,10 +1670,12 @@ Slot &recording_slot(){
         // Keep every buffer referenced by another pending submission, including
         // oversized chunks, while reclaiming unrelated idle allocations.
         s.readback.keep_chunks=readback_keep_chunks;
+        const bool reuse_readback=readback_chunk_pool_enabled && !ab_off("rbchunkpool");
+        s.readback.reuse_readback_chunks=reuse_readback;
         s.readback.trim([&](VkBuffer buffer){
             return std::any_of(s.guard.begin(),s.guard.end(),
                                [&](const Slot::XRange &range){return range.buffer==buffer;});
-        });
+        },reuse_readback);
         if(memory_profile_counts){
             slot_arena_churn.stream_trimmed+=stream_before-s.stream.chunks.size();
             slot_arena_churn.readback_trimmed+=readback_before-s.readback.chunks.size();
@@ -8986,6 +9033,9 @@ void log_memory_profile_counts(){
              int(stream_chunk_pool_mode),(unsigned long long)slot_arena_churn.stream_large_allocated,
              (unsigned long long)slot_arena_churn.stream_pool_hits,(unsigned long long)stream_pool_bytes,
              int(stream_chunk_split_enabled));
+    xbg_logf("NVN READBACK_CHUNK_POOL enabled=%d hits=%llu free_bytes=%llu",
+             int(readback_chunk_pool_enabled),(unsigned long long)slot_arena_churn.readback_pool_hits,
+             (unsigned long long)readback_pool_bytes);
     slot_arena_churn={};
     xbg_logf("NVN OWNED_POOL enabled=%d hits=%llu free_chunks=%zu bytes=%llu",int(owned_pool_enabled),(unsigned long long)owned_pool_hits,owned_pool.size(),(unsigned long long)owned_pool_bytes);
     xbg_logf("NVN MEMORY_COUNTS pools=%zu spare_sets=%zu used_sets=%zu pinned_sets=%zu descriptor_records=%zu free_records=%zu arena_chunks=%zu arena_bytes=%llu image_bytes=%lld memo_entries=%zu",
@@ -9005,6 +9055,7 @@ void log_memory_profile_counts(){
 }
 void destroy_slots(){
     release_stream_chunk_pool();
+    release_readback_chunk_pool();
     desc_memo_spare.clear();
     for(auto &retired:desc_memo_retired)retired.clear();
     poolreset::drain();for(auto &s:active_slots())s.reset_queued=false;
@@ -9016,6 +9067,7 @@ void destroy_slots(){
 }
 void reclaim_memory_caches(unsigned level,bool preserve_warm=false,bool system_pressure=false){
     release_stream_chunk_pool();
+    release_readback_chunk_pool();
     const uint64_t start=shader_monotonic_ns();
     size_t warm_count=0;
     if(!preserve_warm)warm_count=warm::trim_for_memory_pressure(false);
@@ -9351,7 +9403,26 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      if (tablet_profile && tablet_profile[0]=='1' && !m) legacy_waitall=false;
      xbg_logf("NVN legacy_waitall=%d (tablet profile=%d, marker gfx-legacy-waitall overrides)", int(legacy_waitall), (tablet_profile && tablet_profile[0]=='1')?1:0);}
     {std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-full-barrier").c_str(),"rb");full_barrier_strict=m&&fgetc(m)=='1';if(m)fclose(m);xbg_logf("NVN full barrier strict=%d (marker gfx-full-barrier, 0=compute scoped)",int(full_barrier_strict));}
-    cfg=*c;xbg_logf("NVN completion_wait enabled=%d legacy_waitall=%d",int(completion_wait_enabled),int(legacy_waitall));vkGetPhysicalDeviceProperties(cfg.physical,&properties);vkGetPhysicalDeviceMemoryProperties(cfg.physical,&memories);{char line[512];int at=snprintf(line,sizeof line,"NVN caps memory types");for(uint32_t i=0;i<memories.memoryTypeCount && at<int(sizeof line)-24;i++)at+=snprintf(line+at,sizeof line-at," %u:%#x/h%u",i,unsigned(memories.memoryTypes[i].propertyFlags),memories.memoryTypes[i].heapIndex);xbg_logf("%s",line);}
+    cfg=*c;xbg_logf("NVN completion_wait enabled=%d legacy_waitall=%d",int(completion_wait_enabled),int(legacy_waitall));vkGetPhysicalDeviceProperties(cfg.physical,&properties);vkGetPhysicalDeviceMemoryProperties(cfg.physical,&memories);
+    readback_chunk_pool_enabled=false;
+#ifdef __ANDROID__
+    char readback_model[PROP_VALUE_MAX]={};
+    __system_property_get("ro.product.model",readback_model);
+    readback_chunk_pool_enabled=std::strcmp(readback_model,"ROD2-W69")==0 &&
+        properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
+    if(readback_chunk_pool_enabled){
+        const std::string shader_dir=c->shader_directory;
+        const size_t slash=shader_dir.find_last_of('/');
+        const std::string files=slash==std::string::npos?shader_dir:shader_dir.substr(0,slash);
+        if(FILE *mode=fopen((files+"/gfx-readback-chunk-pool").c_str(),"rb")){
+            readback_chunk_pool_enabled=fgetc(mode)!='0';
+            fclose(mode);
+        }
+    }
+#endif
+    xbg_logf("NVN readback chunk reuse=%d budget=%llu",int(readback_chunk_pool_enabled),
+             (unsigned long long)(readback_chunk_pool_enabled?readback_pool_budget:0));
+    {char line[512];int at=snprintf(line,sizeof line,"NVN caps memory types");for(uint32_t i=0;i<memories.memoryTypeCount && at<int(sizeof line)-24;i++)at+=snprintf(line+at,sizeof line-at," %u:%#x/h%u",i,unsigned(memories.memoryTypes[i].propertyFlags),memories.memoryTypes[i].heapIndex);xbg_logf("%s",line);}
     ordered_buffer_clear_enabled=false;
     thor_compact_memory=false;
     low_ram_compact=false;

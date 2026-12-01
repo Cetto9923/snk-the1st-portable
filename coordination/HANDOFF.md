@@ -1927,3 +1927,11 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 对留存的第 11156 帧，从 29、41、65 号绑定的实际值重建四段，复制 1,188,224 字节即可得到逐字节相同的完整输出。交付源码没有改变。后续优先验证实际完成槽的四段与全量比较，保留全 GPU 视图、完整回退和别名保护，然后再同机位做候选对照。
 - 在隔离工作树执行 `p=.local/codex-perf-takeover-20261130; e=$(cat "$p/current-honor-resumed-path"); u=$(cat "$e/current-copy-audit.path"); python3 "$u/parse-copy-audit.py" "$u/copy-audit.log"; python3 "$u/check-sparse-replay.py" "$p/grass-replay.Te1PTg/game-capture.bin"` 可复算。
 - 荣耀回装并回读 `5bb1bad9…`，14 项设置及三份存档哈希一致。原存档户外 42.76 FPS / P95 26.69 ms，346 独立绘制帧，1920×1080 / 60 Hz。已退出诊断状态。[报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+
+## 2026-12-01 T95 荣耀大块回写缓冲复用
+
+- 隔离诊断 APK `63136b40…` 装机回读一致。目标对白 13382–13389 的区间外全量比较 8/8 匹配，每帧区间共 16,256–18,816 字节。该范围的 CPU 写跟踪未建立，仍执行原全量写回。
+- 修正旧池无法容纳真机重复分配的 32 MiB、56,889,344 字节块。两个关闭窗口为 18.14、17.76 FPS，三个开启窗口为 24.19、24.34、24.27 FPS。P95 由 59.97–60.98 ms 降到 54.78–56.27 ms。温控均为 2，真机同对白独立帧统计。
+- 仅将精确尺寸池合入运行源码，回写范围诊断保留在隔离目录。默认入口校验 ROD2-W69、Adreno 735 和 Vulkan driver `0x802fa02e`。6 项图形定向回归通过；全量 119 项，候选与 7854ff4 基线各 110 通过、1 跳过、同 8 项失败。
+- 原件位置 `honor-resumed.bekQjo/current-sparse-writeback.path`。使用 `python3 usb-resume/parse-readback-ab.py <证据目录>/ab.phase <证据目录>/ab.csv <证据目录>/ab.log` 复算。下轮先核对大缓冲的 NVN 内存池与 CPU 写入来源，按确认的所有权设计完整回退，再验证同段长帧与人物画面。[报告](../docs/analysis/codex-honor-display-perf-20261130.md)
+- 默认入口隔离版 `75de5034…` 真机回读一致，目标对白 289 个独立帧，24.03 FPS / P95 55.48 ms。候选保留在原存档户外，42.61 FPS / P95 27.40 ms。复核三份存档及 14 项设置哈希，临时标记已清理。重镜头严格配对、实体屏和其他机型另验。

@@ -81,7 +81,7 @@ int main() {
 
     def test_actual_trim_preserves_guarded_oversized_chunks(self):
         source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
-        start = source.index('    template<class Protected> void trim(Protected protect){')
+        start = source.index('    template<class Protected> void trim(Protected protect,')
         end = source.index('    static void destroy(ArenaChunk', start)
         trim = source[start:end]
         start_constant = source.index('#ifdef __ANDROID__\nconstexpr VkDeviceSize arena_chunk_bytes=')
@@ -113,19 +113,21 @@ struct ArenaChunk {
 };
 uint64_t next_buffer_generation=0;
 std::vector<unsigned> destroyed;
+bool recycle_readback_chunk(const ArenaChunk &chunk);
 struct Arena {
     VkDeviceSize chunk_bytes=arena_chunk_bytes;
     std::vector<ArenaChunk> chunks;
     size_t current=0,keep_chunks=3;
     unsigned stream_reuse_mode=0;
-    bool split_large_stream_chunks=false;
+    bool split_large_stream_chunks=false,reuse_readback_chunks=false;
     uint64_t *profile_allocations=nullptr,*profile_large_allocations=nullptr;
     static void destroy(ArenaChunk &chunk){destroyed.push_back(chunk.buffer);}
 ''' + trim + r'''
 };
 struct Slot {struct XRange {VkBuffer buffer;};Arena stream,readback;std::vector<XRange> guard;};
 ''' + declarations + r'''
-bool memory_profile_counts=true;
+bool memory_profile_counts=true, ab_disabled=false;
+bool ab_off(const char *){return ab_disabled;}
 void begin_recording(Slot &s){
 ''' + recording_trim + r'''
 }
@@ -187,6 +189,32 @@ int main(){
         assert(take_stream_chunk(4*mib).buffer==81 && stream_pool_bytes==4*mib);
         release_stream_chunk_pool();
         assert(retired_stream_chunks.empty() && stream_pool_bytes==0);
+    }
+    {
+        slot.readback.chunk_bytes=ordinary_readback_chunk;
+        slot.readback.chunks={
+            {ordinary_readback_chunk,90},{grass_large_readback,91},{ordinary_readback_chunk,92},
+            {grass_large_readback+4096,93}};
+        slot.guard={{91}};
+        readback_chunk_pool_enabled=true;
+        begin_recording(slot);
+        assert(slot.readback.reuse_readback_chunks && slot.readback.chunks.size()==2);
+        assert(retired_readback_chunks.size()==1 && readback_pool_bytes==ordinary_readback_chunk);
+        assert(take_readback_chunk(grass_large_readback).buffer==0 && destroyed.back()==93);
+        slot.guard.clear();begin_recording(slot);
+        assert(retired_readback_chunks.size()==2 && readback_pool_bytes<=readback_pool_budget);
+        assert(take_readback_chunk(grass_large_readback).buffer==91);
+        assert(take_readback_chunk(ordinary_readback_chunk).buffer==92);
+        assert(slot_arena_churn.readback_pool_hits==2 && readback_pool_bytes==0);
+        assert(recycle_readback_chunk({grass_large_readback,94}));
+        assert(recycle_readback_chunk({grass_large_readback,95}));
+        assert(retired_readback_chunks.size()==1 && destroyed.back()==94);
+        release_readback_chunk_pool();
+        assert(retired_readback_chunks.empty() && readback_pool_bytes==0 && destroyed.back()==95);
+        ab_disabled=true;
+        slot.readback.chunks.push_back({grass_large_readback,96});
+        begin_recording(slot);
+        assert(!slot.readback.reuse_readback_chunks && destroyed.back()==96);
     }
 }
 '''
