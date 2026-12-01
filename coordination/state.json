@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "从 T97 工作树运行 python3 .local/t97/city-budget/schedule-budget.py、python3 .local/t97/city-budget/compare-route.py vertex 和同脚本 ubo 复算。优先在隔离包限帧逐字节复核顶点索引缓存命中、换代与过图，再做奔跑转镜、战斗、较长窗口及跨机型。用 .local/t97/street-retake/profile-budget.json 与 .local/t97/counters/source.patch 续做洛连特五附件主几何分段。",
-      "checkpoint": "Perfetto 证实洛连特渲染线程约98%在CPU执行，每工作帧中位30.65 ms。几何缓存原/开/回切32.05/35.68/32.66 FPS、CPU约29.24/26.19/29.13 ms，动态900p占比84.66%/97.24%/93.37%，GPU仍约19.6 ms。独立常量缓冲消除动态偏移拒绝，主街31.60/32.70/32.55 FPS，未确认持续收益。荣耀已回窗口亮度修正版主街，16包及逐文件存档核验通过。稳定60 FPS与跨设备仍待验收。"
+      "recovery": "从 T97 工作树运行 python3 .local/t97/vertex-proof/parse-audit.py、同目录 compare.py、compare-warm.py 和 python3 .local/t97/city-geometry/parse.py 复算。用同一隔离包比较422条清单与几何缓存联合启用、保留运行期着色器复用的逐字审计，沿城门以外推进到战斗并查看运动轻闪及游戏原速。GPU 优先以光照 183334461b277951 和主几何实际高调用程序作等价优化，保持其他设备可回退。",
+      "checkpoint": "几何缓存40帧比较929 MB且两次换代无差异。主街原/开/回切31.71/35.75/32.07 FPS，奔跑转镜34.33/37.38/34.10。增补三条真实管线后同包转镜最长由174/181ms降至53ms，最低内部尺寸由800x450升至1504x846。单独GPU整通道主几何4.80ms、光照3.19ms。荣耀原窗口包主街与18包APK及存档核验通过，稳定60 FPS与跨机型仍待验收。"
     }
   ],
   "blockers": [
