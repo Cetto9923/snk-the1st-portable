@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "执行 /opt/anaconda3/bin/python3 .local/t97/city-gpu-proof/analyze.py Original Reclaimed 复算 81 次 GPU 逐字节结果，并执行 /opt/anaconda3/bin/python3 .local/t97/city-cull-reuse/compare.py 复算复用三轮及回退计数。下一轮追踪覆盖同一范围但未被保留的生产者与代际，确认陈旧候选来源，同时保留 GPU 主几何与照明优化路径。",
-      "checkpoint": "81 次实际上传均与已完成的 GPU 全范围一致。隔离只读复用降低 4.14–5.11 MiB/帧上传，不过同包 33.70/34.27/34.52 FPS 未显著改善。完整比较遇变化均回退，默认未启用。荣耀恢复亮度修正隔离包，九个关联 APK 与存档核验。稳定 60 FPS、实屏轻闪及跨设备验收开放。"
+      "recovery": "运行 /opt/anaconda3/bin/python3 .local/t97/city-sync/compare.py 复算四轮，quad-stages.py 关联 R8 三段和照明。下一轮在洛连特同帧捕获 dd9af42a7ebd3bba → 17af40639c6973f0 → 17af40639c6973f0 的完整输入、采样器和运行期常量，独立重放验证等价输出后再测 GPU。",
+      "checkpoint": "荣耀洛连特同步试验每帧省2.40或33.04条屏障，四轮33.09/32.96/33.27/34.08 FPS，GPU约20 ms，未确认提速。已定位R8资源链中位1.91 ms。平板恢复窗口亮度修正包，十个关联包 APK 与存档核验。稳定60 FPS、实屏轻闪、跨设备仍开放。"
     }
   ],
   "blockers": [
