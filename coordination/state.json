@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "执行 /opt/anaconda3/bin/python3 .local/t97/rolent-flash/compare.py 复算局部变化。窗口包已通过荣耀冷启动和后台恢复。下一轮先核对移动或转镜时局部闪烁随视口变化的逐帧证据，同时按 .local/t97/city-proof/Q/verified-byte-proof.json 验证 11 MiB Vulkan 缓冲复用。",
-      "checkpoint": "实屏轻微闪烁可在原城区包出现。固定 900p 降低当前站立点局部反转，尚未验证走动收益。已删除应用亮度覆盖，荣耀冷启动和后台恢复亮度保持系统值，平板停在 e8a75422… 亮度修正隔离包洛连特主街，存档一致。稳定60 FPS与跨设备尚未达到。"
+      "recovery": "执行 python3 .local/t97/city-reuse3/compare.py 复算同包回收对照。私有补丁在 .local/t97/city-reuse3/source.patch。下一轮采样开启回收时剩余 CPU 复制热点和完整 GPU 阶段，并补主街移动画面证据及同包原路径回切。",
+      "checkpoint": "洛连特 11 MiB 写回复用已真机命中。同包只复用为30.98 FPS，回收分配后34.34 FPS、P95 33.79 ms，5 次视口均为1600×900。原路径33.18 FPS来自另一构建。试验未纳入默认。荣耀已恢复亮度修正隔离包主街，6 个关联包的 APK 与存档逐文件核验。稳定60 FPS、实屏轻闪与跨设备待验收。"
     }
   ],
   "blockers": [
