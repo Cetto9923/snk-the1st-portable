@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T00:43:35+08:00",
+  "updated_at": "2026-12-02T01:19:46+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "在 T97 工作树执行 python3 .local/t97/warm-route/summary.py wr1 wr2 wr3 wr4 wr5 gs1 gs2 gs3 和 python3 .local/t97/warm-route/exposure.py wr4 wr5 gs3。下一轮用同通道顶点及片元调用数区分 GPU 瓶颈；首次材质预热以实际命中目标组为验收前提。",
-      "checkpoint": "ab4cac2 荣耀底座用户站立确认未闪。隔离缓存 8 次实景对照，普通站立约42–43 FPS，移动约41 FPS。木栅栏反向镜头复现870ms，8个目标程序在帧内加载，第9个随后加载。预热组未命中相同材质，效果待证。四个几何模块精简后 GPU 18.93 ms，前后对照18.96/18.91 ms，未采纳。三组回装通过，最新电量33%。"
+      "recovery": "在 T97 工作树执行 python3 .local/t97/city-route/evaluate.py。读取 city-route/gate-comparison.json、city-route/town-main-street、city-warm/gate-in 和 verified-device.json。下一次使用洛连特街道、城门和协会内外，区分剩余长帧和城区持续负载。",
+      "checkpoint": "ab4cac2 荣耀默认候选已从布莱特家实走至洛连特、游击士协会。首次城门 32.08 FPS、最长 646.00 ms，9 次超过 100 ms；同存档提前加载本路线配方后 35.45 FPS、最长 109.88 ms，2 次超过 100 ms。同组 21 条管线获得预热命中。城内主街 33.34 FPS，60 FPS 待验收。原 dailyqa 存档已核对，平板留在独立城区预热包协会对话。"
     }
   ],
   "blockers": [
