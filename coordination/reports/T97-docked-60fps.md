@@ -64,3 +64,5 @@ python3 -m unittest discover -s tests/installer -v
 /opt/anaconda3/bin/python3 .local/t97/user-flicker/compare.py .local/t97/user-flicker/candidate-field.h264
 /opt/anaconda3/bin/python3 .local/t97/user-flicker/compare.py .local/t97/k3/stable-field.h264 archive
 ```
+
+同一历史户外画面复查 SurfaceFlinger 最近 126 个有效呈现时间戳，125 个间隔中有 73 个占一个刷新周期，52 个占两个，原件 k3/surface-latency-layer.txt。另用 ASan/UBSan 执行命令包寿命、同步包、视图快照、桥接代际四项原生主机合约通过，退出码及编译入口在 .local/t97/native-contracts/。
