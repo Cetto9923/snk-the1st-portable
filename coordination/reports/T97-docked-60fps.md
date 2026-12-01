@@ -292,3 +292,25 @@ B 每 60 帧回收数千次容器，帧率落在两次对照以下。C、D 的�
 已退出实验包，切换回 4915eb82… 的原城区路线包，实读同一存档，停在洛连特主街。载入初期原包也短时采到 800×450，站定后连续 10 个采样均为 1600×900。7 秒静止录屏解码 233 帧，抽取连续有变化画面检查单帧亮度偏移后立即反转。134 组三帧中，左侧墙面选区无命中，人物选区最大连通片为 54 个录屏像素。该判据受人物待机动画、录屏压缩、采样分辨率及返回阈值影响；移动中的轮廓、局部材质与实体屏闪动仍待复现。核对了 dailyqa、城区路线和本轮试验三包的 APK 与逐文件存档哈希，正式包未参与。当前没有稳定 60 FPS 或跨设备画质结论。
 
 证据在 .local/t97/city-perf/。执行 python3 .local/t97/city-perf/compare.py 复核逐帧和合成器数据；执行 /opt/anaconda3/bin/python3 .local/t97/city-perf/quality.py 复核行走窗口内的视口。人物画质实机对照.png 为两个原尺寸截屏的相同区域裁切。rollback-stable-viewports.txt 保存回退后的视口，restore-quality.json 保存回退核验，check-flicker.py 和 flicker-rollback.json 保存静止录屏抽查。闪烁仍须以实际可见部位、运动、亮度往返和引擎帧对应核查。
+
+### 12 月 2 日 · 主街走动闪烁反馈与 Vulkan 呈现对照
+
+在荣耀 ROD2-W69、SM8635、Android 16、Adreno 735 上从同一洛连特存档进入原生底座模式，持续向前推杆九秒至树木和木围栏一带。游戏 1.07 与上轮相同。独立包 org.snk.the1st.t97cityaudit（0.3-t97cityaudit / 14）基于 ab4cac2 和 .local/t97/city-audit/source.patch，签名和装机回读 SHA-256 为 b9c8a39bd55feacf44bce85cb183c21997f03e2cc0be4c23cd17738ae46303fa。五轮温控起止均为 2，加载后等待 9 秒，正式性能区间不录屏。关闭额外审计仅跳过统计用的范围分析和原因归类。关闭槽内描述符缓存时用原有分配、模板更新路径。FIFO 使用仓内已有标记，启动日志分别确认 Mailbox = 1、FIFO = 2，Google 显示计时扩展未启用。
+
+| 配置 | 游戏独立工作帧 FPS | P95 间隔 | 实际场景视口采样 | Android 合成器呈现间隔按 1 / 2 / 3 个刷新周期计 |
+|---|---:|---:|---|---:|
+| A 原配置 Mailbox | 32.63 | 38.00 ms | 1568×882 至 1600×900 | 27 / 91 / 0 |
+| B 跳过缓冲审计 | 33.08 | 37.47 ms | 1600×900 | 32 / 83 / 2 |
+| C 跳过槽内描述符缓存 | 32.95 | 38.11 ms | 1568×882 至 1600×900 | 26 / 85 / 3 |
+| A2 回切 Mailbox | 33.15 | 35.93 ms | 1600×900 | 29 / 82 / 3 |
+| D 原配置改为 FIFO | 32.69 | 37.08 ms | 1568×882 至 1600×900 | 26 / 88 / 2 |
+
+五轮无跳过、失败或重复工作帧。Android 侧使用 SurfaceFlinger 游戏图层的最近呈现历史，每组覆盖约 3.4 秒，游戏侧测满预定的九秒摇杆区间。Android 的帧节奏指南把显示器刷新和新画面呈现作为不同的测量，本轮的面板周期为 16.67 ms，人眼观察到的帧间隔依实际缓冲到达变化。FIFO 未在本轮提高游戏吞吐或明显改善呈现间隔，保留原模式。[Android Frame Pacing](https://developer.android.com/games/sdk/frame-pacing/)
+
+01:37:16 用户观察到再次闪烁。最近运行的是 B，采样在松开摇杆后约 0.08 秒，仍在洛连特主街。该轮五个视口样本均为 1600×900。反馈时点前后约 0.4 秒的游戏帧间隔约 20.49 至 35.17 ms，合成器约 16.63 或 33.26 ms。原始截图记录了围栏、人物、地面和环境对话。01:37:29 用户表示走起来稍好、闪烁已经消失，查询已在切换下一轮进程，恢复时点和具体画面不详。反馈存在，不能用截图或呈现时间推断闪烁已经修复。原城区包另有 18 秒画面录像，解码 602 帧，以光流对齐相邻图像后比较 540 组三帧。中央取样区未出现超过 98% 像素近黑的帧，最大连通亮度突变为半尺寸图像的 84 像素。复核最大的三处在腿和鞋的动画、影子边缘及环境字幕旁。录屏缺少实验组出现实屏闪烁的同一瞬间，也无法排除合成后或屏幕层的短促亮度变化。
+
+对照了最终幻想共鸣神殿长廊的缓存旁路条件，及 Khronos 描述符管理和命令缓冲复用实例。洛连特槽内缓存启用时，大多统计块每帧命中约十几次、未命中约 380 次，实测关闭后依旧约 33 FPS。CPU 提交约 28 ms，GPU 统计约 20 ms，两项都超过 16.67 ms。独立 9.95 秒 Simpleperf 采样中，角色从主街绿树路段向店铺方向移动，记录 7905 个样本、丢失 0。图形线程占进程加权 CPU 周期的 63.64%，其中内存复制占全进程 22.45%，主要调用点是上传快照 11.11% 和槽位退休时写回 5.03%。两者为占全进程的 CPU 周期比例。此采样使用 D 的呈现模式，另计于上表。下一步从这些实际大范围上传和写回来区分 CPU 可见、GPU 后续读取和寿命，再验证省去复制的条件。此前的大块缓存试验已经显示命中本身不足以产生净收益。[Khronos 描述符管理](https://docs.vulkan.org/samples/latest/samples/performance/descriptor_management/README.html) · [Khronos 命令缓冲复用](https://docs.vulkan.org/samples/latest/samples/performance/command_buffer_usage/README.html)
+
+局部证据在 .local/t97/city-audit/。执行 python3 .local/t97/city-audit/compare.py 复核五轮和合成器数据，执行 /opt/anaconda3/bin/python3 .local/t97/city-audit/visual-motion.py 复核滚动录像检测，执行 python3 .local/t97/city-audit/profile-summary.py 复核 CPU 周期。装机和采样成功退出。闪烁、稳定 60 FPS 和跨设备验收仍待验证。
+
+五个性能运行退出码都为 0。已退出实验包并回到原城区隔离包的洛连特商店街。回读取样包、原城区包和 dailyqa 的 APK 与逐文件存档哈希，三包一致性均通过。证据见 .local/t97/city-audit/verified-device.json、restore.log 与 restore-viewports.txt。

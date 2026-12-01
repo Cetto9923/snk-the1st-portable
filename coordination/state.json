@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "在 T97 工作树执行 python3 .local/t97/city-perf/compare.py 与 /opt/anaconda3/bin/python3 .local/t97/city-perf/quality.py。先在原城区包重现人物或材质的局部闪烁，再按移动窗口的实际视口逐帧关联。",
-      "checkpoint": "原城区隔离包停在洛连特主街。ab4cac2 对照 32.60–32.70 FPS，容器复用 32.40，存储缓存和校验降至 28.18/25.30 FPS 并触发 800×450 的低视口。已退出实验包，原配置站定采样回到 1600×900。用户实屏反馈闪动尚未定位。"
+      "recovery": "在 T97 工作树执行 python3 .local/t97/city-audit/compare.py 和 python3 .local/t97/city-audit/profile-summary.py。先用洛连特转身到围栏路线定向采样 xbg_game.cpp 的 snapshot_slow 与 resolve_slot_writebacks，按字节量、缓冲生命周期与 CPU/GPU 最近读写定位可省复制。若实屏再闪，同时留存原图层录屏、用户观察位置和设备端时间。",
+      "checkpoint": "主街原生底座两组回测 32.63 与 33.15 FPS，关闭额外审计、关闭槽内描述符缓存及 FIFO 均无可见吞吐收益。用户闪烁反馈一度出现在 1600×900 采样附近，随后报告消失，原因未定。另取 CPU 采样，图形 memcpy 占全进程周期 22.45%。平板已回原城区包，存档回读一致。60 FPS 与其他设备待验。"
     }
   ],
   "blockers": [
