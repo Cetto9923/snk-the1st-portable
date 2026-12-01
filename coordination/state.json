@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T01:19:46+08:00",
+  "updated_at": "2026-12-02T04:55:28+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "从 T97 工作树运行 python3 .local/t97/vertex-proof/parse-audit.py、同目录 compare.py、compare-warm.py 和 python3 .local/t97/city-geometry/parse.py 复算。用同一隔离包比较422条清单与几何缓存联合启用、保留运行期着色器复用的逐字审计，沿城门以外推进到战斗并查看运动轻闪及游戏原速。GPU 优先以光照 183334461b277951 和主几何实际高调用程序作等价优化，保持其他设备可回退。",
-      "checkpoint": "几何缓存40帧比较929 MB且两次换代无差异。主街原/开/回切31.71/35.75/32.07 FPS，奔跑转镜34.33/37.38/34.10。增补三条真实管线后同包转镜最长由174/181ms降至53ms，最低内部尺寸由800x450升至1504x846。单独GPU整通道主几何4.80ms、光照3.19ms。荣耀原窗口包主街与18包APK及存档核验通过，稳定60 FPS与跨机型仍待验收。"
+      "recovery": "在 T97 工作树运行 python3 .local/t97/vertex-proof/compare-union.py、同目录 check-field-timing.py 和 /opt/anaconda3/bin/python3 同目录 check-field-video.py FieldUnionGrassStill FieldUnionGrass FieldUnionRoadReturn。继续核对 turn-reuse 同包着色器逐字对照，使用真实游戏流程解锁战斗。CPU 分析对准主街描述符与快照；GPU 继续以实际高调用主几何和光照为目标。",
+      "checkpoint": "荣耀联合配置主街35.29、奔跑转镜38.41 FPS及最长47.10 ms，900p占97.77%。城外直路/弯道43.25/45.97 FPS，首次进草坪33.06 FPS和96.37 ms长帧。用户反馈轻闪，三段系统录屏无大面积同步亮暗反转，实体屏、真实战斗、跨设备和稳定60 FPS仍待验收。隔离存档和18包复核通过。"
     }
   ],
   "blockers": [
