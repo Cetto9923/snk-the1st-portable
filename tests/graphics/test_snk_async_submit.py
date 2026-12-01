@@ -52,7 +52,7 @@ int nvn_memory_pool_info_of(const void *p,nvn_memory_pool_info *out){
     if(p!=&pool)return 0;*out=(nvn_memory_pool_info){memory,sizeof(memory),0,1};return 1;
 }
 void nvn_engine_pool_add(void *p,size_t n){assert(p&&n);}
-void nvn_engine_pool_del(void *p){assert(p);removed++;}
+void nvn_engine_pool_del(void *p,size_t bytes){assert(p && bytes);removed++;}
 void nvn_command_replay_get_stats(nvn_replay_stats *s){memset(s,0,sizeof(*s));}
 int nvn_command_replay_run(uint64_t h){abort();}
 int nvn_engine_submit_with_release(const uint64_t *handles,int count,

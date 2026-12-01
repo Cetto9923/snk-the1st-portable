@@ -29,7 +29,7 @@ int nvn_device_is_ready(const void *d) { return d==&device; }
 uint32_t nvn_device_generate_debug_domain_id(void *d,const char *s) {(void)d;(void)s;return 1;}
 int nvn_engine_ready(void) { return 0; }
 void nvn_engine_pool_add(void *p,size_t n) { REQUIRE(p&&n); ++adds; }
-void nvn_engine_pool_del(void *p) { REQUIRE(p); ++dels; }
+void nvn_engine_pool_del(void *p, size_t bytes) { REQUIRE(p && bytes); ++dels; }
 void nvn_command_buffer_retire_source_memory(void *p,size_t n) { REQUIRE(p&&n); ++retires; }
 int nvn_engine_register_texture(const void *p,int i,const void *t,const void *v) {(void)p;(void)i;(void)t;(void)v;return 0;}
 int nvn_engine_register_sampler(const void *p,int i,const void *s) {(void)p;(void)i;(void)s;return 0;}

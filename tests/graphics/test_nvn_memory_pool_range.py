@@ -20,6 +20,7 @@ static void *device_handle;
 static void *last_engine_add;
 static size_t last_engine_add_bytes;
 static void *last_engine_del;
+static size_t last_engine_del_bytes;
 
 int nvn_device_is_ready(const void *device) {
     return device == device_handle;
@@ -28,7 +29,8 @@ void nvn_engine_pool_add(void *memory, size_t bytes) {
     last_engine_add=memory;
     last_engine_add_bytes=bytes;
 }
-void nvn_engine_pool_del(void *memory) {
+void nvn_engine_pool_del(void *memory, size_t bytes) {
+    last_engine_del_bytes=bytes;
     last_engine_del=memory;
 }
 int nvn_engine_ready(void) {
@@ -104,7 +106,7 @@ int main(void) {
         64,NULL,NULL,NULL));
 
     nvn_memory_pool_finalize(pool_a);
-    assert(last_engine_del==first_storage);
+    assert(last_engine_del==first_storage && last_engine_del_bytes==64);
     assert(!nvn_memory_pool_range_info((uint64_t)(uintptr_t)first_storage,1,
         &base,&pool_bytes,&flags));
     assert_range(second_storage,64,second_storage,64,0xa2u);

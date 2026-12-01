@@ -232,12 +232,59 @@ class ResidentStorageIntegrationTests(unittest.TestCase):
         self.assertIn('resident_storage::mode=resident_storage::exact_device?1:0',init)
         self.assertIn('gfx-resident-storage',init)
 
+    def test_only_potentially_overlapping_deletions_drain(self):
+        invalidate = block((ENGINE / 'xbg_game.cpp').read_text(),
+            'extern "C" void xbg_legacy_pool_invalidate(void *p,size_t bytes){')
+        program = r'''
+#include "xbg_writeback_policy.h"
+#include "xbg_resident_storage.h"
+#include <cassert>
+#include <mutex>
+
+static std::recursive_mutex mutex;
+static unsigned drains, drops;
+static uint64_t dropped_base, dropped_bytes;
+void gfx_drain() { ++drains; }
+namespace resident_storage {
+void drop_pool(uint64_t base, uint64_t bytes) {
+    ++drops;
+    assert(drains == drops);
+    dropped_base = base;
+    dropped_bytes = bytes;
+}
+}
+''' + invalidate + r'''
+int main() {
+    const auto begin = xbg_resident_storage::target_address;
+    const auto bytes = xbg_resident_storage::target_bytes;
+    const auto end = begin + bytes;
+    xbg_legacy_pool_invalidate(reinterpret_cast<void *>(begin-16),16);
+    xbg_legacy_pool_invalidate(reinterpret_cast<void *>(end),16);
+    assert(!drains && !drops);
+    xbg_legacy_pool_invalidate(reinterpret_cast<void *>(begin-1),2);
+    assert(drains==1 && dropped_base==begin-1 && dropped_bytes==2);
+    xbg_legacy_pool_invalidate(reinterpret_cast<void *>(begin),bytes);
+    assert(drains==2 && dropped_bytes==bytes);
+    xbg_legacy_pool_invalidate(reinterpret_cast<void *>(end-1),16);
+    assert(drains==3 && dropped_base==end-1 && dropped_bytes==16);
+    xbg_legacy_pool_invalidate(reinterpret_cast<void *>(begin),0);
+    assert(drains==4 && dropped_bytes==0);
+    xbg_legacy_pool_invalidate(reinterpret_cast<void *>(UINTPTR_MAX-1),4);
+    assert(drains==5 && drops==5 && dropped_bytes==0);
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            executable = pathlib.Path(folder) / 'pool-finalize'
+            subprocess.run(['c++', '-std=c++17', '-I', str(ENGINE), '-x', 'c++',
+                            '-', '-o', str(executable)], input=program, text=True, check=True)
+            subprocess.run([str(executable)], check=True)
+
     def test_synchronous_pool_finalize_and_tracker_reuse(self):
         source = (ENGINE / 'xbg_game.cpp').read_text()
-        self.assertIn('xbg_legacy_pool_invalidate(memory);',
+        self.assertIn('xbg_legacy_pool_invalidate(memory,bytes);',
                       (ROOT / 'src/graphics/nvn_device/nvn_engine.c').read_text())
         invalidate = block(source,
-            'extern "C" void xbg_legacy_pool_invalidate(void *p){')
+            'extern "C" void xbg_legacy_pool_invalidate(void *p,size_t bytes){')
         self.assertLess(invalidate.index('gfx_drain();'),
                         invalidate.index('resident_storage::drop_pool'))
         self.assertLess(invalidate.index('std::lock_guard<std::recursive_mutex> lock(mutex);'),

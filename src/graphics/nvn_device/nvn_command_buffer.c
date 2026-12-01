@@ -230,7 +230,7 @@ static nvn_cb_package *s_packages;
 static size_t s_package_count;
 static uint64_t s_package_generation;
 /* Component-only recorders need no Vulkan engine; production defines this. */
-extern void nvn_engine_pool_del(void *) __attribute__((weak));
+extern void nvn_engine_pool_del(void *, size_t) __attribute__((weak));
 static uint64_t s_package_bytes;
 static nvn_cb_pool_segment s_pool[NVN_CB_MAX_HOSTSEGMENTS];
 static size_t s_pool_bytes;
@@ -580,7 +580,7 @@ static void packages_collect(void) {
     if(census_reclaimed)fprintf(stderr,"[nvn] command package census: created=%" PRIu64 " reclaimed=%" PRIu64 " live=%" PRIu64 " bytes=%" PRIu64 " grants=%" PRIu64 "\n",
         census_created,census_reclaimed,census_live,census_bytes,census_grants);
     while(garbage){nvn_cb_package *p=garbage;garbage=p->next;
-        if(nvn_engine_pool_del)nvn_engine_pool_del(p->bytes);
+        if(nvn_engine_pool_del)nvn_engine_pool_del(p->bytes,p->bytes_used);
         copies_free(p->copies);sources_free(p->sources);dependencies_free(p->dependencies);sync_refs_free(p->sync_refs);
         free(p->segments);free(p->bytes);free(p);
     }

@@ -66,7 +66,7 @@ int nvn_engine_submit_with_release(const uint64_t *handles, int count,
 /* Tell the engine about a memory pool of the guest, so that the addresses
  * the guest uses can be resolved. */
 void nvn_engine_pool_add(void *memory, size_t bytes);
-void nvn_engine_pool_del(void *memory);
+void nvn_engine_pool_del(void *memory, size_t bytes);
 
 /* Give the engine a texture or a sampler that the guest registered in a
  * descriptor pool. */

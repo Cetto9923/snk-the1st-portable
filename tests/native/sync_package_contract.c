@@ -8,7 +8,7 @@
 #include <string.h>
 static unsigned char memory[4096];static int pool_key;
 int nvn_trace_enabled(void){return 0;}
-void nvn_engine_pool_del(void *p){(void)p;}
+void nvn_engine_pool_del(void *p,size_t bytes){(void)p;(void)bytes;}
 int nvn_engine_ready(void){return 0;}
 uint64_t nvn_engine_last_fence(void){return 0;}
 int nvn_engine_wait(uint64_t f,uint64_t t){(void)f;(void)t;return 1;}

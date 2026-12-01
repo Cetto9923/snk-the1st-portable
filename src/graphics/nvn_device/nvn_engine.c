@@ -375,10 +375,10 @@ void nvn_engine_pool_add(void *memory, size_t bytes) {
     xbg_legacy_pool_add(memory, bytes);
 }
 
-void nvn_engine_pool_del(void *memory) {
+void nvn_engine_pool_del(void *memory, size_t bytes) {
     if (!nvn_engine_ready() || !memory) return;
     xbg_dirty_remove(memory);
-    xbg_legacy_pool_invalidate(memory);
+    xbg_legacy_pool_invalidate(memory,bytes);
     xbg_legacy_pool_del(memory);
 }
 

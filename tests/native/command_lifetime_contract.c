@@ -15,7 +15,7 @@ void nvn_engine_event_reference(uint64_t address,int retain){(void)address;(void
 int nvn_memory_pool_info_of(const void *pool,nvn_memory_pool_info *out){
     if(pool!=&pool_key)return 0;*out=(nvn_memory_pool_info){memory,sizeof(memory),0,1};return 1;
 }
-void nvn_engine_pool_del(void *p){if(!p)abort();removed++;}
+void nvn_engine_pool_del(void *p,size_t bytes){if(!p || !bytes)abort();removed++;}
 void nvn_engine_pool_add(void *p,size_t bytes){if(!p||!bytes)abort();registered++;}
 /* Controlled synchronous CPU consumer at the real queue seam. This does not
  * report GPU completion: it checks that retirement during translation cannot

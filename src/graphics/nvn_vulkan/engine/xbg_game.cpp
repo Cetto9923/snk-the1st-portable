@@ -10803,10 +10803,16 @@ extern "C" void xbg_legacy_read_texels(const tex_t *t,unsigned level,unsigned la
 
 // ---- public entry points (queued in order on the graphics thread) ----
 extern "C" void xbg_legacy_pool_add(void *p,size_t n){gfx_enqueue([p,n]{xbg_legacy_pool_add_now(p,n);});}
-extern "C" void xbg_legacy_pool_invalidate(void *p){
+extern "C" void xbg_legacy_pool_invalidate(void *p,size_t bytes){
+    // The only synchronously invalidated view has a fixed guest range.
+    // A disjoint release cannot invalidate it, even with a producer queued.
+    const uint64_t base=uintptr_t(p);
+    const bool known=xbg_wb_range_valid(base,bytes);
+    if(known && !xbg_wb_overlaps(base,bytes,xbg_resident_storage::target_address,
+                                 xbg_resident_storage::target_bytes))return;
     gfx_drain();
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    resident_storage::drop_pool(uintptr_t(p),0);
+    resident_storage::drop_pool(base,known?bytes:0);
 }
 extern "C" void xbg_legacy_pool_del(void *p){gfx_enqueue([p]{xbg_legacy_pool_del_now(p);});}
 extern "C" void xbg_register_texture(const dpool_t *p,int id,const tex_t *t,const view_t *v){

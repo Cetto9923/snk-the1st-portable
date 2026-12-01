@@ -330,7 +330,7 @@ void nvn_memory_pool_finalize(void *pool) {
     if(storage&&storage_bytes){
         if(nvn_command_buffer_retire_source_memory)nvn_command_buffer_retire_source_memory(storage,storage_bytes);
         else if(nvn_engine_ready()){fputs("[nvn] live engine missing command-source retirement provider\n",stderr);abort();}
-        nvn_engine_pool_del(storage);
+        nvn_engine_pool_del(storage,storage_bytes);
     }
     static unsigned s_pool_fin_log_count = 0;
     if (s_pool_fin_log_count++ < 20) {

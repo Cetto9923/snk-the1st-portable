@@ -11,7 +11,7 @@ static ffrs_view view_value;
 static unsigned bridge_view_calls;
 static uint64_t generation;
 int nvn_trace_enabled(void){return 0;}
-void nvn_engine_pool_del(void *p){assert(p);}
+void nvn_engine_pool_del(void *p,size_t bytes){assert(p && bytes);}
 int nvn_memory_pool_info_of(const void *p,nvn_memory_pool_info *out) {
     if(p!=&pool)return 0;
     *out=(nvn_memory_pool_info){memory,sizeof(memory),0,1};return 1;
