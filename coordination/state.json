@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T07:30:59+08:00",
+  "updated_at": "2026-12-02T07:43:27+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 用 /opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-lineage.py FieldLineage --complete-prefix 及独立 FieldLineageQuick 复算两个主街窗口。优先针对68d3e3efb66ff349产生的2654208字节只读候选实现有所有权的独立视图，保留CPU正常发布，绝对地址不写死。重新保护页并核对全部覆盖写者、报告和槽生命周期，随后跨设备回退及实景回切。继续独立GPU预算、实屏轻闪、原速和稳定60Hz。",
-      "checkpoint": "3b85afa 主街CPU采样发现快照和槽退休热点。隔离v41真实主街两窗8+7完整帧：2654208字节只读27次逐字相同，25次对应不同Vulkan绑定；12.8MB仅证5718272前缀。原前台、22包和隔离档核验恢复。候选未推广，轻闪、稳定60 FPS及跨设备仍待。"
+      "recovery": "T97 用 /opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-city-readonly.py 复算，私有补丁 source-city-readonly.patch。先核对 xbg_legacy_pool_invalidate 的异步清空来源，寻找不阻塞无关范围且可证明注册池生命周期的最小方案。验证实际落地、原 CPU 发布、图形消费者围栏及分辨率，再实景回切。并行推进独立的轻闪截图与呈现对照、GPU预算、原速和稳定60Hz。",
+      "checkpoint": "20d7ebb 后隔离v42四轮实走通过，审计2636次字节一致，主街启用省5.43 MiB/帧。两次关闭和开启实帧为35.52／28.32／35.76 FPS，开启有约两次池释放等待/帧，候选未推广。原前台、22包及隔离档核验恢复。轻闪、稳定60 FPS及跨设备仍待。"
     }
   ],
   "blockers": [
