@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "从 T97 工作树运行 zsh .local/t97/warm-base/run.sh WarmBaseA1 0，同脚本 WarmBaseB 1 和 WarmBaseA2 0，核对实际长帧和连续工作帧。用逐帧真实视口验证压制接近900p的瞬时来回切换，并沿城门、主街、转镜核对过预算回退和原画质。持续60 FPS聚焦CPU提交和五附件几何。",
-      "checkpoint": "荣耀城门旧缓存命中重写下降但整段无稳定改善。新基模块保留候选368次逐字无差异、六个目标均命中。协会墙面逐帧A/B/A中固定900p回跳峰值0.19%，动态两轮16.38%及11.48%，峰值均邻近实际尺度变化。荣耀已回窗口亮度修正版主街，14个APK及逐文件存档验证。稳定60 FPS与跨设备仍待验收。"
+      "recovery": "从 T97 工作树运行 python3 .local/t97/warm-base/compare-gate.py、python3 .local/t97/dynres/stat-route.py 和 /opt/anaconda3/bin/python3 .local/t97/dynres/compare-wall.py DynA1 DynB DynA2 复算。继续参考 .local/t97/city-reuse3/cpu-next.json 及 .local/t97/street-retake/profile-budget.json，分解主街渲染提交与五附件几何。后续性能回切同时检查逐帧实际视口和画质。",
+      "checkpoint": "新预热六个运行期重写约由29降到5 ms，出城≥50 ms为3/1/5，持续约34 FPS。动态升档门槛试验中协会墙饰回跳2/0/2，主街短反转26/8/15，保持900p的帧占比70.89%/55.00%/80.98%，未纳入默认。荣耀已回窗口亮度修正版主街，15包APK和逐文件存档核对通过。稳定60 FPS与跨设备仍待验收。"
     }
   ],
   "blockers": [
