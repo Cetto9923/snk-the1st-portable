@@ -200,7 +200,7 @@ class ResidentStorageIntegrationTests(unittest.TestCase):
         self.assertIn('invalidate_range(address,bytes,"untracked");',lookup)
         self.assertIn('invalidate_range(address,bytes,"cpu_write");',lookup)
         build = block(source,
-            'void descriptors_build(Descriptors &out,Commands &commands,bool compute){')
+            'void descriptors_build(Descriptors &out,Commands &commands,bool compute,size_t total_elements,unsigned raw_dmode){')
         self.assertIn('std::shared_ptr<OwnedIndirectBuffer> producer_owner;',build)
         self.assertIn('producer_owner=resident_storage::create_producer_owner(',build)
         self.assertIn('if(producer_owner)b=out.keep(producer_owner->view);',build)
