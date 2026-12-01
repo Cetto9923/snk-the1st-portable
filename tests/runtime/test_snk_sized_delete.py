@@ -22,6 +22,7 @@ class SizedDeleteTests(unittest.TestCase):
 #include "snk_libcxx.h"
 #include "native_boundary.h"
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -33,9 +34,13 @@ struct guest_process {
 };
 static guest_process process;
 static guest_process *current_process;
+static guest_process *exclusive_process;
 static int calls[4], missing, boundary_failure, live[4], lookups;
 static unsigned char blocks[4];
 
+int nso_host_is_guest_memory(uintptr_t address) {
+    return address >= (uintptr_t)blocks && address < (uintptr_t)(blocks + sizeof(blocks));
+}
 uint32_t nso_find_symbol(const nso_module *module, const char *name) {
     assert(module == process.module);
     ++lookups;
@@ -45,6 +50,14 @@ uint32_t nso_find_symbol(const nso_module *module, const char *name) {
     if (!strcmp(name, "_ZdaPv")) return 3;
     if (!strcmp(name, "aligned_alloc")) return 4;
     assert(0);
+    return 0;
+}
+uint64_t nso_base(const nso_module *module) {
+    assert(module == process.module);
+    return 0;
+}
+size_t nso_image_size(const nso_module *module) {
+    assert(module == process.module);
     return 0;
 }
 uint64_t nso_symbol_value(const nso_module *module, uint32_t index) {

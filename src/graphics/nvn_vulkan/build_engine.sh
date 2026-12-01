@@ -53,7 +53,9 @@ engine/xbg_vertex.c
 nvn/nvn_tex.c
 tex/nvn_deswizzle.c
 xbg_host_bridge.c
+xbg_dirty.c
 nvn_vk_adapter.c
+../nvn_device/nvn_sha256.c
 "
 
 CXX_SOURCES="
@@ -90,7 +92,7 @@ done
 
 echo "LINK $lib"
 # shellcheck disable=SC2086
-"$CC" -shared -Wl,--no-undefined -o "$lib" $objects -lc++_static -lc++abi -lvulkan
+"$CC" -shared -Wl,--no-undefined -o "$lib" $objects -lc++_static -lc++abi -lvulkan -llog -lz
 
 echo "OK   $lib"
 ls -l "$lib"

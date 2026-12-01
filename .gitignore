@@ -27,5 +27,7 @@ __pycache__/
 *.zip
 *.zip.sha256
 *.idsig
+/data-manifest.json
+/release/data-manifest.json
 .env
 .env.*

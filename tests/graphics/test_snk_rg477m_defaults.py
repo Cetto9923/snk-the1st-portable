@@ -42,6 +42,7 @@ static struct { unsigned vendorID; } properties;
 namespace vcache {static bool enabled;}
 namespace storage_cache {static int mode;}
 static int defer_events;static bool tex_dirty,perf_frame_timed;
+static bool readback_retire_targeted;
 static unsigned slot_count,perf_sample;static uint64_t perf_timed_frames;
 static constexpr unsigned kMaxSlots=16;
 static constexpr bool nvn_dirty_since=false,nvn_dirty_tracked=false,nvn_dirty_protect=false,nvn_dirty_now=false;

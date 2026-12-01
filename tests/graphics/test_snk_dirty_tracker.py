@@ -9,7 +9,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 class DirtyTrackerTests(unittest.TestCase):
     def test_faults_host_reads_shared_pages_retirement_and_protection_races(self):
         source = (ROOT / 'src/runtime/hle/nso_host.c').read_text()
-        start = source.index('    // Kernel writes return EFAULT on tracked read-only pages')
+        start = source.index('    ssize_t n;', source.index(
+            'int32_t nso_host_fs_read_file('))
         end = source.index('    if (n < 0)', start)
         host_read = source[start:end]
         program = r'''
@@ -47,7 +48,12 @@ void xbg_wtrack_prepare(void *p,size_t n){(void)p;(void)n;++wtrack_prepares;}
 void end_with_errno(int lease) __attribute__((weak));
 void end_with_errno(int lease){xbg_dirty_write_end(lease);errno=EIO;}
 #define xbg_dirty_write_end end_with_errno
+typedef struct { ssize_t bytes; } nso_fs_read_scope;
+static void nso_fs_finish_read(void *opaque) {
+    (void)opaque;
+}
 static ssize_t host_read(int fd,void *buffer,size_t size,int64_t offset) {
+    nso_fs_read_scope scope = {0};
 ''' + host_read + r'''
     return n;
 }
@@ -165,6 +171,33 @@ int main(void) {
     memory[page-16]=92;
     xbg_dirty_remove(right);assert(!nvn_dirty_tracked(memory,1));
 
+    /* Live duplicate registration reuses one range and remove clears every
+       live alias, so resident publish cycles cannot leak tracker slots.
+       Measure against this probe's own baseline because earlier cases leave
+       unrelated tracker ranges live. */
+    unsigned char *probe=memory+page*5;
+    xbg_dirty_add(probe,page);
+    int probe_live,probe_used;uint64_t probe_adds;
+    nvn_dirty_slot_stats(&probe_live,&probe_used,&probe_adds);
+    for(unsigned i=0;i<2000;++i) {
+        xbg_dirty_add(probe,page);
+        nvn_dirty_protect(probe,1);
+        xbg_dirty_add(probe,page);
+        xbg_dirty_add(probe,page);
+        nvn_dirty_slot_stats(&live,&used,&adds);
+        assert(probe_used==used && probe_live==live);
+        stamp=nvn_dirty_now();
+        unsigned faults_before=atomic_load(&faults);
+        volatile unsigned char *target=probe;
+        *target=(unsigned char)i;
+        assert(probe[0]==(unsigned char)i);
+        assert(atomic_load(&faults)==faults_before+1);
+        assert(nvn_dirty_since(probe,1,stamp));
+        xbg_dirty_remove(probe);
+        nvn_dirty_slot_stats(&live,&used,&adds);
+        assert(probe_used==used && probe_live-1==live);
+    }
+
     xbg_dirty_add(memory,page);stamp=nvn_dirty_now();
     fail_protection=1;nvn_dirty_protect(memory,page);
     assert(!nvn_dirty_tracked(memory,1) && nvn_dirty_since(memory,1,stamp));
@@ -189,13 +222,15 @@ int main(void) {
             path = pathlib.Path(directory)
             (path / 'dirty.c').write_text(program)
             executable = path / 'dirty'
-            subprocess.run(['clang', '-std=c11', '-D_DARWIN_C_SOURCE', '-D_GNU_SOURCE',
-                            '-Wall', '-Wextra', '-Werror', '-pthread',
-                            '-fsanitize=address,undefined', '-I',
-                            str(ROOT / 'src/graphics/nvn_vulkan'), str(path / 'dirty.c'),
-                            '-o', str(executable)], check=True, capture_output=True)
-            result = subprocess.run([str(executable)], check=True, capture_output=True, timeout=30)
-            print(result.stderr.decode(), end='')
+            built = subprocess.run(['clang', '-std=c11', '-D_DARWIN_C_SOURCE', '-D_GNU_SOURCE',
+                                    '-Wall', '-Wextra', '-Werror', '-pthread',
+                                    '-fsanitize=address,undefined', '-I',
+                                    str(ROOT / 'src/graphics/nvn_vulkan'), str(path / 'dirty.c'),
+                                    '-o', str(executable)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            print(result.stderr, end='')
 
 
 if __name__ == '__main__':

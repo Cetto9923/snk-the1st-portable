@@ -1,5 +1,10 @@
+import pathlib
+import sys
 import struct
 import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 from scripts.graphics.compile_dumped_shaders import compute_metadata, localize_1618_scratch
 from scripts.graphics.build_ffrs_xgs import instructions

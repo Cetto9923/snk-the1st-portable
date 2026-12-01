@@ -30,6 +30,9 @@ void snk_hle_dump_allocators(void);
 /* Software keyboard (nn::swkbd) custom text bridge for Android UI. */
 void snk_swkbd_set_custom_text(const char *text);
 const char *snk_swkbd_get_custom_text(void);
+void snk_swkbd_set_request_handler(
+        int (*handler)(const char *initial_text, const char *guide_text,
+                       char *result_text, size_t result_capacity));
 
 #ifdef __cplusplus
 }

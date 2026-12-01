@@ -93,8 +93,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private int touchLx, touchLy, touchRx, touchRy;
     private TouchPad touchPad;
     private AlertDialog saveCardsDialog;
+    private AlertDialog softKeyboardDialog;
+    private long softKeyboardRequestId;
     private InputManager inputManager;
     private FrameLayout rootLayout;
+    private int menuRailPx;
     private LinearLayout setupView;
     private TextView setupText;
     private DataBundleInstaller dataInstaller;
@@ -562,6 +565,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private int lsId = -1, rsId = -1, menuId = -1;
         private int r3Id = -1, l3Id = -1;
         private float u, vw, vh, lsKx, lsKy, rsKx, rsKy;
+        private int safeInsetLeft, safeInsetRight, safeInsetTop, safeInsetBottom;
         private final Ctl[] ctls = new Ctl[15];
         private long pressed;
         private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -590,6 +594,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             ctls[13] = new Ctl("R3", T_BTN, 5, 0.8f, 0.55f);
             ctls[14] = new Ctl("L3", T_BTN, 4, 0.8f, 0.55f);
             for (int i = 0; i < menuItems.length; i++) menuItems[i] = new RectF();
+            setContentDescription("游戏功能菜单");
             setFocusable(false);
         }
 
@@ -650,13 +655,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             vw = w; vh = h; u = Math.min(w, h) / 15f;
             defaults();
             loadConfig();
-            float density = getResources().getDisplayMetrics().density;
-            // Keep the visible button in the upper-right margin while retaining a full touch target.
-            float menuRight = w - 8f * density;
-            float menuTop = 5f * density;
-            menuBtn.set(menuRight - 36f * density, menuTop, menuRight, menuTop + 22f * density);
-            menuHitTarget.set(menuRight - 44f * density, 0,
-                    Math.min(w, menuRight + 4f * density), Math.min(h, 48f * density));
+            updateMenuGeometry();
             float pw = Math.min(0.46f * w, 18f * u), ph = 8.2f * u;
             panel.set(w / 2f - pw / 2f, h / 2f - ph / 2f, w / 2f + pw / 2f, h / 2f + ph / 2f);
             opTrack.set(panel.left + 4.2f * u, panel.top + 2.6f * u - 0.15f * u, panel.right - 1.0f * u, panel.top + 2.6f * u + 0.15f * u);
@@ -680,6 +679,102 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 float iy = menuPanel.top + 0.55f * u + (i / 2) * spacing;
                 menuItems[i].set(ix, iy, ix + iw, iy + ih);
             }
+        }
+
+        @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+            int left = 0, top = 0, right = 0, bottom = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets gestures = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures());
+                Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars());
+                Insets cutout = insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
+                left = Math.max(Math.max(gestures.left, bars.left), cutout.left);
+                top = Math.max(Math.max(gestures.top, bars.top), cutout.top);
+                right = Math.max(Math.max(gestures.right, bars.right), cutout.right);
+                bottom = Math.max(Math.max(gestures.bottom, bars.bottom), cutout.bottom);
+            } else {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    Insets gestures = insets.getSystemGestureInsets();
+                    left = Math.max(left, gestures.left);
+                    top = Math.max(top, gestures.top);
+                    right = Math.max(right, gestures.right);
+                    bottom = Math.max(bottom, gestures.bottom);
+                }
+                left = Math.max(left, insets.getStableInsetLeft());
+                top = Math.max(top, insets.getStableInsetTop());
+                right = Math.max(right, insets.getStableInsetRight());
+                bottom = Math.max(bottom, insets.getStableInsetBottom());
+                if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                    left = Math.max(left, insets.getDisplayCutout().getSafeInsetLeft());
+                    top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
+                    right = Math.max(right, insets.getDisplayCutout().getSafeInsetRight());
+                    bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
+                }
+            }
+            if (left != safeInsetLeft || top != safeInsetTop ||
+                    right != safeInsetRight || bottom != safeInsetBottom) {
+                safeInsetLeft = left;
+                safeInsetTop = top;
+                safeInsetRight = right;
+                safeInsetBottom = bottom;
+                updateMenuGeometry();
+                invalidate();
+            }
+            return super.onApplyWindowInsets(insets);
+        }
+
+        private void updateMenuGeometry() {
+            if (vw <= 0f || vh <= 0f) return;
+            float density = getResources().getDisplayMetrics().density;
+            MenuSafeArea.SafeInsets mapped = MenuSafeArea.mapInsets(
+                    safeInsetLeft, safeInsetTop, safeInsetRight, safeInsetBottom,
+                    owner.reverseLandscape);
+            MenuSafeArea.Placement placement = MenuSafeArea.place(
+                    (int) vw, (int) vh, density, 0,
+                    mapped.left, mapped.top, mapped.right, mapped.bottom,
+                    owner.reverseLandscape);
+            int desiredRail = 0;
+            if (!placement.menuVisible) {
+                int fallbackRail = MenuSafeArea.requiredRailPx(density, mapped.right);
+                MenuSafeArea.Placement side = MenuSafeArea.place(
+                        (int) vw, (int) vh, density, fallbackRail,
+                        mapped.left, mapped.top, mapped.right, mapped.bottom,
+                        owner.reverseLandscape);
+                if (side.menuVisible) {
+                    placement = side;
+                    desiredRail = fallbackRail;
+                }
+            }
+            owner.updateMenuRail(desiredRail);
+            int actualRail = owner.currentMenuRailPx();
+            if (actualRail != desiredRail) {
+                placement = MenuSafeArea.place(
+                        (int) vw, (int) vh, density, actualRail,
+                        mapped.left, mapped.top, mapped.right, mapped.bottom,
+                        owner.reverseLandscape);
+            }
+            if (!placement.menuVisible) {
+                menuBtn.setEmpty();
+                menuHitTarget.setEmpty();
+            } else {
+                menuBtn.set(placement.visible.left, placement.visible.top,
+                        placement.visible.right, placement.visible.bottom);
+                menuHitTarget.set(placement.touch.left, placement.touch.top,
+                        placement.touch.right, placement.touch.bottom);
+                MenuSafeArea.requireClear(placement.content, placement.safeArea,
+                        placement.visible, placement.touch);
+            }
+            Log.i(TAG, "game_input menu_safe_area view=" + (int)vw + "x" + (int)vh
+                    + " insets=" + safeInsetLeft + "," + safeInsetTop + ","
+                    + safeInsetRight + "," + safeInsetBottom
+                    + " reverse=" + owner.reverseLandscape
+                    + " rail=" + actualRail
+                    + " content=[" + (int)placement.content.left + "," + (int)placement.content.top
+                    + "," + (int)placement.content.right + "," + (int)placement.content.bottom + "]"
+                    + " side=" + placement.sideRail
+                    + " visible=[" + (int)menuBtn.left + "," + (int)menuBtn.top
+                    + "," + (int)menuBtn.right + "," + (int)menuBtn.bottom + "]"
+                    + " touch=[" + (int)menuHitTarget.left + "," + (int)menuHitTarget.top
+                    + "," + (int)menuHitTarget.right + "," + (int)menuHitTarget.bottom + "]");
         }
 
         private File cfgFile() { File d = owner.getExternalFilesDir(null); return d == null ? null : new File(d, "touch-pad.cfg"); }
@@ -889,6 +984,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 invalidate();
                 return true;
             }
+            if (act == MotionEvent.ACTION_DOWN && shown && !editing &&
+                    !hitsInteractiveControl(e.getX(idx), e.getY(idx))) return false;
             if (!shown) return false;
             if (editing) return onEditTouch(e);
             if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
@@ -951,6 +1048,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return true;
         }
 
+        private boolean hitsInteractiveControl(float x, float y) {
+            for (int i = 0; i < 10; i++)
+                if (ctls[i].visible && hit(ctls[i], x, y)) return true;
+            Ctl dp = ctls[10], ls = ctls[11], rs = ctls[12], r3 = ctls[13], l3 = ctls[14];
+            if (dp.visible && Math.hypot(x - cxOf(dp), y - cyOf(dp)) <= hwOf(dp) * 1.1f) return true;
+            if (ls.visible && Math.hypot(x - cxOf(ls), y - cyOf(ls)) <= hwOf(ls) * 1.6f) return true;
+            if (rs.visible && Math.hypot(x - cxOf(rs), y - cyOf(rs)) <= hwOf(rs) * 1.6f) return true;
+            return (r3.visible && hit(r3, x, y)) || (l3.visible && hit(l3, x, y));
+        }
+
         private int col(int alpha) { return (Math.max(0, Math.min(255, Math.round(alpha * opacity))) << 24) | 0xFFFFFF; }
 
         @Override protected void onDraw(Canvas c) {
@@ -959,7 +1066,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             fill.setColor(menuOpen ? 0x50FFFFFF : 0x20FFFFFF);
             c.drawRoundRect(menuBtn, menuBtn.height() / 3f, menuBtn.height() / 3f, fill);
             c.drawRoundRect(menuBtn, menuBtn.height() / 3f, menuBtn.height() / 3f, line);
-            c.drawText("菜单", menuBtn.centerX(), menuBtn.centerY() + text.getTextSize() / 3f, text);
+            c.drawText("≡", menuBtn.centerX(), menuBtn.centerY() + text.getTextSize() / 3f, text);
             if (shown) {
                 text.setTextSize(0.65f * u);
                 for (int i = 0; i < ctls.length; i++) if (editing || ctls[i].visible) drawCtl(c, i);
@@ -1099,6 +1206,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onPause() {
         Log.i(TAG, "lifecycle onPause");
         resumed = false;
+        cancelActiveSoftKeyboard();
         guestWatchHandler.removeCallbacks(fpsUpdate);
         guestWatchHandler.removeCallbacks(guestWatch);
         guestWatchHandler.removeCallbacks(padShortcutDispatch);
@@ -1134,6 +1242,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             GameWindowNative.setDisplaySettings(requestedGameFps(), initHeight);
         }
         configureWindow();
+        menuRailPx = 0;
         if (selectedDeviceProfile.fixedPresentation) {
             surface_view = new AspectFitSurfaceView(this);
             surface_view.getHolder().setFixedSize(
@@ -1149,8 +1258,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         FrameLayout root = new FrameLayout(this);
         rootLayout = root;
         root.setBackgroundColor(0xFF000000);
-        root.addView(surface_view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        FrameLayout.LayoutParams surfaceParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.START | Gravity.CENTER_VERTICAL);
+        surfaceParams.rightMargin = menuRailPx;
+        root.addView(surface_view, surfaceParams);
         touchPad = new TouchPad(this);
         root.addView(touchPad, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         buildSetupView();
@@ -1161,7 +1273,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (inputManager != null) inputManager.registerInputDeviceListener(deviceListener, new Handler(Looper.getMainLooper()));
         surface_view.getHolder().addCallback(this);
         IntentFilter filter = new IntentFilter("org.snk.the1st.PAD_INPUT");
-        registerReceiver(padReceiver, filter, Context.RECEIVER_EXPORTED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(padReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(padReceiver, filter, android.Manifest.permission.DUMP, null);
+        }
     }
 
     private static final class AspectFitSurfaceView extends SurfaceView {
@@ -1173,6 +1289,26 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int width = Math.min(availableWidth, availableHeight * 16 / 9);
             setMeasuredDimension(width, width * 9 / 16);
         }
+    }
+
+    private int currentMenuRailPx() {
+        ViewGroup.LayoutParams params = surface_view == null ? null : surface_view.getLayoutParams();
+        return params instanceof FrameLayout.LayoutParams
+                ? ((FrameLayout.LayoutParams) params).rightMargin : 0;
+    }
+
+    private void updateMenuRail(int requestedPx) {
+        if (surface_view == null) return;
+        ViewGroup.LayoutParams raw = surface_view.getLayoutParams();
+        if (!(raw instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) raw;
+        int next = Math.max(0, requestedPx);
+        if (params.rightMargin == next
+                && params.gravity == (Gravity.START | Gravity.CENTER_VERTICAL)) return;
+        params.rightMargin = next;
+        params.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        menuRailPx = next;
+        surface_view.setLayoutParams(params);
     }
 
     private DeviceProfile deviceProfile() {
@@ -1877,6 +2013,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         boolean managed = dataInstaller != null && dataInstaller.managed && dataInstaller.root != null
                 && dataInstaller.root.getAbsolutePath().equals(game_dir);
         File files = managed ? dataInstaller.runtimeRoot : getExternalFilesDir(null);
+        File runtimeSaveRoot = SaveExporter.runtimeRoot(managed, getFilesDir(), files);
+        try {
+            if (runtimeSaveRoot != null) SaveRestorer.recoverInterrupted(runtimeSaveRoot);
+        } catch (IOException error) {
+            Log.e(TAG, "save recovery failed", error);
+            toast("无法恢复上一次还原的存档，请重试");
+            return;
+        }
         if (!GUEST_START.begin()) {
             int state = GUEST_START.get();
             guestStarted = state == GuestStartState.STARTING || state == GuestStartState.STARTED;
@@ -1897,7 +2041,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // Use one immutable path for both the runtime and the export UI. It is
         // also what the native loader derives when no root is passed, so export,
         // restore and quick-save always point at the directory the guest writes.
-        File runtimeSaveRoot = SaveExporter.runtimeRoot(managed, getFilesDir(), files);
         guestSaveExportRoot = runtimeSaveRoot;
         int prefHeight = selectedRenderHeight();
         runningRenderHeight = prefHeight;
@@ -1915,22 +2058,83 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     void openSoftKeyboardInput() {
+        openSoftKeyboardInput(null, null);
+    }
+
+    private void openSoftKeyboardInput(String requestedInitial, String requestedGuide) {
+        openSoftKeyboardInput(0, requestedInitial, requestedGuide);
+    }
+
+    private void openSoftKeyboardInput(long requestId, String requestedInitial,
+                                       String requestedGuide) {
+        if (softKeyboardDialog != null && softKeyboardDialog.isShowing()) {
+            if (requestId != 0) GameWindowNative.completeSwkbd(requestId, false, null);
+            return;
+        }
         final EditText input = new EditText(this);
         String current = GameWindowNative.getSwkbdText();
-        if (current == null || current.isEmpty()) current = "Estelle";
+        if (current == null || current.isEmpty()) {
+            current = requestedInitial == null ? "" : requestedInitial;
+        }
         input.setText(current);
         input.setSelection(current.length());
-        CheatMenu.showDialog(new AlertDialog.Builder(this)
+        String guide = requestedGuide == null || requestedGuide.isEmpty()
+                ? "设置游戏内请求软键盘时的输入内容（如主角名称、存档备注）："
+                : requestedGuide;
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        final AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("软件键盘输入 (nn::swkbd)")
-                .setMessage("设置游戏内请求软键盘时的输入内容（如主角名称、存档备注）：")
+                .setMessage(guide)
                 .setView(input)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("确定", (dialog, which) -> {
+                .setNegativeButton("取消", (ignored, which) ->
+                        finishSoftKeyboard(dialogRef[0], requestId, false, null))
+                .setPositiveButton("确定", (ignored, which) -> {
                     String text = input.getText().toString();
-                    GameWindowNative.setSwkbdText(text);
-                    toast("已设置软键盘文本: " + text);
-                    Log.i(TAG, "swkbd custom text set: " + text);
-                }));
+                    finishSoftKeyboard(dialogRef[0], requestId, true, text);
+                    toast("已提交软键盘文本: " + text);
+                    Log.i(TAG, "swkbd completed text=" + text);
+                })
+                .create();
+        dialogRef[0] = dialog;
+        softKeyboardDialog = dialog;
+        softKeyboardRequestId = requestId;
+        dialog.setOnCancelListener(ignored ->
+                finishSoftKeyboard(dialog, requestId, false, null));
+        dialog.setOnDismissListener(ignored ->
+                finishSoftKeyboard(dialog, requestId, false, null));
+        dialog.show();
+        CheatMenu.enableGamepad(dialog);
+    }
+
+    /** Called by the native swkbd HLE on the guest thread. */
+    static void requestSoftKeyboard(final long requestId, final String initial,
+                                    final String guide) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            GameActivity activity = currentActivity.get();
+            if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                activity.openSoftKeyboardInput(requestId, initial, guide);
+            } else {
+                GameWindowNative.completeSwkbd(requestId, false, null);
+            }
+        });
+    }
+
+    private void finishSoftKeyboard(AlertDialog dialog, long requestId,
+                                    boolean accepted, String text) {
+        if (dialog != softKeyboardDialog || requestId != softKeyboardRequestId) return;
+        softKeyboardDialog = null;
+        softKeyboardRequestId = 0;
+        GameWindowNative.completeSwkbd(requestId, accepted, text);
+    }
+
+    private void cancelActiveSoftKeyboard() {
+        AlertDialog dialog = softKeyboardDialog;
+        if (dialog == null) return;
+        long requestId = softKeyboardRequestId;
+        softKeyboardDialog = null;
+        softKeyboardRequestId = 0;
+        GameWindowNative.completeSwkbd(requestId, false, null);
+        dialog.dismiss();
     }
 
     private void exportSaves() {
@@ -2169,29 +2373,28 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     void loadSnapshot(File snap) {
-        File root = guestSaveExportRoot;
-        File[] files = snap == null ? null : snap.listFiles();
-        if (root == null || files == null) {
+        final File root = guestSaveExportRoot;
+        if (root == null || snap == null || !snap.isDirectory()) {
             showFlowMessage("恢复未完成", "找不到存档或备份目录，请重试。");
             return;
         }
-        int count = 0;
-        try {
-            for (File f : files) {
-                if (!f.isFile()) continue;
-                String name = f.getName();
-                if (name.equals("thumb.png") || name.equals("meta.txt")) continue;
-                copyFile(f, new File(root, name));
-                count++;
-            }
-            if (count == 0) throw new IOException("备份中没有存档文件");
-            if (saveCardsDialog != null) saveCardsDialog.dismiss();
-            showFlowMessage("备份已恢复，请读档生效", "已恢复 " + count + " 个存档文件。\n\n" + RELOAD_STEPS);
-            Log.i(TAG, "quick load: " + snap.getName() + " " + count + " files");
-        } catch (Exception e) {
-            Log.w(TAG, "quick load failed: " + e.getMessage());
-            showFlowMessage("恢复未完成", "已恢复 " + count + " 个文件，请重新选择该备份重试。\n" + e.getMessage());
-        }
+        toast("正在恢复存档备份…");
+        new Thread(() -> {
+            final SaveRestorer.Result result =
+                    SaveRestorer.restoreSnapshot(GameActivity.this, snap, root);
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (saveCardsDialog != null) saveCardsDialog.dismiss();
+                if (result.ok()) {
+                    showFlowMessage("备份已恢复，请读档生效",
+                            "已恢复 " + result.fileCount + " 个存档文件。\n\n" + RELOAD_STEPS);
+                    Log.i(TAG, "quick load: " + snap.getName() + " " + result.fileCount + " files");
+                } else {
+                    Log.w(TAG, "quick load failed: " + result.error);
+                    showFlowMessage("恢复未完成",
+                            "旧存档未被替换。请检查存储空间和备份后重试。\n" + result.error);
+                }
+            });
+        }, "snk-snapshot-restore").start();
     }
 
     private static final class SaveCardClick implements View.OnClickListener {
@@ -2416,6 +2619,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     @Override protected void onDestroy() {
         Log.i(TAG, "lifecycle onDestroy");
+        cancelActiveSoftKeyboard();
         try { unregisterReceiver(padReceiver); } catch (Throwable ignored) {}
         exitHandler.removeCallbacks(this);
         guestWatchHandler.removeCallbacks(fpsUpdate);

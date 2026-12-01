@@ -35,6 +35,7 @@ public final class GameWindowNative {
     public static native void setReverseLandscape(boolean reverse);
     public static native void setSwkbdText(String text);
     public static native String getSwkbdText();
+    public static native void completeSwkbd(long requestId, boolean accepted, String text);
     public static native int nativeGuestThreadState();
     public static native boolean hostExitReady(boolean request);
     /** Returns {present, pointer, width, height, format, generation}. */

@@ -71,6 +71,8 @@ struct {
 ''' + block(source, 'struct FrameTrace {') + ' frame_trace;\n' + block(source, 'void frame_trace_record(') + r'''
 static unsigned pace_calls;
 static uint64_t xbg_frame_pace(){++pace_calls;return 0;}
+static void release_stream_chunk_pool(){}
+static void release_readback_chunk_pool(){}
 static void present_boundary(){
     struct {uint64_t serial;} texture_value{7};auto *texture=&texture_value;
     struct {uint64_t last_write;} im{11};int r=0;

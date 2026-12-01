@@ -15,6 +15,9 @@
 #include "nvn_memory_pool.h"
 #include "nvn_sha256.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -211,10 +214,28 @@ extern int xbg_shader_control_key(const void *control_0x880, char out_hex17[17])
     fprintf(stderr, "[nvn] nvnProgramSetShaders: program=%p stage=%d ckey=%s content_key=%s code_len=%u ctrl_len=%zu\n",
             p->program, stage, ckey, p->stages[stage].key, code_length, control_length);
 
-    mkdir("/sdcard/SNK/shaders_dump", 0777);
-    char ctrl_path[128], code_path[128];
-    snprintf(ctrl_path, sizeof(ctrl_path), "/sdcard/SNK/shaders_dump/%s.control.bin", ckey);
-    snprintf(code_path, sizeof(code_path), "/sdcard/SNK/shaders_dump/%s.code.bin", ckey);
+    const char *base = getenv("FFRS_APP_FILES_DIR");
+    char directory[PATH_MAX], ctrl_path[PATH_MAX], code_path[PATH_MAX];
+    if (!base || snprintf(directory, sizeof directory, "%s/shaders_dump", base) >= (int)sizeof directory)
+        return 1;
+    if (mkdir(directory, 0700) != 0 && errno != EEXIST) return 1;
+    if (snprintf(ctrl_path, sizeof ctrl_path, "%s/%s.control.bin", directory, ckey) >= (int)sizeof ctrl_path ||
+        snprintf(code_path, sizeof code_path, "%s/%s.code.bin", directory, ckey) >= (int)sizeof code_path)
+        return 1;
+
+    // Preserve completed captures and bound persistent output across launches.
+    struct stat info;
+    if (stat(ctrl_path, &info) == 0 && stat(code_path, &info) == 0) return 1;
+    DIR *captures = opendir(directory);
+    if (!captures) return 1;
+    uint64_t bytes = (uint64_t)code_length + NVN_PROGRAM_CONTROL_SIZE;
+    struct dirent *entry;
+    while ((entry = readdir(captures)) != NULL) {
+        if (fstatat(dirfd(captures), entry->d_name, &info, 0) == 0 && S_ISREG(info.st_mode))
+            bytes += (uint64_t)info.st_size;
+    }
+    closedir(captures);
+    if (bytes > 32u * 1024u * 1024u) return 1;
     FILE *fc = fopen(ctrl_path, "wb");
     if (fc) { fwrite(p->stages[stage].control, 1, NVN_PROGRAM_CONTROL_SIZE, fc); fclose(fc); }
     FILE *fd = fopen(code_path, "wb");

@@ -100,6 +100,10 @@ typedef struct {
     uint32_t display_timing_enabled;
     uint32_t present_timing_active;
     uint32_t present_timing_id;
+    uint32_t display_timing_readback;
+    PFN_vkGetPastPresentationTimingGOOGLE get_past_presentation_timing;
+    unsigned long presentation_timing_records;
+    unsigned long presentation_timing_failures;
 #ifdef FFRS_HAVE_SWAPPY
     uint32_t swappy_failed;
 #endif
@@ -153,9 +157,10 @@ typedef struct {
 
 static void nvn_vulkan_schedule_present(nvn_vulkan_state *st, VkPresentInfoKHR *info,
                                         VkPresentTimesInfoGOOGLE *timing, VkPresentTimeGOOGLE *time) {
-    if (!st->present_timing_active || !xbg_desired_present_time_ns) return;
-    uint64_t desired_ns = xbg_desired_present_time_ns();
-    if (!desired_ns) return;
+    if (!st->present_timing_active && !st->display_timing_readback) return;
+    uint64_t desired_ns = xbg_desired_present_time_ns
+            ? xbg_desired_present_time_ns() : 0;
+    if (!st->display_timing_readback && !desired_ns) return;
     if (++st->present_timing_id == 0) ++st->present_timing_id;
     *time = (VkPresentTimeGOOGLE){ .presentID = st->present_timing_id, .desiredPresentTime = desired_ns };
     *timing = (VkPresentTimesInfoGOOGLE){
@@ -168,9 +173,44 @@ static void nvn_vulkan_schedule_present(nvn_vulkan_state *st, VkPresentInfoKHR *
     if (st->present_timing_id <= 4) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
-        fprintf(stderr, "[nvn] vulkan: present timing id=%u desired=%llu now=%llu\n",
+        fprintf(stderr, "[nvn] vulkan: present timing id=%u desired=%llu scheduled=%llu\n",
                 time->presentID, (unsigned long long)desired_ns,
                 (unsigned long long)now.tv_sec * 1000000000ull + (unsigned long long)now.tv_nsec);
+    }
+}
+
+static void nvn_vulkan_drain_presentation_timing(nvn_vulkan_state *st, const char *reason) {
+    if (!st || !st->get_past_presentation_timing || !st->swapchain) return;
+    uint32_t count = 0;
+    VkResult result = st->get_past_presentation_timing(
+            st->device, st->swapchain, &count, NULL);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+        st->presentation_timing_failures++;
+        fprintf(stderr, "[nvn] vulkan: presentation timing query count failed=%d reason=%s\n",
+                (int)result, reason);
+        return;
+    }
+    if (!count) return;
+    if (count > 32) count = 32;
+    VkPastPresentationTimingGOOGLE records[32];
+    result = st->get_past_presentation_timing(
+            st->device, st->swapchain, &count, records);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+        st->presentation_timing_failures++;
+        fprintf(stderr, "[nvn] vulkan: presentation timing query failed=%d reason=%s\n",
+                (int)result, reason);
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        st->presentation_timing_records++;
+        fprintf(stderr,
+                "[nvn] vulkan: presentation timing generation=%llu id=%u "
+                "desired=%llu actual=%llu earliest=%llu margin=%llu reason=%s\n",
+                (unsigned long long)st->window_generation, records[i].presentID,
+                (unsigned long long)records[i].desiredPresentTime,
+                (unsigned long long)records[i].actualPresentTime,
+                (unsigned long long)records[i].earliestPresentTime,
+                (unsigned long long)records[i].presentMargin, reason);
     }
 }
 
@@ -397,11 +437,13 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
     uint32_t extension_count = 0;
     VkExtensionProperties *available = NULL;
     VkResult extension_result = vkEnumerateDeviceExtensionProperties(st->physical, NULL, &extension_count, NULL);
-    if (extension_result == VK_SUCCESS && extension_count > 0) {
+    if ((extension_result == VK_SUCCESS || extension_result == VK_INCOMPLETE)
+            && extension_count > 0) {
         available = (VkExtensionProperties *)calloc(extension_count, sizeof(*available));
         if (available) {
             extension_result = vkEnumerateDeviceExtensionProperties(st->physical, NULL, &extension_count, available);
-            if (extension_result == VK_SUCCESS) for (uint32_t e=0;e<extension_count;e++) {
+            if (extension_result == VK_SUCCESS || extension_result == VK_INCOMPLETE)
+            for (uint32_t e=0;e<extension_count;e++) {
                 if (!strcmp(available[e].extensionName,VK_KHR_SWAPCHAIN_EXTENSION_NAME)) st->swapchain_supported=1;
                 if (!strcmp(available[e].extensionName,VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME)) mirror_extension_supported=VK_TRUE;
                 if (!strcmp(available[e].extensionName,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) push_desc_supported=VK_TRUE;
@@ -409,7 +451,8 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
                 if (!strcmp(available[e].extensionName,VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) display_timing_supported=VK_TRUE;
             }
 #ifdef FFRS_HAVE_SWAPPY
-            if (extension_result == VK_SUCCESS && ffrs_frame_pacing_requested() &&
+            if ((extension_result == VK_SUCCESS || extension_result == VK_INCOMPLETE)
+                && ffrs_frame_pacing_requested() &&
                 ffrs_frame_pacing_device_extensions(st->physical, extension_count, available) < 0)
                 st->swappy_failed = 1;
 #endif
@@ -501,6 +544,16 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
         VK_VERSION_MAJOR(st->api_version),VK_VERSION_MINOR(st->api_version));
     st->storage_image_write_enabled = st->enabled.shaderStorageImageWriteWithoutFormat ? 1 : 0;
     vkGetDeviceQueue(st->device, st->queue_family, 0, &st->queue);
+    if (st->display_timing_enabled) {
+        st->get_past_presentation_timing =
+                (PFN_vkGetPastPresentationTimingGOOGLE)vkGetDeviceProcAddr(
+                        st->device, "vkGetPastPresentationTimingGOOGLE");
+        st->display_timing_readback =
+                st->get_past_presentation_timing != NULL;
+        if (!st->display_timing_readback) {
+            fprintf(stderr, "[nvn] vulkan: presentation timing readback unavailable\n");
+        }
+    }
 
     device->backend_state = st;
     snprintf(device->description, sizeof(device->description),
@@ -1090,12 +1143,18 @@ static int nvn_vulkan_create_window_surface(nvn_device_state *device, void *nati
 #endif
     fprintf(stderr, "[nvn] window generation=%llu swapchain=%ux%u\n",
             (unsigned long long)window_generation, width, height);
-    st->present_timing_active = st->display_timing_enabled && present_mode == VK_PRESENT_MODE_FIFO_KHR;
+    st->present_timing_active = st->display_timing_enabled
+            && present_mode == VK_PRESENT_MODE_FIFO_KHR;
 #ifdef FFRS_HAVE_SWAPPY
-    if (ffrs_frame_pacing_active()) st->present_timing_active = 0;
+    if (ffrs_frame_pacing_active()) {
+        st->present_timing_active = 0;
+        st->display_timing_readback = 0;
+    }
 #endif
     st->present_timing_id = 0;
-    fprintf(stderr, "[nvn] vulkan: swapchain present timing active=%u\n", st->present_timing_active);
+    fprintf(stderr,
+            "[nvn] vulkan: swapchain present timing active=%u readback=%u presentMode=%d\n",
+            st->present_timing_active, st->display_timing_readback, (int)present_mode);
 
     fprintf(stderr, "[nvn] vulkan: created a surface and a swapchain for the platform window: "
                     "%ux%u, format %u, colorSpace %u, %u images, present mode %d\n",
@@ -1137,6 +1196,7 @@ static void nvn_vulkan_destroy_window_surface(nvn_device_state *device, void *su
     if (st->device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(st->device);
     }
+    nvn_vulkan_drain_presentation_timing(st, "teardown");
     /* The present path is given back before the swapchain and the surface
      * it belongs to. */
 #ifdef FFRS_HAVE_SWAPPY
@@ -1609,6 +1669,7 @@ static int nvn_vulkan_present_image(nvn_device_state *device, void *image, uint3
         return NVN_PRESENT_FAILED;
     }
     st->frames_presented++;
+    nvn_vulkan_drain_presentation_timing(st, "submit-and-present");
     return NVN_PRESENT_QUEUED;
 }
 
@@ -1770,6 +1831,7 @@ static int nvn_vulkan_submit_and_present(nvn_device_state *device, uint32_t inde
         return 0;
     }
     st->frames_presented++;
+    nvn_vulkan_drain_presentation_timing(st, "present-image");
 
     clock_gettime(CLOCK_MONOTONIC, &start);
     result = vkWaitForFences(st->device, 1, &st->fences[index], VK_TRUE, NVN_PRESENT_FENCE_TIMEOUT_NS);

@@ -22,22 +22,44 @@ class WritebackPrefixTests(unittest.TestCase):
 #include <array>
 #include <cassert>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 using VkDeviceSize=uint64_t;
 using VkCommandBuffer=int;
 struct Buffer {uint8_t *buffer=nullptr;uint64_t offset=0,size=0;void *mapped=nullptr;};
+struct OwnedIndirectBuffer {Buffer view;};
 struct Viewed {uint8_t *buffer;uint64_t begin,end;};
 struct Slot {bool recording=false,xview=false;int cmd=1;std::vector<Viewed> viewed;struct {std::vector<std::shared_ptr<void>> objects;}retire;};
 Slot slots[2];unsigned slot_index=1,xviews=0;
+struct Shader {std::string key;};
+struct State {Shader *shader[6]{};} state;
+struct {bool active=false,probe=false;} capture;
+bool provenance_file=false;int g_ui_moff=0;
 struct Pending {
     uint64_t addr,bytes;Buffer buffer;const void *slot;
     std::shared_ptr<void> indirect,owner;uint64_t trace_id=0,modified_bytes=0;
     bool snk_cull_metadata=false;const char *writer_key=nullptr;std::shared_ptr<void> snk_cull_patch;
+    std::shared_ptr<OwnedIndirectBuffer> resident_owner;uint64_t resident_slot_serial=0;
+    uint64_t resident_registry_generation=0,resident_baseline_stamp=0;
+    bool resident_invalidated=false;
 };
 std::vector<Pending> pending_writebacks;
 struct NVNcounterData {uint64_t a,b;};
 struct Report {uint64_t addr;};std::vector<Report> pending_reports;
+namespace xbg_resident_storage {
+constexpr uint64_t target_address=0x1000;
+constexpr uint64_t target_bytes=96;
+constexpr char target_writer_key[]="resident-writer";
+}
+namespace resident_storage {
+std::function<std::shared_ptr<OwnedIndirectBuffer>(uint64_t &)> create_producer_owner=
+    [](uint64_t &stamp)->std::shared_ptr<OwnedIndirectBuffer>{
+    stamp=0;
+    return {};
+};
+}
 struct Image{};bool image_alias=false;
 template<class F>void for_images_overlapping(uint64_t,uint64_t,F function){if(image_alias){Image image;function(image);}}
 struct VkBufferCopy {uint64_t srcOffset,dstOffset,size;};
@@ -70,11 +92,16 @@ void vkCmdCopyBuffer(int,uint8_t *source,uint8_t *target,unsigned count,const Vk
     assert(count==1 && !copy_pending);copy_pending=true;++copies;std::memcpy(target+copy->dstOffset,source+copy->srcOffset,copy->size);
 }
 Slot &recording_slot(){return slots[slot_index];}
-struct Descriptors {Buffer stored;Buffer *keep(Buffer value){stored=value;return &stored;}};
-Buffer descriptor_copy(Buffer view,uint64_t bytes){
+struct Descriptors {
+    Buffer stored;std::shared_ptr<OwnedIndirectBuffer> resident_owner;
+    uint64_t resident_address=0,resident_bytes=0,resident_baseline_stamp=0;
+    Buffer *keep(Buffer value){stored=value;return &stored;}
+};
+Descriptors descriptor_copy(Buffer view,uint64_t bytes,uint64_t base,bool compute=false){
     Descriptors out;Buffer *b;
 ''' + descriptor_copy + r'''
-    return *b;
+    out.stored=*b;
+    return out;
 }
 void trim(uint64_t address,uint64_t bytes){unsigned why=4;
 ''' + trim + r'''
@@ -103,7 +130,21 @@ int main(){
     assert(storage_writeback_overlay(address,96,merged));
     assert(!copy_pending && barriers==4);
     for(unsigned i=0;i<96;++i)assert(static_cast<uint8_t *>(merged.mapped)[i]==(i<88?3:i<92?7:9));
-    assert(slots[0].viewed.size()==1 && slots[0].viewed[0].begin==0 && slots[0].viewed[0].end==4 && slots[1].xview);
+    assert(slots[0].viewed.size()==3 && slots[1].xview);
+    assert(slots[0].viewed[0].begin==88 && slots[0].viewed[0].end==96);
+    assert(slots[0].viewed[1].begin==88 && slots[0].viewed[1].end==96);
+    assert(slots[0].viewed[2].begin==0 && slots[0].viewed[2].end==4);
+    pending_writebacks.clear();
+    slots[1].retire.objects.clear();
+    auto resident_write_owner=std::make_shared<OwnedIndirectBuffer>();
+    Pending resident_write{};
+    resident_write.addr=address;resident_write.bytes=96;
+    resident_write.buffer={gpu.data(),0,96,gpu.data()};resident_write.slot=&slots[0];
+    resident_write.resident_owner=resident_write_owner;
+    pending_writebacks.push_back(resident_write);
+    assert(storage_writeback_overlay(address,96,merged));
+    assert(slots[1].retire.objects.size()==1);
+    assert(slots[1].retire.objects[0]==resident_write_owner);
     pending_writebacks.clear();
     auto reset=[&](uint64_t modified=0){pending_writebacks={{address,96,{gpu.data(),0,96,gpu.data()},&slots[0],{},owner,0,modified}};};
     reset(88);trim(address,88);assert(pending_writebacks.empty());
@@ -125,10 +166,49 @@ int main(){
     // Both calls run inside one Commands operation, so perf.ops stays fixed.
     Buffer input{gpu.data(),0,96,gpu.data()};
     unsigned prior_barriers=barriers;
-    descriptor_copy(input,96);
+    auto ordinary=descriptor_copy(input,96,address);
+    assert(ordinary.resident_owner==nullptr);
     assert(!copy_pending && barriers==prior_barriers+1);
-    descriptor_copy(input,96);
+    descriptor_copy(input,96,address);
     assert(!copy_pending && barriers==prior_barriers+2);
+
+    // A resident producer reuses the previous pending view only as input.
+    // The current dispatch writes a fresh owner buffer, which is what the
+    // pending writeback publishes after its fence.
+    state.shader[5]=&*new Shader{"resident-writer"};
+    auto fresh=std::make_shared<OwnedIndirectBuffer>();
+    fresh->view=Buffer{destination.data(),2048,96,destination.data()+2048};
+    bool requested=false;
+    resident_storage::create_producer_owner=[&](uint64_t &stamp)->std::shared_ptr<OwnedIndirectBuffer>{
+        requested=true;
+        stamp=17;
+        return fresh;
+    };
+    auto resident=descriptor_copy(input,96,xbg_resident_storage::target_address,true);
+    assert(requested && fresh->view.mapped==destination.data()+2048);
+    assert(resident.resident_owner==fresh);
+    assert(resident.stored.buffer==fresh->view.buffer &&
+           resident.stored.mapped==fresh->view.mapped);
+    assert(reinterpret_cast<const void *>(resident.resident_owner.get())!=
+           reinterpret_cast<const void *>(owner.get()));
+
+    // If the fresh producer cannot be created, the old pending owner remains
+    // a copy source only. The new output must be an independent readback
+    // buffer and must not be eligible for resident publication.
+    resident_storage::create_producer_owner=
+        [](uint64_t &stamp)->std::shared_ptr<OwnedIndirectBuffer>{
+        stamp=0;
+        return {};
+    };
+    const unsigned before_fallback_copies=copies;
+    const unsigned before_fallback_allocations=allocations;
+    auto fallback=descriptor_copy(input,96,xbg_resident_storage::target_address,true);
+    assert(fallback.resident_owner==nullptr);
+    assert(fallback.stored.buffer==destination.data() &&
+           fallback.stored.mapped==destination.data()+256);
+    assert(copies==before_fallback_copies+1);
+    assert(allocations==before_fallback_allocations+1);
+    assert(!copy_pending);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -139,7 +219,8 @@ int main(){
                             str(path / 'prefix.cpp'), '-o', str(path / 'prefix')],
                            capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
-            subprocess.run([str(path / 'prefix')], check=True, capture_output=True)
+            ran = subprocess.run([str(path / 'prefix')], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
 
 
 if __name__ == '__main__':

@@ -59,6 +59,7 @@ typedef struct {
     _Atomic int state;
     _Atomic int device_changed;
     pthread_mutex_t mutex;
+    pthread_mutex_t stream_mutex;
     pthread_cond_t condition;
     pthread_t worker;
     pthread_t endpoint_worker;
@@ -192,27 +193,34 @@ static void scan_written(audio_output *out,const int16_t *pcm,uint64_t frames) {
 }
 static void log_stats(audio_output *out,const char *reason) {
 #if defined(__ANDROID__)
-    if(!out->stream){fprintf(stderr,"[audio] %s stream unavailable; worker retains queued PCM\n",reason);return;}
+    pthread_mutex_lock(&out->stream_mutex);
+    AAudioStream *stream=out->stream;
+    if(!stream){
+        pthread_mutex_unlock(&out->stream_mutex);
+        fprintf(stderr,"[audio] %s stream unavailable; worker retains queued PCM\n",reason);
+        return;
+    }
     fprintf(stderr,"[audio] PCM %s key=%p buffers=%llu released=%llu rejected=%llu submitted_frames=%llu written_frames=%llu nonzero=%llu samples=%llu peak=%u AAudio_state=%d device=%d xruns=%d stream_written=%lld played=%lld\n",
         reason,out->key,(unsigned long long)out->stats.appended_buffers,(unsigned long long)out->stats.released_buffers,
         (unsigned long long)out->stats.rejected_buffers,(unsigned long long)out->stats.submitted_frames,
         (unsigned long long)out->stats.frames_written,(unsigned long long)out->stats.nonzero_samples,
-        (unsigned long long)out->stats.samples_written,out->stats.peak,AAudioStream_getState(out->stream),
-        AAudioStream_getDeviceId(out->stream),AAudioStream_getXRunCount(out->stream),
-        (long long)AAudioStream_getFramesWritten(out->stream),(long long)AAudioStream_getFramesRead(out->stream));
+        (unsigned long long)out->stats.samples_written,out->stats.peak,AAudioStream_getState(stream),
+        AAudioStream_getDeviceId(stream),AAudioStream_getXRunCount(stream),
+        (long long)AAudioStream_getFramesWritten(stream),(long long)AAudioStream_getFramesRead(stream));
     int64_t position=0,presentation_ns=0;
-    aaudio_result_t timestamp_result=AAudioStream_getTimestamp(out->stream,CLOCK_MONOTONIC,&position,&presentation_ns);
+    aaudio_result_t timestamp_result=AAudioStream_getTimestamp(stream,CLOCK_MONOTONIC,&position,&presentation_ns);
     uint64_t observed_ns=audio_now_ns();
     fprintf(stderr,"[audio] presentation key=%p result=%d position_frames=%lld timestamp_ns=%lld observed_ns=%llu written_frames=%lld rate=%d fifo_frames=%u\n",
         out->key,timestamp_result,(long long)position,(long long)presentation_ns,
-        (unsigned long long)observed_ns,(long long)AAudioStream_getFramesWritten(out->stream),
-        AAudioStream_getSampleRate(out->stream),out->paced?ffrs_audio_fifo_size(&out->fifo):0);
+        (unsigned long long)observed_ns,(long long)AAudioStream_getFramesWritten(stream),
+        AAudioStream_getSampleRate(stream),out->paced?ffrs_audio_fifo_size(&out->fifo):0);
+    pthread_mutex_unlock(&out->stream_mutex);
 #else
     (void)out;(void)reason;
 #endif
 }
 #if defined(__ANDROID__)
-static aaudio_result_t open_aaudio_stream(audio_output *out) {
+static aaudio_result_t open_aaudio_stream_locked(audio_output *out) {
     if (out->stream) {
         AAudioStream_close(out->stream);
         out->stream = NULL;
@@ -277,9 +285,23 @@ static aaudio_result_t open_aaudio_stream(audio_output *out) {
     }
     return status;
 }
+static aaudio_result_t open_aaudio_stream(audio_output *out) {
+    pthread_mutex_lock(&out->stream_mutex);
+    aaudio_result_t status=open_aaudio_stream_locked(out);
+    pthread_mutex_unlock(&out->stream_mutex);
+    return status;
+}
+static aaudio_result_t open_aaudio_stream_and_start(audio_output *out) {
+    pthread_mutex_lock(&out->stream_mutex);
+    aaudio_result_t status=open_aaudio_stream_locked(out);
+    if(status==AAUDIO_OK && out->stream)
+        status=AAudioStream_requestStart(out->stream);
+    pthread_mutex_unlock(&out->stream_mutex);
+    return status;
+}
 /* requestStart/requestPause return before the stream has moved. Wait outside
  * the output mutex: a device-change callback only needs that lock to wake us. */
-static int aaudio_wait_until_started(AAudioStream *stream, const _Atomic int *running) {
+static int aaudio_wait_until_started_locked(AAudioStream *stream, const _Atomic int *running) {
     if(!stream || (running && !atomic_load(running))) return 0;
     aaudio_stream_state_t state = AAudioStream_getState(stream);
     if(state == AAUDIO_STREAM_STATE_DISCONNECTED || state == AAUDIO_STREAM_STATE_CLOSED ||
@@ -322,7 +344,13 @@ static int aaudio_wait_until_started(AAudioStream *stream, const _Atomic int *ru
        state == AAUDIO_STREAM_STATE_CLOSING) return -1;
     return (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) ? 1 : 0;
 }
-static int aaudio_pause_outside(AAudioStream *stream) {
+static int aaudio_wait_until_started(audio_output *out, const _Atomic int *running) {
+    pthread_mutex_lock(&out->stream_mutex);
+    int result=aaudio_wait_until_started_locked(out->stream,running);
+    pthread_mutex_unlock(&out->stream_mutex);
+    return result;
+}
+static int aaudio_pause_outside_locked(AAudioStream *stream) {
     if(!stream) return 0;
     aaudio_stream_state_t state = AAudioStream_getState(stream);
     if(state == AAUDIO_STREAM_STATE_PAUSED || state == AAUDIO_STREAM_STATE_PAUSING) return 1;
@@ -334,6 +362,17 @@ static int aaudio_pause_outside(AAudioStream *stream) {
         cur = AAudioStream_getState(stream);
     }
     return cur == AAUDIO_STREAM_STATE_PAUSED || cur == AAUDIO_STREAM_STATE_PAUSING;
+}
+static int aaudio_pause_outside(audio_output *out) {
+    pthread_mutex_lock(&out->stream_mutex);
+    int result=aaudio_pause_outside_locked(out->stream);
+    pthread_mutex_unlock(&out->stream_mutex);
+    return result;
+}
+static void aaudio_stop_if_current(audio_output *out,AAudioStream *expected) {
+    pthread_mutex_lock(&out->stream_mutex);
+    if(out->stream==expected)AAudioStream_requestStop(expected);
+    pthread_mutex_unlock(&out->stream_mutex);
 }
 static void audio_worker_identity(audio_output *out, const char *name) {
     int name_result = pthread_setname_np(pthread_self(), name);
@@ -455,6 +494,9 @@ static void *audio_transport_worker(void *argument) {
     audio_worker_identity(out, "ffrs-audio-out");
     pthread_mutex_lock(&out->mutex);
     while(!out->closing){
+        pthread_mutex_lock(&out->stream_mutex);
+        AAudioStream *current_stream=out->stream;
+        pthread_mutex_unlock(&out->stream_mutex);
         while(!out->closing){
             uint32_t have=ffrs_audio_fifo_size(&out->fifo);
             if(!atomic_load(&out->device_changed) && (!atomic_load(&out->state) || !have)){
@@ -474,33 +516,41 @@ static void *audio_transport_worker(void *argument) {
             break;
         }
         if(out->closing)break;
-        if(atomic_exchange(&out->device_changed,0) || !out->stream){
+        if(atomic_exchange(&out->device_changed,0) || !current_stream){
             out->backend_started=0;out->idle_silent=0;out->consecutive_silent_frames=0;invalid_writes=0;
             pthread_mutex_unlock(&out->mutex);
             open_aaudio_stream(out);
             pthread_mutex_lock(&out->mutex);
             if(out->closing)break;
             if(!atomic_load(&out->state))continue;
+            pthread_mutex_lock(&out->stream_mutex);
+            current_stream=out->stream;
+            pthread_mutex_unlock(&out->stream_mutex);
         }
-        if(out->stream && !out->backend_started){
+        if(current_stream && !out->backend_started){
+            pthread_mutex_lock(&out->stream_mutex);
             AAudioStream *starting=out->stream;
+            pthread_mutex_unlock(&out->stream_mutex);
             pthread_mutex_unlock(&out->mutex);
-            int started=aaudio_wait_until_started(starting,&out->state);
+            int started=aaudio_wait_until_started(out,&out->state);
             pthread_mutex_lock(&out->mutex);
             if(out->closing)break;
             if(!atomic_load(&out->state)){
                 out->backend_started=0;out->idle_silent=0;out->consecutive_silent_frames=0;invalid_writes=0;
-                if(out->stream==starting)AAudioStream_requestStop(starting);
+                aaudio_stop_if_current(out,starting);
                 continue;
             }
-            if(out->stream==starting && started<0){
+            pthread_mutex_lock(&out->stream_mutex);
+            int stream_is_starting=out->stream==starting;
+            pthread_mutex_unlock(&out->stream_mutex);
+            if(stream_is_starting && started<0){
                 out->backend_started=0;out->idle_silent=0;out->consecutive_silent_frames=0;invalid_writes=0;
                 atomic_store(&out->device_changed,1);
                 continue;
             }
-            if(out->stream==starting && started>0)out->backend_started=1;
+            if(stream_is_starting && started>0)out->backend_started=1;
         }
-        if(!out->stream || !out->backend_started){
+        if(!current_stream || !out->backend_started){
             uint64_t wake=audio_now_ns()+10000000ull;
             struct timespec when={(time_t)(wake/1000000000ull),(long)(wake%1000000000ull)};
             pthread_cond_timedwait(&out->condition,&out->mutex,&when);continue;
@@ -518,41 +568,51 @@ static void *audio_transport_worker(void *argument) {
                             (out->stats.nonzero_samples==0 && out->consecutive_silent_frames>=(uint64_t)out->rate));
         int leave_idle=!chunk_silent && out->idle_silent;
         if(enter_idle && !out->idle_silent){
+            pthread_mutex_lock(&out->stream_mutex);
             AAudioStream *pausing=out->stream;
+            pthread_mutex_unlock(&out->stream_mutex);
             pthread_mutex_unlock(&out->mutex);
-            int paused=aaudio_pause_outside(pausing);
+            int paused=aaudio_pause_outside(out);
             pthread_mutex_lock(&out->mutex);
             if(out->closing)break;
             if(!atomic_load(&out->state) || atomic_load(&out->device_changed)){
                 if(!atomic_load(&out->state)){out->backend_started=0;out->idle_silent=0;out->consecutive_silent_frames=0;invalid_writes=0;}
                 continue;
             }
-            if(out->stream==pausing && paused){
+            pthread_mutex_lock(&out->stream_mutex);
+            int stream_is_pausing=out->stream==pausing;
+            pthread_mutex_unlock(&out->stream_mutex);
+            if(stream_is_pausing && paused){
                 out->idle_silent=1;invalid_writes=0;
                 fprintf(stderr,"[audio] paced key=%p ch=%d entered idle silent mode (consecutive_silent=%llu); stream paused\n",
                         out->key,out->channels,(unsigned long long)out->consecutive_silent_frames);
             }
         }else if(leave_idle){
+            pthread_mutex_lock(&out->stream_mutex);
             AAudioStream *resuming=out->stream;
+            pthread_mutex_unlock(&out->stream_mutex);
             pthread_mutex_unlock(&out->mutex);
-            int started=aaudio_wait_until_started(resuming,&out->state);
+            int started=aaudio_wait_until_started(out,&out->state);
             pthread_mutex_lock(&out->mutex);
             if(out->closing)break;
             if(!atomic_load(&out->state) || atomic_load(&out->device_changed)){
                 if(!atomic_load(&out->state)){
                     out->backend_started=0;out->idle_silent=0;out->consecutive_silent_frames=0;invalid_writes=0;
-                    if(out->stream==resuming)AAudioStream_requestStop(resuming);
+                    aaudio_stop_if_current(out,resuming);
                 }
                 continue;
             }
-            if(out->stream==resuming && started<0){
+            pthread_mutex_lock(&out->stream_mutex);
+            int stream_is_resuming=out->stream==resuming;
+            pthread_mutex_unlock(&out->stream_mutex);
+            if(stream_is_resuming && started<0){
                 out->idle_silent=0;out->backend_started=0;out->consecutive_silent_frames=0;invalid_writes=0;
                 atomic_store(&out->device_changed,1);
                 fprintf(stderr,"[audio] paced key=%p ch=%d stream disconnected on resume; reopening\n",
                         out->key,out->channels);
                 continue;
             }
-            if(out->stream==resuming){
+            if(stream_is_resuming){
                 out->idle_silent=0;invalid_writes=0;
                 out->backend_started=started>0?1:0;
                 fprintf(stderr,"[audio] paced key=%p ch=%d audible sample detected; resumed from idle silent started=%d\n",
@@ -574,7 +634,7 @@ static void *audio_transport_worker(void *argument) {
             pthread_mutex_lock(&out->mutex);
             continue;
         }
-        if(!out->stream || !out->backend_started){
+        if(!current_stream || !out->backend_started){
             uint64_t wake=audio_now_ns()+2000000ull;
             struct timespec when={(time_t)(wake/1000000000ull),(long)(wake%1000000000ull)};
             pthread_cond_timedwait(&out->condition,&out->mutex,&when);continue;
@@ -584,11 +644,16 @@ static void *audio_transport_worker(void *argument) {
         apply_volume(scratch,(size_t)ask*out->channels,
             silent && silent[0]=='1' ? 0.0f : out->volume);
         out->transport_busy=1;uint64_t begin=audio_timing_begin(out);
-        AAudioStream *writing=out->stream;
         pthread_mutex_unlock(&out->mutex);
-        aaudio_result_t wrote=AAudioStream_write(writing,scratch,(int32_t)ask,100000000ll);
+        pthread_mutex_lock(&out->stream_mutex);
+        AAudioStream *writing=out->stream;
+        aaudio_result_t wrote=writing
+            ? AAudioStream_write(writing,scratch,(int32_t)ask,100000000ll)
+            : AAUDIO_ERROR_INVALID_STATE;
         aaudio_stream_state_t post_state = wrote == AAUDIO_ERROR_INVALID_STATE
-            ? AAudioStream_getState(writing) : AAUDIO_STREAM_STATE_UNINITIALIZED;
+            ? (writing ? AAudioStream_getState(writing) : AAUDIO_STREAM_STATE_UNINITIALIZED)
+            : AAUDIO_STREAM_STATE_UNINITIALIZED;
+        pthread_mutex_unlock(&out->stream_mutex);
         uint64_t end=begin?audio_now_ns():0;
         pthread_mutex_lock(&out->mutex);
         out->transport_busy=0;out->stats.write_calls++;
@@ -647,19 +712,24 @@ static void *audio_worker(void *argument) {
         uint64_t frames=buffer->bytes/(2u*out->channels);
         int16_t scratch[1024*8];
 
-        if (atomic_exchange(&out->device_changed, 0) || !out->stream) {
-            if (open_aaudio_stream(out) == AAUDIO_OK && out->stream) {
-                if (atomic_load(&out->state)) AAudioStream_requestStart(out->stream);
-            }
+        pthread_mutex_lock(&out->stream_mutex);
+        int have_stream=out->stream!=NULL;
+        pthread_mutex_unlock(&out->stream_mutex);
+        if (atomic_exchange(&out->device_changed, 0) || !have_stream) {
+            if (atomic_load(&out->state)) open_aaudio_stream_and_start(out);
         }
 
         while(position<frames && atomic_load(&out->state)) {
-            if (!out->stream) {
-                if (open_aaudio_stream(out) == AAUDIO_OK && out->stream) {
-                    if (atomic_load(&out->state)) AAudioStream_requestStart(out->stream);
-                }
+            pthread_mutex_lock(&out->stream_mutex);
+            have_stream=out->stream!=NULL;
+            pthread_mutex_unlock(&out->stream_mutex);
+            if (!have_stream) {
+                if (atomic_load(&out->state)) open_aaudio_stream_and_start(out);
             }
-            if (!out->stream) {
+            pthread_mutex_lock(&out->stream_mutex);
+            have_stream=out->stream!=NULL;
+            pthread_mutex_unlock(&out->stream_mutex);
+            if (!have_stream) {
                 uint64_t rem = frames - position;
                 struct timespec ts;
                 ts.tv_sec = (time_t)(rem / (uint64_t)out->rate);
@@ -683,7 +753,12 @@ static void *audio_worker(void *argument) {
             int64_t timeout_ns = 100000000ll; /* 100ms: generous for Bluetooth A2DP packet scheduling */
 
             uint64_t write_begin=audio_timing_begin(out);
-            aaudio_result_t wrote=AAudioStream_write(out->stream,pcm,ask,timeout_ns);
+            pthread_mutex_lock(&out->stream_mutex);
+            AAudioStream *writing=out->stream;
+            aaudio_result_t wrote=writing
+                ? AAudioStream_write(writing,pcm,ask,timeout_ns)
+                : AAUDIO_ERROR_INVALID_STATE;
+            pthread_mutex_unlock(&out->stream_mutex);
             uint64_t write_end=write_begin?audio_now_ns():0;
             pthread_mutex_lock(&out->mutex);out->stats.write_calls++;
             audio_timing_record(out,3,write_begin,write_end,wrote,(uint32_t)ask);
@@ -693,13 +768,14 @@ static void *audio_worker(void *argument) {
                 usleep(2000);
                 continue;
             } else if(wrote < 0) {
-                fprintf(stderr,"[audio] real AAudio write failed %d; device=%d\n", (int)wrote, AAudioStream_getDeviceId(out->stream));
+                fprintf(stderr,"[audio] real AAudio write failed %d; device=%d\n", (int)wrote,
+                        writing ? AAudioStream_getDeviceId(writing) : -1);
                 out->stats.errors++;
                 pthread_mutex_unlock(&out->mutex);
 
                 if (wrote == AAUDIO_ERROR_DISCONNECTED || atomic_exchange(&out->device_changed, 0)) {
-                    if (open_aaudio_stream(out) == AAUDIO_OK && out->stream) {
-                        if (atomic_load(&out->state)) AAudioStream_requestStart(out->stream);
+                    if (open_aaudio_stream_and_start(out) == AAUDIO_OK &&
+                        atomic_load(&out->state)) {
                         continue;
                     }
                 }
@@ -746,6 +822,8 @@ static uint32_t open_output_event(void *key,void *event,const void *parameter) {
     if(!rate)rate=48000;if(!channels)channels=2;
     if(rate<8000 || rate>192000 || channels>8)return 0x2a2;
     audio_output *out=calloc(1,sizeof(*out));if(!out)return 0x2a2;
+    pthread_mutex_init(&out->mutex,NULL);
+    pthread_mutex_init(&out->stream_mutex,NULL);
     atomic_init(&out->timing,NULL);
     out->key=key;out->event=event;out->rate=rate;out->channels=channels;out->volume=1.0f;
     pthread_mutex_lock(&audio_lock);
@@ -758,25 +836,56 @@ static uint32_t open_output_event(void *key,void *event,const void *parameter) {
     aaudio_result_t status=open_aaudio_stream(out);
     if(status!=AAUDIO_OK || !out->stream) {
         fprintf(stderr,"[audio] AudioOut refused: rate=%d channels=%u AAudio=%d\n",rate,channels,status);
-        if(out->stream)AAudioStream_close(out->stream);free(out);return 0x2a2;
+        pthread_mutex_lock(&out->stream_mutex);
+        if(out->stream)AAudioStream_close(out->stream);
+        pthread_mutex_unlock(&out->stream_mutex);
+        pthread_mutex_destroy(&out->stream_mutex);
+        pthread_mutex_destroy(&out->mutex);
+        free(out);
+        return 0x2a2;
     }
-    pthread_mutex_init(&out->mutex,NULL);
     pthread_condattr_t attr;pthread_condattr_init(&attr);
     int condition_error=out->paced?pthread_condattr_setclock(&attr,CLOCK_MONOTONIC):0;
     if(!condition_error)condition_error=pthread_cond_init(&out->condition,&attr);
     pthread_condattr_destroy(&attr);
-    if(condition_error){pthread_mutex_destroy(&out->mutex);AAudioStream_close(out->stream);free(out);return 0x2a2;}
+    if(condition_error){
+        pthread_mutex_lock(&out->stream_mutex);
+        if(out->stream)AAudioStream_close(out->stream);
+        out->stream=NULL;
+        pthread_mutex_unlock(&out->stream_mutex);
+        pthread_mutex_destroy(&out->stream_mutex);
+        pthread_mutex_destroy(&out->mutex);
+        free(out);
+        return 0x2a2;
+    }
     if(out->paced){
         int32_t size=AAudioStream_getBufferSizeInFrames(out->stream);
         uint64_t capacity=(uint64_t)(size>0?size:1920)*4u;
         if(capacity<(uint32_t)rate/2u)capacity=(uint32_t)rate/2u;
         if(capacity>(uint32_t)rate*2u){
-            pthread_cond_destroy(&out->condition);pthread_mutex_destroy(&out->mutex);
-            AAudioStream_close(out->stream);free(out);return 0x2a2;
+            pthread_cond_destroy(&out->condition);
+            pthread_mutex_lock(&out->stream_mutex);
+            if(out->stream)AAudioStream_close(out->stream);
+            out->stream=NULL;
+            pthread_mutex_unlock(&out->stream_mutex);
+            pthread_mutex_destroy(&out->stream_mutex);
+            pthread_mutex_destroy(&out->mutex);
+            free(out);
+            return 0x2a2;
         }
         out->fifo=(ffrs_audio_fifo){.capacity=(uint32_t)capacity,.channels=(uint32_t)channels};
         out->fifo.pcm=calloc((size_t)capacity*channels,sizeof(int16_t));
-        if(!out->fifo.pcm){pthread_cond_destroy(&out->condition);pthread_mutex_destroy(&out->mutex);AAudioStream_close(out->stream);free(out);return 0x2a2;}
+        if(!out->fifo.pcm){
+            pthread_cond_destroy(&out->condition);
+            pthread_mutex_lock(&out->stream_mutex);
+            if(out->stream)AAudioStream_close(out->stream);
+            out->stream=NULL;
+            pthread_mutex_unlock(&out->stream_mutex);
+            pthread_mutex_destroy(&out->stream_mutex);
+            pthread_mutex_destroy(&out->mutex);
+            free(out);
+            return 0x2a2;
+        }
         int32_t burst=AAudioStream_getFramesPerBurst(out->stream);
         out->warmup_frames=(uint32_t)(burst>0?burst:rate/100);
         if(out->warmup_frames>out->fifo.capacity)out->warmup_frames=out->fifo.capacity;
@@ -792,7 +901,16 @@ static uint32_t open_output_event(void *key,void *event,const void *parameter) {
     if(thread_error) {
         if(worker_started){pthread_mutex_lock(&out->mutex);out->closing=1;pthread_cond_broadcast(&out->condition);pthread_mutex_unlock(&out->mutex);pthread_join(out->worker,NULL);}
         pthread_mutex_lock(&audio_lock);if(slot>=0)outputs[slot]=NULL;pthread_mutex_unlock(&audio_lock);
-        AAudioStream_close(out->stream);pthread_cond_destroy(&out->condition);pthread_mutex_destroy(&out->mutex);free(out->fifo.pcm);free(out);return 0x2a2;
+        pthread_mutex_lock(&out->stream_mutex);
+        if(out->stream)AAudioStream_close(out->stream);
+        out->stream=NULL;
+        pthread_mutex_unlock(&out->stream_mutex);
+        pthread_cond_destroy(&out->condition);
+        pthread_mutex_destroy(&out->stream_mutex);
+        pthread_mutex_destroy(&out->mutex);
+        free(out->fifo.pcm);
+        free(out);
+        return 0x2a2;
     }
     if(event)nso_host_os_bind_system_event(event);
     strcpy((char*)key+16,"AAudioDefaultOutput");
@@ -821,10 +939,15 @@ static uint32_t start_output(void *key) {
             out->endpoint_start_ns=audio_now_ns();out->sample_clock=(ffrs_audio_sample_clock){0};
         }
         atomic_store(&out->state,1);mirror_output(out);log_stats(out,"start");
-        pthread_cond_broadcast(&out->condition);pthread_mutex_unlock(&out->mutex);return 0;
+        pthread_cond_broadcast(&out->condition);pthread_mutex_unlock(&out->mutex);
+        return 0;
     }
 #if defined(__ANDROID__)
-    if(AAudioStream_requestStart(out->stream)!=AAUDIO_OK)return 0x2a2;
+    pthread_mutex_lock(&out->stream_mutex);
+    aaudio_result_t start_status = out->stream
+            ? AAudioStream_requestStart(out->stream) : AAUDIO_ERROR_INVALID_STATE;
+    pthread_mutex_unlock(&out->stream_mutex);
+    if(start_status!=AAUDIO_OK)return 0x2a2;
 #endif
     atomic_store(&out->state,1);mirror_output(out);
     pthread_mutex_lock(&out->mutex);log_stats(out,"start");pthread_cond_broadcast(&out->condition);pthread_mutex_unlock(&out->mutex);return 0;
@@ -834,9 +957,14 @@ static void stop_output(void *key) {
     atomic_store(&out->state,0);
     if(out->paced){
         pthread_mutex_lock(&out->mutex);pthread_cond_broadcast(&out->condition);
+        pthread_mutex_unlock(&out->mutex);
 #if defined(__ANDROID__)
-        if(out->stream)AAudioStream_requestStop(out->stream);
+        pthread_mutex_lock(&out->stream_mutex);
+        AAudioStream *stopping = out->stream;
+        if(stopping)AAudioStream_requestStop(stopping);
+        pthread_mutex_unlock(&out->stream_mutex);
 #endif
+        pthread_mutex_lock(&out->mutex);
         while(out->busy || out->transport_busy)pthread_cond_wait(&out->condition,&out->mutex);
         out->fifo.read=out->fifo.write=0;out->sample_clock=(ffrs_audio_sample_clock){0};out->backend_started=0;out->warmup_deadline_ns=0;
         out->idle_silent=0;out->consecutive_silent_frames=0;
@@ -846,7 +974,10 @@ static void stop_output(void *key) {
         return;
     }
 #if defined(__ANDROID__)
-    AAudioStream_requestStop(out->stream);
+    pthread_mutex_lock(&out->stream_mutex);
+    AAudioStream *stopping = out->stream;
+    if(stopping)AAudioStream_requestStop(stopping);
+    pthread_mutex_unlock(&out->stream_mutex);
 #endif
     pthread_mutex_lock(&out->mutex);
     while(out->busy)pthread_cond_wait(&out->condition,&out->mutex);
@@ -862,11 +993,14 @@ static void close_output(void *key) {
     log_stats(out,"close");if(out->capture){fclose(out->capture);out->capture=NULL;}
     {audio_timing *t=atomic_exchange(&out->timing,NULL);if(t)munmap(t,sizeof(*t));}
 #if defined(__ANDROID__)
-    AAudioStream_close(out->stream);
+    pthread_mutex_lock(&out->stream_mutex);
+    if(out->stream)AAudioStream_close(out->stream);
+    out->stream=NULL;
+    pthread_mutex_unlock(&out->stream_mutex);
 #endif
     fprintf(stderr,"[audio] AudioOut closed key=%p real_frames_written=%llu\n",key,(unsigned long long)out->frames_written);
     pthread_mutex_lock(&audio_lock);for(int i=0;i<8;i++)if(outputs[i]==out)outputs[i]=NULL;pthread_mutex_unlock(&audio_lock);
-    pthread_cond_destroy(&out->condition);pthread_mutex_destroy(&out->mutex);free(out->fifo.pcm);free(out);
+    pthread_cond_destroy(&out->condition);pthread_mutex_destroy(&out->stream_mutex);pthread_mutex_destroy(&out->mutex);free(out->fifo.pcm);free(out);
 }
 static int get_rate(const void *key) {audio_output *out=find_output(key);return out?out->rate:0;}
 static int get_channels(const void *key) {audio_output *out=find_output(key);return out?out->channels:0;}
@@ -924,11 +1058,19 @@ static audio_buffer *released_buffer(void *key) {
 }
 int ffrs_audio_get_stats(const void *key,struct ffrs_audio_stats *stats,size_t bytes) {
     if(!stats||bytes!=sizeof(*stats))return -1;audio_output *out=find_output(key);if(!out)return -1;
-    pthread_mutex_lock(&out->mutex);*stats=out->stats;stats->sample_rate=out->rate;stats->channels=out->channels;stats->running=atomic_load(&out->state);
+    pthread_mutex_lock(&out->mutex);
+    *stats=out->stats;stats->sample_rate=out->rate;stats->channels=out->channels;stats->running=atomic_load(&out->state);
+    pthread_mutex_unlock(&out->mutex);
 #if defined(__ANDROID__)
-    stats->aaudio_state=AAudioStream_getState(out->stream);stats->device_id=AAudioStream_getDeviceId(out->stream);stats->xruns=AAudioStream_getXRunCount(out->stream);
+    pthread_mutex_lock(&out->stream_mutex);
+    if(out->stream) {
+        stats->aaudio_state=AAudioStream_getState(out->stream);
+        stats->device_id=AAudioStream_getDeviceId(out->stream);
+        stats->xruns=AAudioStream_getXRunCount(out->stream);
+    }
+    pthread_mutex_unlock(&out->stream_mutex);
 #endif
-    pthread_mutex_unlock(&out->mutex);return 0;
+    return 0;
 }
 int ffrs_audio_set_diagnostics(const char *directory) {
     struct stat st;if(directory&&(directory[0]!='/'||strlen(directory)>=sizeof(diagnostic_directory)||stat(directory,&st)||!S_ISDIR(st.st_mode)))return -1;

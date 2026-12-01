@@ -41,6 +41,7 @@ extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #include "xbg_writeback_policy.h"
 #include "xbg_writeback_audit.h"
 #include "xbg_interval_index.h"
+#include "xbg_resident_storage.h"
 #include "xbg_warm_flush.h"
 #include "xbg_memory_pressure.h"
 #include "xbg_event_retire.h"
@@ -76,6 +77,8 @@ __attribute__((weak)) void nvn_bridge_get_stats(uint64_t *objects,uint64_t *rege
 // The HLE's write-protect dirty-page tracker over the guest memory pools (dm/gfx/nvn/nvn_dirty.c). Weak: hosts and tests
 // without it simply do not get the cross-frame vertex/index cache.
 __attribute__((weak)) int nvn_dirty_tracked(const void *addr,size_t len);
+__attribute__((weak)) void xbg_dirty_add(const void *addr,size_t len);
+__attribute__((weak)) void xbg_dirty_remove(const void *addr);
 __attribute__((weak)) void nvn_dirty_protect(const void *addr,size_t len);
 __attribute__((weak)) uint64_t nvn_dirty_now(void);
 __attribute__((weak)) int nvn_dirty_since(const void *addr,size_t len,uint64_t stamp);
@@ -128,6 +131,7 @@ extern "C" __attribute__((weak)) int xbg_host_command_callback(cmd_t *c,size_t n
 // storage writeback.
 extern "C" __attribute__((weak)) int nvn_pool_flags(const void *addr,size_t len);
 extern "C" __attribute__((weak)) void *nvn_memory_pool_resolve_address(uint64_t address,size_t *available);
+extern "C" __attribute__((weak)) int nvn_memory_pool_range_info(uint64_t address,size_t bytes,uint64_t *base,uint64_t *pool_bytes,uint32_t *flags);
 // 真全屏界面下移（同 nvn_mtl.m 的 g_ui_rect_fn / ui_mat_patch；鸿蒙平台层登记，其他平台不登记 = 一切照旧）：屏幕比 16:9 窄时宿主把界面按 16:9
 // 摆在画面底部（dm/host/dm_uiscreen.c），前端登记界面矩形的纵向位置与高（画面高的比例）；界面绘制（4 顶点、2 个属性、顶点 20 字节）的投影矩阵加纵向偏移、
 // 剪裁跟着下移，盖满整个界面矩形的无贴图块（开面板压暗、转场黑幕）视口纵向放大到整个画面。
@@ -1075,6 +1079,12 @@ bool ordered_clear_device(const char *model, const VkPhysicalDeviceProperties &g
            (std::strcmp(model, "25098PN5AC") == 0 &&
             gpu.deviceID == 0x44050a31 && gpu.driverVersion == 0x8034a02c);
 }
+bool honor_inline_device(const char *model, const VkPhysicalDeviceProperties &gpu) {
+    return model && std::strcmp(model, "ROD2-W69") == 0 &&
+           gpu.vendorID == 0x5143 && gpu.deviceID == 0x43030b00 &&
+           gpu.driverVersion == 0x802fa02e &&
+           std::strcmp(gpu.deviceName, "Adreno (TM) 735") == 0;
+}
 bool vivo_requires_direct_indexed(const VkPhysicalDeviceProperties &gpu) {
 #ifdef __ANDROID__
     if (gpu.vendorID != 0x5143 || gpu.deviceID != 0x07030002 ||
@@ -1092,7 +1102,8 @@ bool vivo_requires_direct_indexed(const VkPhysicalDeviceProperties &gpu) {
 }
 struct GpuIndexedArgs {std::shared_ptr<OwnedIndirectBuffer> owned;VkDeviceSize offset=0;size_t index_bytes=0;};
 // owner denotes an independent allocation, never a view into the slot arena.
-struct PendingWriteback {uint64_t addr,bytes;Buffer buffer;const void *slot;std::shared_ptr<IndirectTemplateBatch> indirect;std::shared_ptr<void> owner;uint64_t trace_id=0,modified_bytes=0;bool snk_cull_metadata=false;const char *writer_key=nullptr;std::shared_ptr<const XbgCullMetadataPatch> snk_cull_patch;};
+struct PendingWriteback {uint64_t addr,bytes;Buffer buffer;const void *slot;std::shared_ptr<IndirectTemplateBatch> indirect;std::shared_ptr<void> owner;uint64_t trace_id=0,modified_bytes=0;bool snk_cull_metadata=false;const char *writer_key=nullptr;std::shared_ptr<const XbgCullMetadataPatch> snk_cull_patch;
+    std::shared_ptr<OwnedIndirectBuffer> resident_owner;uint64_t resident_slot_serial=0,resident_registry_generation=0,resident_baseline_stamp=0;bool resident_invalidated=false;};
 // Default-off CPU metadata only. The ring bounds memory independently of scene
 // duration. No GPU mapping, synchronization, or command recording is added.
 struct IndirectTraceOrigin {
@@ -2079,8 +2090,9 @@ bool pending_view(uint64_t address,uint64_t bytes,VkDeviceSize align,Buffer &out
     auto &pv=perf.pv;
     const bool storage=snap_site==3;
     pv.total.add(bytes);
-    if(!slots[slot_index].recording && std::any_of(pending_writebacks.begin(),pending_writebacks.end(),[](const PendingWriteback &w){return bool(w.owner);}))recording_slot();
+    if(!slots[slot_index].recording && std::any_of(pending_writebacks.begin(),pending_writebacks.end(),[](const PendingWriteback &w){return bool(w.owner) || bool(w.resident_owner);}))recording_slot();
     for(auto w=pending_writebacks.rbegin();w!=pending_writebacks.rend();++w){
+        if(w->resident_invalidated)continue;
         if(!(address<w->addr+w->bytes && address+bytes>w->addr))continue;
         if(address<w->addr || address+bytes>w->addr+w->bytes){
             pv.partial.add(bytes);
@@ -2115,8 +2127,10 @@ bool pending_view(uint64_t address,uint64_t bytes,VkDeviceSize align,Buffer &out
         out=w->buffer;out.offset+=delta;out.mapped=static_cast<uint8_t*>(out.mapped)+delta;out.size=bytes;++perf.pending_views;
         pv.ok_bytes+=bytes;
         pv.storage_ok+=storage;
-        if(w->owner)slots[slot_index].retire.objects.push_back(w->owner);
-        if(!w->owner && w->slot!=&slots[slot_index]){++xviews;slots[slot_index].xview=true;
+        std::shared_ptr<void> retained=w->owner;
+        if(!retained && w->resident_owner)retained=w->resident_owner;
+        if(retained)slots[slot_index].retire.objects.push_back(std::move(retained));
+        if(!retained && w->slot!=&slots[slot_index]){++xviews;slots[slot_index].xview=true;
             const_cast<Slot*>(static_cast<const Slot*>(w->slot))->viewed.push_back({out.buffer,out.offset,out.offset+bytes});
             static unsigned n=0;if(n++<24)xbg_logf("NVN XVIEW frame=%llu addr=%#llx bytes=%llu writeback=%#llx+%llu",(unsigned long long)stats.presents.load(),(unsigned long long)address,(unsigned long long)bytes,(unsigned long long)w->addr,(unsigned long long)w->bytes);}
         return true;
@@ -2448,9 +2462,227 @@ bool snapshot(uint64_t address,size_t bytes,Buffer &out){
     out=pick->owner->view;return true;
 }
 }
+namespace resident_storage {
+int mode=0;bool exact_device=false;
+uint64_t publishes=0,hits=0,invalidations=0,cpu_fallbacks=0;
+using Registry=xbg_resident_storage::Registry<OwnedIndirectBuffer,Buffer>;
+Registry registry;
+uint64_t target_pool_base=0,target_pool_bytes=0;
+
+bool enabled(){return mode && exact_device;}
+bool target_alignment(VkDeviceSize align){
+    return align<=1 || xbg_resident_storage::target_address%align==0;
+}
+bool target_pool_ok(){
+    if(!nvn_memory_pool_range_info){
+        static unsigned logged=0;
+        if(logged++<8)xbg_logf(
+            "RESIDENT_STORAGE_POOL rejected=no_range_query addr=%#llx bytes=%llu",
+            (unsigned long long)xbg_resident_storage::target_address,
+            (unsigned long long)xbg_resident_storage::target_bytes);
+        return false;
+    }
+    uint64_t base=0,bytes=0;uint32_t flags=0;
+    if(!nvn_memory_pool_range_info(xbg_resident_storage::target_address,
+            size_t(xbg_resident_storage::target_bytes),&base,&bytes,&flags)){
+        static unsigned logged=0;
+        if(logged++<8)xbg_logf(
+            "RESIDENT_STORAGE_POOL rejected=not_contained addr=%#llx bytes=%llu",
+            (unsigned long long)xbg_resident_storage::target_address,
+            (unsigned long long)xbg_resident_storage::target_bytes);
+        return false;
+    }
+    constexpr uint32_t expected=0xa2u;
+    constexpr uint32_t cpu_no_access=0x1u,gpu_no_access=0x8u;
+    if(flags!=expected || (flags&(cpu_no_access|gpu_no_access))){
+        static unsigned logged=0;
+        if(logged++<8)xbg_logf(
+            "RESIDENT_STORAGE_POOL rejected=flags addr=%#llx bytes=%llu base=%#llx "
+            "pool_bytes=%llu flags=%#x expected=%#x",
+            (unsigned long long)xbg_resident_storage::target_address,
+            (unsigned long long)xbg_resident_storage::target_bytes,
+            (unsigned long long)base,(unsigned long long)bytes,flags,expected);
+        return false;
+    }
+    if(base!=target_pool_base || bytes!=target_pool_bytes)
+        xbg_logf("RESIDENT_STORAGE_POOL accepted addr=%#llx bytes=%llu base=%#llx "
+            "pool_bytes=%llu flags=%#x",
+            (unsigned long long)xbg_resident_storage::target_address,
+            (unsigned long long)xbg_resident_storage::target_bytes,
+            (unsigned long long)base,(unsigned long long)bytes,flags);
+    target_pool_base=base;
+    target_pool_bytes=bytes;
+    return true;
+}
+bool no_alias();
+void invalidate_range(uint64_t address,uint64_t bytes,const char *reason);
+bool no_pending_writer(const PendingWriteback *except=nullptr){
+    for(const auto &write:pending_writebacks)
+        if(&write!=except && xbg_wb_overlaps(xbg_resident_storage::target_address,
+                xbg_resident_storage::target_bytes,write.addr,write.bytes))return false;
+    return true;
+}
+bool establish_clean_baseline(uint64_t &stamp){
+    if(!xbg_dirty_add || !xbg_dirty_remove || !nvn_dirty_tracked || !nvn_dirty_protect ||
+       !nvn_dirty_now || !nvn_dirty_since)return false;
+    void *address=reinterpret_cast<void*>(uintptr_t(xbg_resident_storage::target_address));
+    xbg_dirty_add(address,size_t(xbg_resident_storage::target_bytes));
+    nvn_dirty_protect(address,size_t(xbg_resident_storage::target_bytes));
+    stamp=nvn_dirty_now();
+    if(!nvn_dirty_tracked(address,size_t(xbg_resident_storage::target_bytes)) ||
+       nvn_dirty_since(address,size_t(xbg_resident_storage::target_bytes),stamp))return false;
+    return true;
+}
+std::shared_ptr<OwnedIndirectBuffer> create_producer_owner(uint64_t &baseline_stamp){
+    baseline_stamp=0;
+    if(!enabled() || !target_alignment(1) || !target_pool_ok() || !no_alias() ||
+       !no_pending_writer() || !establish_clean_baseline(baseline_stamp)){++cpu_fallbacks;return {};}
+    const void *source=reinterpret_cast<const void*>(uintptr_t(xbg_resident_storage::target_address));
+    auto owner=std::make_shared<OwnedIndirectBuffer>(size_t(xbg_resident_storage::target_bytes));
+    evguard::EngineRead read(source,size_t(xbg_resident_storage::target_bytes));
+    std::memcpy(owner->view.mapped,source,size_t(xbg_resident_storage::target_bytes));
+    owner->view.flush();
+    if(nvn_dirty_since(source,size_t(xbg_resident_storage::target_bytes),baseline_stamp)){
+        baseline_stamp=0;
+        ++cpu_fallbacks;
+        return {};
+    }
+    xbg_logf("RESIDENT_STORAGE_CREATE addr=%#llx bytes=%llu producer_slot=%llu",
+        (unsigned long long)xbg_resident_storage::target_address,
+        (unsigned long long)xbg_resident_storage::target_bytes,
+        (unsigned long long)slots[slot_index].generation);
+    return owner;
+}
+bool publish(PendingWriteback &write){
+    if(!write.resident_owner || write.resident_invalidated || write.modified_bytes || !enabled() ||
+       write.addr!=xbg_resident_storage::target_address ||
+       write.bytes!=xbg_resident_storage::target_bytes ||
+       write.resident_slot_serial!=static_cast<const Slot*>(write.slot)->generation ||
+       !write.writer_key || std::strcmp(write.writer_key,xbg_resident_storage::target_writer_key) ||
+       !no_alias() || !no_pending_writer(&write))return false;
+    uint64_t baseline_stamp=0;
+    if(!establish_clean_baseline(baseline_stamp))return false;
+    const void *guest=reinterpret_cast<const void*>(uintptr_t(write.addr));
+    {
+        evguard::EngineRead read(guest,size_t(write.bytes));
+        if(std::memcmp(guest,write.resident_owner->view.mapped,size_t(write.bytes)))return false;
+    }
+    const void *tracked=reinterpret_cast<const void*>(uintptr_t(write.addr));
+    if(!nvn_dirty_tracked(tracked,size_t(write.bytes)) ||
+       nvn_dirty_since(tracked,size_t(write.bytes),baseline_stamp))return false;
+    if(!registry.publish(write.addr,write.bytes,baseline_stamp,write.resident_slot_serial,
+            write.resident_registry_generation,write.writer_key,
+            write.resident_owner,write.resident_owner->view))return false;
+    ++publishes;
+    xbg_logf("RESIDENT_STORAGE_PUBLISH addr=%#llx bytes=%llu producer_slot=%llu stamp=%llu",
+        (unsigned long long)write.addr,(unsigned long long)write.bytes,
+        (unsigned long long)write.resident_slot_serial,(unsigned long long)baseline_stamp);
+    return true;
+}
+bool release_if_owner(const std::shared_ptr<OwnedIndirectBuffer> &owner,const char *reason){
+    if(!registry.release_if_owner(owner))return false;
+    ++invalidations;
+    xbg_logf("RESIDENT_STORAGE_INVALIDATE reason=%s addr=%#llx bytes=%llu",reason,
+        (unsigned long long)xbg_resident_storage::target_address,
+        (unsigned long long)xbg_resident_storage::target_bytes);
+    xbg_dirty_remove(reinterpret_cast<void*>(uintptr_t(xbg_resident_storage::target_address)));
+    return true;
+}
+void invalidate_pending(uint64_t address,uint64_t bytes,const char *reason){
+    bool changed=false;
+    for(auto &write:pending_writebacks)
+        if(write.resident_owner && !write.resident_invalidated &&
+           xbg_wb_overlaps(address,bytes,write.addr,write.bytes)){
+            write.resident_invalidated=true;
+            changed=true;
+        }
+    if(changed)
+        xbg_logf("RESIDENT_STORAGE_PENDING_INVALIDATE reason=%s addr=%#llx bytes=%llu",
+            reason,(unsigned long long)address,(unsigned long long)bytes);
+}
+bool lookup(uint64_t address,size_t bytes,VkDeviceSize align,Buffer &out){
+    if(snap_site!=3 || !enabled() || address!=xbg_resident_storage::target_address ||
+       bytes!=xbg_resident_storage::target_bytes || !target_alignment(align) ||
+       !target_pool_ok() || !no_alias() || !no_pending_writer() ||
+       !nvn_dirty_tracked || !nvn_dirty_since)return false;
+    const auto *entry=registry.current();
+    if(!entry)return false;
+    const void *guest=reinterpret_cast<const void*>(uintptr_t(address));
+    if(!nvn_dirty_tracked(guest,bytes)){
+        invalidate_range(address,bytes,"untracked");
+        return false;
+    }
+    if(nvn_dirty_since(guest,bytes,entry->stamp)){
+        invalidate_range(address,bytes,"cpu_write");
+        return false;
+    }
+    std::shared_ptr<OwnedIndirectBuffer> owner;
+    if(!registry.lookup(address,bytes,registry.generation(),entry->writer_key.c_str(),align,owner,out))return false;
+    recording_slot().retire.objects.push_back(owner);
+    out.mapped=owner->view.mapped;out.size=bytes;
+    ++hits;
+    static unsigned logged=0;
+    if(logged++<40)xbg_logf("RESIDENT_STORAGE_HIT addr=%#llx bytes=%zu consumer_slot=%llu",
+        (unsigned long long)address,bytes,(unsigned long long)slots[slot_index].generation);
+    return true;
+}
+void invalidate_range(uint64_t address,uint64_t bytes,const char *reason){
+    invalidate_pending(address,bytes,reason);
+    if(!registry.invalidate_range(address,bytes))return;
+    ++invalidations;
+    xbg_logf("RESIDENT_STORAGE_INVALIDATE reason=%s addr=%#llx bytes=%llu",reason,
+        (unsigned long long)address,(unsigned long long)bytes);
+}
+uint64_t supersede(){
+    const auto *entry=registry.current();
+    if(!entry)return registry.generation();
+    const uint64_t generation=registry.supersede();
+    ++invalidations;
+    xbg_logf("RESIDENT_STORAGE_INVALIDATE reason=second_writer addr=%#llx bytes=%llu",
+        (unsigned long long)xbg_resident_storage::target_address,
+        (unsigned long long)xbg_resident_storage::target_bytes);
+    return generation;
+}
+void drop_pool(uint64_t address,uint64_t bytes){
+    const bool contains_target=address==target_pool_base && bytes==target_pool_bytes &&
+        address<=xbg_resident_storage::target_address &&
+        xbg_resident_storage::target_address<=UINT64_MAX-xbg_resident_storage::target_bytes &&
+        xbg_resident_storage::target_address+xbg_resident_storage::target_bytes<=address+bytes;
+    if(!bytes){
+        if(!target_pool_base || address!=target_pool_base)return;
+    }else if(!contains_target &&
+       !xbg_wb_overlaps(address,bytes,xbg_resident_storage::target_address,
+           xbg_resident_storage::target_bytes))return;
+    invalidate_pending(xbg_resident_storage::target_address,
+        xbg_resident_storage::target_bytes,"pool_delete");
+    if(registry.drop_pool(xbg_resident_storage::target_address,
+            xbg_resident_storage::target_bytes)){
+        ++invalidations;
+        xbg_logf("RESIDENT_STORAGE_INVALIDATE reason=pool_delete addr=%#llx bytes=%llu",
+            (unsigned long long)address,(unsigned long long)bytes);
+    }
+    if(xbg_dirty_remove)xbg_dirty_remove(
+        reinterpret_cast<void*>(uintptr_t(xbg_resident_storage::target_address)));
+}
+void release(const char *reason){
+    invalidate_pending(xbg_resident_storage::target_address,
+        xbg_resident_storage::target_bytes,reason);
+    if(registry.release()){
+        ++invalidations;
+        xbg_logf("RESIDENT_STORAGE_INVALIDATE reason=%s addr=%#llx bytes=%llu",reason,
+            (unsigned long long)xbg_resident_storage::target_address,
+            (unsigned long long)xbg_resident_storage::target_bytes);
+    }
+    if(xbg_dirty_remove)xbg_dirty_remove(
+        reinterpret_cast<void*>(uintptr_t(xbg_resident_storage::target_address)));
+    target_pool_base=target_pool_bytes=0;
+}
+}
 Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align);
 Buffer snapshot(uint64_t address,size_t bytes,VkDeviceSize align=4){CPU_SCOPE(Snapshot);
-    SnapFront &f=snap_front_for(0,address,bytes);if(f.epoch==snapshot_epoch && f.address==address && f.bytes==bytes){++perf.snapshot_hits;++snap_front_hits;return f.buffer;}
+    const bool resident_candidate=snap_site==3 && resident_storage::enabled() &&
+        address==xbg_resident_storage::target_address && bytes==xbg_resident_storage::target_bytes;
+    SnapFront &f=snap_front_for(0,address,bytes);if(!resident_candidate && f.epoch==snapshot_epoch && f.address==address && f.bytes==bytes){++perf.snapshot_hits;++snap_front_hits;return f.buffer;}
     Buffer b=snapshot_slow(address,bytes,align);f.address=address;f.bytes=bytes;f.epoch=snapshot_epoch;f.buffer=b;return b;
 }
 static void record_storage_snapshot_miss(uint64_t address,uint64_t bytes,VkDeviceSize align){
@@ -2488,9 +2720,14 @@ static void record_storage_snapshot_miss(uint64_t address,uint64_t bytes,VkDevic
 }
 Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align){
     auto key=std::make_pair(address,uint64_t(bytes));auto it=snapshots.find(key);
-    if(it!=snapshots.end()){++perf.snapshot_hits;++snap_map_hits;return it->second;}
+    if(it!=snapshots.end() && !(snap_site==3 && resident_storage::enabled() &&
+            address==xbg_resident_storage::target_address &&
+            bytes==xbg_resident_storage::target_bytes)){
+        ++perf.snapshot_hits;++snap_map_hits;return it->second;
+    }
     SnapshotWritebackOverlap wb_overlap;
     {Buffer view;if(pending_view(address,bytes,align,view,snap_site==3?&wb_overlap:nullptr)){snapshots.emplace(key,view);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return view;}}
+    {Buffer resident_view;if(resident_storage::lookup(address,bytes,align,resident_view))return resident_view;}
     ++perf.snapshot_misses;perf.snapshot_bytes+=bytes;snap_site_req[snap_site<6?snap_site:0]+=bytes;
     if(snap_site==3){
         static unsigned logged=0;
@@ -2755,6 +2992,17 @@ template<class F> void for_images_overlapping(uint64_t address,uint64_t bytes,F 
     auto it=std::lower_bound(image_index.begin(),image_index.end(),lo,[](const ImageRange &r,uint64_t v){return r.begin<v;});
     for(;it!=image_index.end() && it->begin<address+bytes;++it)if(it->end>address)f(*it->image);
 }
+namespace resident_storage {
+bool no_alias(){
+    bool image=false,report=false;
+    for_images_overlapping(xbg_resident_storage::target_address,
+        xbg_resident_storage::target_bytes,[&](Image &){image=true;});
+    for(const auto &entry:pending_reports)
+        report=report||xbg_wb_overlaps(xbg_resident_storage::target_address,
+            xbg_resident_storage::target_bytes,entry.addr,sizeof(NVNcounterData));
+    return !image && !report;
+}
+}
 // A sampled/storage read inside a draw: barrier only if the image may have been
 // written since the last full barrier, is an attachment of the open pass, or
 // needs a layout change.
@@ -2887,8 +3135,9 @@ uint64_t hash_memory(const void *memory,size_t n){CPU_SCOPE(Hash);const uint8_t 
     uint64_t h[4]={1469598103934665603ull,0x9e3779b97f4a7c15ull,0xc2b2ae3d27d4eb4full,0x165667b19e3779f9ull};size_t i=0;
     for(;i+32<=n;i+=32){for(unsigned k=0;k<4;k++){uint64_t w;memcpy(&w,p+i+8*k,8);h[k]=(h[k]^w)*0x100000001b3ull;h[k]^=h[k]>>29;}}
     uint64_t hash=h[0]^(h[1]*3)^(h[2]*5)^(h[3]*7)^n;for(;i<n;i++){hash^=p[i];hash*=1099511628211ull;}return hash;}
-void invalidate_cpu_range(uint64_t address,uint64_t bytes){CPU_SCOPE(CpuWrite);
+void invalidate_cpu_range(uint64_t address,uint64_t bytes,bool invalidate_resident=true){CPU_SCOPE(CpuWrite);
     need(address+bytes>=address,"CPU write range overflow");
+    if(invalidate_resident)resident_storage::invalidate_range(address,bytes,"cpu_write");
     cpu_access(address,bytes,4);snapshot_invalidate(address,bytes);
     for_images_overlapping(address,bytes,[&](Image &im){if(draw_detail)draw_timing.image();uint64_t begin=uintptr_t(im.source.mem),end=begin+im.source.L.size;
         // A full storage overwrite replaces the prior GPU contents. A partial
@@ -2911,6 +3160,7 @@ bool resolving_pending=false;
 // Skip only when a later writeback fully covers a known CPU_NO_ACCESS range with no image alias; overflowing half-open ranges never qualify.
 bool writeback_superseded(size_t i){
     if(i<pending_writebacks.size() && pending_writebacks[i].indirect)return false;
+    if(i<pending_writebacks.size() && pending_writebacks[i].resident_owner)return false;
     // A newer full GPU view can carry a smaller audited write footprint.
     for(size_t j=i+1;j<pending_writebacks.size();++j)
         if(pending_writebacks[j].modified_bytes)return false;
@@ -2922,6 +3172,36 @@ bool writeback_superseded(size_t i){
 // Keep the full GPU view for descriptor reuse. Only the audited modified
 // prefix needs copying to the CPU once its producer has completed.
 void apply_writeback(PendingWriteback &write){
+    if(write.resident_owner){
+        if(write.resident_invalidated){
+            resident_storage::release_if_owner(write.resident_owner,"resident_invalidated");
+            return;
+        }
+        if(write.modified_bytes || write.addr!=xbg_resident_storage::target_address ||
+           write.bytes!=xbg_resident_storage::target_bytes){
+            resident_storage::release_if_owner(write.resident_owner,"resident_contract");
+        }else{
+            if(!nvn_dirty_since || !write.resident_baseline_stamp ||
+               nvn_dirty_since(reinterpret_cast<const void*>(uintptr_t(write.addr)),
+                   size_t(write.bytes),write.resident_baseline_stamp)){
+                resident_storage::release_if_owner(write.resident_owner,"resident_cpu_write");
+                return;
+            }
+            if(write.resident_slot_serial!=static_cast<const Slot*>(write.slot)->generation){
+                resident_storage::release_if_owner(write.resident_owner,"resident_contract");
+            }else{
+            wb_audit_record(write.addr,write.bytes,write.bytes,false,wb_audit_reason_queue_next());
+            write.buffer.invalidate();
+            resident_storage::release_if_owner(write.resident_owner,"resident_superseded");
+            invalidate_cpu_range(write.addr,write.bytes,false);
+            memcpy(reinterpret_cast<void*>(write.addr),write.buffer.mapped,size_t(write.bytes));
+            writeback_bytes+=write.bytes;
+            if(!resident_storage::publish(write))
+                resident_storage::release_if_owner(write.resident_owner,"publish_rejected");
+            return;
+            }
+        }
+    }
     uint64_t bytes=write.modified_bytes && write.modified_bytes<=write.bytes?write.modified_bytes:write.bytes;
     const bool prefix_only=bytes<write.bytes;
     if(bytes<write.bytes)
@@ -2932,7 +3212,7 @@ void apply_writeback(PendingWriteback &write){
     Buffer read_range=write.buffer;
     read_range.size=size_t(bytes);
     read_range.invalidate();
-    invalidate_cpu_range(write.addr,bytes);
+    invalidate_cpu_range(write.addr,bytes,!write.resident_owner);
     memcpy(reinterpret_cast<void*>(write.addr),write.buffer.mapped,size_t(bytes));
     writeback_bytes+=bytes;
 }
@@ -2942,7 +3222,7 @@ void resolve_slot_writebacks(const void *slot){
     wb_audit_reason_queue_reset();
     std::vector<PendingWriteback> keep;
     for(size_t i=0;i<pending_writebacks.size();i++){auto &w=pending_writebacks[i];if(w.slot!=slot){keep.push_back(w);continue;}
-        if(!ab_off("wbcomplete") && xbg_wb_completed_superseded(pending_writebacks,i,true)){
+        if(!w.resident_owner && !ab_off("wbcomplete") && xbg_wb_completed_superseded(pending_writebacks,i,true)){
             ++wb_completed_skipped;wb_completed_bytes+=w.bytes;continue;
         }
         if(writeback_superseded(i)){++wb_skipped;wb_skipped_bytes+=w.bytes;continue;}
@@ -2991,7 +3271,7 @@ void resolve_pending(){
     auto writebacks=std::move(pending_writebacks);pending_writebacks.clear();
     for(size_t i=0;i<writebacks.size();){
         auto &w=writebacks[i];
-        if(!ab_off("wbcomplete") && xbg_wb_completed_superseded(writebacks,i,false)){
+        if(!writebacks[i].resident_owner && !ab_off("wbcomplete") && xbg_wb_completed_superseded(writebacks,i,false)){
             ++wb_completed_skipped;wb_completed_bytes+=w.bytes;
             writebacks.erase(writebacks.begin()+i);
         }else{
@@ -3147,6 +3427,9 @@ Image &get_image_slow(const tex_t *t,bool upload){CPU_SCOPE(Image);
         // bytes when the new object aliases an already-rendered attachment.
         Image *alias=nullptr;for_images_overlapping(uint64_t(uintptr_t(t->mem)),1,[&](Image &c){if(!alias && c.source.mem==t->mem && !memcmp(&c.source.d,&t->d,sizeof(t->d)))alias=&c;});
         if(alias)for(auto &candidate:images)if(candidate.second.get()==alias){it=images.emplace(t->serial,candidate.second).first;image_index_dirty=true;++memo_check_gen;++memo_bump[3];provenance_image("ALIAS",t,*it->second);break;}
+        if(xbg_wb_overlaps(uint64_t(uintptr_t(t->mem)),t->L.size,
+                xbg_resident_storage::target_address,xbg_resident_storage::target_bytes))
+            resident_storage::invalidate_range(uint64_t(uintptr_t(t->mem)),t->L.size,"image_alias");
     }
     if(it==images.end()){
         need(t->d.samples<=1 || t->d.samples==2 || t->d.samples==4 || t->d.samples==8,"Unsupported texture sample count");
@@ -3651,8 +3934,8 @@ bool read_shader_bundle(const std::string &key,std::vector<uint8_t> &bytes,std::
     if(used)*used=std::string(configured)+":"+key;
     return current && current->read(key,bytes)==XbgShaderArchive::Result::Found;
 }
-#ifdef XBG_HAVE_SPIRV_OPT
 bool honor_inline_enabled = false;
+#ifdef XBG_HAVE_SPIRV_OPT
 void honor_inline_rewrite(std::vector<uint32_t> &words, uint32_t stage, const std::string &key, const char *loader) {
     if (!honor_inline_enabled) return;
     if (stage == 0) {
@@ -5111,6 +5394,7 @@ struct Descriptors {
     std::vector<Buffer> buffers;std::vector<VkBufferView> buffer_views; // buffers: reserved up front, pointers stay valid
     std::vector<std::pair<std::pair<uint64_t,uint64_t>,Buffer*>> storage; // alias lookup for storage bindings
     std::vector<std::pair<std::pair<uint64_t,uint64_t>,Buffer*>> written; // ranges the GPU may write
+    std::shared_ptr<OwnedIndirectBuffer> resident_owner;uint64_t resident_address=0,resident_bytes=0,resident_baseline_stamp=0;
     struct InputImage {Image *image;view_t view;bool has_view;std::string label;};
     std::vector<InputImage> capture_inputs;
     ~Descriptors(){for(auto x:buffer_views)vkDestroyBufferView(cfg.device,x,nullptr);}
@@ -5119,6 +5403,38 @@ struct Descriptors {
     void defer_writeback(std::shared_ptr<IndirectTemplateBatch> proof={},bool compute=false,
         int x=0,int y=0,int z=0,uint64_t indirect_address=0){
         const void *slot=&slots[slot_index];
+        const uint64_t producer_generation=slots[slot_index].generation;
+        std::shared_ptr<OwnedIndirectBuffer> selected_owner=resident_owner;
+        uint64_t selected_address=resident_address,selected_bytes=resident_bytes;
+        bool resident_exact=selected_owner && compute && selected_address && selected_bytes &&
+            written.size()==1 && written[0].first.first==selected_address &&
+            written[0].first.second==selected_bytes;
+        if(resident_exact){
+            bool image_alias=false;
+            for_images_overlapping(selected_address,selected_bytes,[&](Image &){image_alias=true;});
+            resident_exact=!image_alias;
+        }
+        if(resident_exact)for(const auto &v:written)if(v.first.first!=selected_address || v.first.second!=selected_bytes)resident_exact=false;
+        const auto *writer_shader=compute?state.shader[5]:nullptr;
+        resident_exact=resident_exact && writer_shader && writer_shader->key==xbg_resident_storage::target_writer_key;
+        for(const auto &report:pending_reports)
+            resident_exact=resident_exact && !xbg_wb_overlaps(selected_address,selected_bytes,report.addr,sizeof(NVNcounterData));
+        for(auto &v:written)resident_exact=resident_exact && v.first.first==selected_address && v.first.second==selected_bytes;
+        uint64_t registry_generation=resident_storage::registry.generation();
+        if(resident_exact && (!resident_storage::enabled() ||
+                !resident_storage::no_pending_writer()))
+            resident_exact=false;
+        if(resident_exact){
+            registry_generation=resident_storage::supersede();
+        }else{
+            for(const auto &v:written)
+                if(xbg_wb_overlaps(v.first.first,v.first.second,
+                        xbg_resident_storage::target_address,
+                        xbg_resident_storage::target_bytes)){
+                    resident_storage::invalidate_range(v.first.first,v.first.second,"second_writer");
+                    break;
+                }
+        }
         for(auto &v:written){
             if(draw_detail)draw_timing.storage(v.first.second);
             snapshot_invalidate(v.first.first,v.first.second);
@@ -5145,6 +5461,12 @@ struct Descriptors {
                indirect_input->metadata_address==v.first.first && indirect_input->metadata_bytes==v.first.second){
                 pending_writebacks.back().snk_cull_metadata=true;
                 pending_writebacks.back().modified_bytes=indirect_input->metadata_modified_bytes;
+            }
+            if(resident_exact && v.first.first==selected_address && v.first.second==selected_bytes){
+                pending_writebacks.back().resident_owner=selected_owner;
+                pending_writebacks.back().resident_slot_serial=producer_generation;
+                pending_writebacks.back().resident_registry_generation=registry_generation;
+                pending_writebacks.back().resident_baseline_stamp=resident_baseline_stamp;
             }
         }
     }
@@ -5355,6 +5677,7 @@ Descriptors &acquire_descriptors(){
 void release_descriptors(Slot &s){
     for(Descriptors *d:s.desc_used){for(auto x:d->buffer_views)vkDestroyBufferView(cfg.device,x,nullptr);
         d->entry=nullptr;d->set=VK_NULL_HANDLE;d->pipeline_layout=VK_NULL_HANDLE;d->push_desc=false;d->push_data.clear();d->dynamic_offsets.clear();d->buffers.clear();d->buffer_views.clear();d->storage.clear();d->written.clear();d->capture_inputs.clear();d->indirect_input.reset();
+        d->resident_owner.reset();d->resident_address=d->resident_bytes=d->resident_baseline_stamp=0;
         desc_free.push_back(d);}
     s.desc_used.clear();
 }
@@ -5625,6 +5948,8 @@ void tone_metadata_image(const Shader &shader,const xbg_shader_binding &binding,
 void descriptors(Descriptors &out,Commands &commands,bool compute){
     out.indirect_input.reset();
     out.cull_metadata_patch.reset();
+    out.resident_owner.reset();
+    out.resident_address=out.resident_bytes=out.resident_baseline_stamp=0;
     if(indirect_proof_enabled && compute && state.shader[5] &&
        (state.shader[5]->key=="9bee7f09d6c655c3" || state.shader[5]->snk_instance_counter || state.shader[5]->snk_particle_arguments || state.shader[5]->snk_grass_arguments || state.shader[5]->snk_particle_update)){
         out.indirect_input=std::make_shared<IndirectTemplateInput>();
@@ -5776,7 +6101,8 @@ static void dump_lut_input_bytes(const char *key,const char *kind,uint32_t bindi
 bool storage_writeback_overlay(uint64_t address,uint64_t bytes,Buffer &out){
     if(!slots[slot_index].recording)return false;
     std::vector<XbgWritebackOverlay> plan;
-    if(!xbg_wb_overlay_plan(pending_writebacks,address,bytes,plan))return false;
+    if(!xbg_wb_overlay_plan_if(pending_writebacks,address,bytes,plan,
+            [](const auto &write){return write.resident_invalidated;}))return false;
     for(const auto &report:pending_reports)
         if(xbg_wb_overlaps(address,bytes,report.addr,sizeof(NVNcounterData)))return false;
     for(const auto &copy:plan){
@@ -5790,8 +6116,10 @@ bool storage_writeback_overlay(uint64_t address,uint64_t bytes,Buffer &out){
     for(const auto &copy:plan){
         const auto &write=pending_writebacks[copy.index];
         Buffer source=write.buffer;source.offset+=copy.source_offset;
-        if(write.owner)consumer.retire.objects.push_back(write.owner);
-        if(!write.owner && write.slot!=&consumer){
+        std::shared_ptr<void> retained=write.owner;
+        if(!retained && write.resident_owner)retained=write.resident_owner;
+        if(retained)consumer.retire.objects.push_back(std::move(retained));
+        if(!retained && write.slot!=&consumer){
             ++xviews;consumer.xview=true;
             auto *producer=const_cast<Slot*>(static_cast<const Slot*>(write.slot));
             producer->viewed.push_back({source.buffer,source.offset,source.offset+copy.bytes});
@@ -5872,13 +6200,30 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
     for(auto &r:merged){uint64_t base=r.begin,bytes=r.end-base;
         if(r.written){Buffer view,*b;
             if(pending_view(base,bytes,1,view)){
-                b=out.keep(readback_buffer(bytes,nullptr,0,false));
+                std::shared_ptr<OwnedIndirectBuffer> producer_owner;
+                uint64_t producer_baseline_stamp=0;
+                const bool resident_producer=compute && state.shader[5] &&
+                    state.shader[5]->key==xbg_resident_storage::target_writer_key &&
+                    base==xbg_resident_storage::target_address &&
+                    bytes==xbg_resident_storage::target_bytes &&
+                    !capture.active && !capture.probe && !provenance_file && g_ui_moff==0;
+                if(resident_producer)
+                    producer_owner=resident_storage::create_producer_owner(
+                        producer_baseline_stamp);
+                if(producer_owner)b=out.keep(producer_owner->view);
+                else b=out.keep(readback_buffer(bytes,nullptr,0,false));
                 VkCommandBuffer cmd=recording_slot().cmd;
                 end_open_pass();
                 VkBufferCopy region{view.offset,b->offset,bytes};
                 vkCmdCopyBuffer(cmd,view.buffer,b->buffer,1,&region);
                 ++write_seq;
                 full_barrier(cmd);
+                if(producer_owner){
+                    out.resident_owner=producer_owner;
+                    out.resident_address=base;
+                    out.resident_bytes=bytes;
+                    out.resident_baseline_stamp=producer_baseline_stamp;
+                }
             }
             else if(storage_writeback_overlay(base,bytes,view)){b=out.keep(view);}
             else{
@@ -5888,7 +6233,21 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                     xbg_logf("NVN STORAGE_PENDING_VIEW_MISS frame=%llu shader=%s base=%#llx bytes=%llu",
                         (unsigned long long)stats.presents.load(),sk,(unsigned long long)base,(unsigned long long)bytes);
                 }
-                cpu_access(base,bytes,3);b=out.keep(readback_buffer(bytes,reinterpret_cast<void*>(base),bytes));}out.storage.push_back({{base,bytes},b});out.written.push_back({{base,bytes},b});++write_seq;}
+                uint64_t resident_baseline_stamp=0;
+                std::shared_ptr<OwnedIndirectBuffer> resident_owner;
+                if(compute && state.shader[5] && state.shader[5]->key==xbg_resident_storage::target_writer_key &&
+                   base==xbg_resident_storage::target_address && bytes==xbg_resident_storage::target_bytes &&
+                   !capture.active && !capture.probe && !provenance_file && g_ui_moff==0)
+                    resident_owner=resident_storage::create_producer_owner(resident_baseline_stamp);
+                if(resident_owner){
+                    b=out.keep(resident_owner->view);
+                    out.resident_owner=resident_owner;
+                    out.resident_address=base;
+                    out.resident_bytes=bytes;
+                    out.resident_baseline_stamp=resident_baseline_stamp;
+                }
+                else{cpu_access(base,bytes,3);b=out.keep(readback_buffer(bytes,reinterpret_cast<void*>(base),bytes));}
+            }out.storage.push_back({{base,bytes},b});out.written.push_back({{base,bytes},b});++write_seq;}
         else{snap_site=3;out.storage.push_back({{base,bytes},out.keep(snapshot(base,bytes,properties.limits.minStorageBufferOffsetAlignment))});snap_site=0;}
     }
     if(!entry)entry=get_or_create_layout(use_push,shader_key,key);
@@ -6997,7 +7356,7 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
             s_diag_color_cnt = 0;
         }
         s_diag_draw_cnt++;
-        if (s_do_dump && s_dump_file) {
+        if (s_do_dump && s_dump_file && s_dump_draw_idx < 1024) {
             s_dump_draw_idx++;
             std::string vs = state.shader[0] ? state.shader[0]->key : "none";
             std::string fs = state.shader[4] ? state.shader[4]->key : "none";
@@ -7607,7 +7966,8 @@ std::shared_ptr<OwnedIndirectBuffer> partial_overlay_check(uint64_t base,uint64_
     // writebacks. Recompute the plan only after that transition.
     Commands c;std::vector<XbgWritebackOverlay> plan;
     static unsigned skips=0;
-    if(!xbg_wb_overlay_plan(pending_writebacks,base,bytes,plan) || plan.size()>32){if(skips++<8)xbg_logf("NVN partial overlay check skipped reason=plan pending=%zu overlays=%zu bytes=%llu",pending_writebacks.size(),plan.size(),(unsigned long long)bytes);c.finish();return {};}
+    if(!xbg_wb_overlay_plan_if(pending_writebacks,base,bytes,plan,
+            [](const PendingWriteback &write){return write.resident_invalidated;}) || plan.size()>32){if(skips++<8)xbg_logf("NVN partial overlay check skipped reason=plan pending=%zu overlays=%zu bytes=%llu",pending_writebacks.size(),plan.size(),(unsigned long long)bytes);c.finish();return {};}
     for(const auto &r:pending_reports)if(xbg_wb_overlaps(base,bytes,r.addr,sizeof(NVNcounterData))){if(skips++<8)xbg_logf("NVN partial overlay check skipped reason=report");c.finish();return {};}
     for(const auto &part:plan){
         const auto &w=pending_writebacks[part.index];
@@ -7618,7 +7978,9 @@ std::shared_ptr<OwnedIndirectBuffer> partial_overlay_check(uint64_t base,uint64_
     {evguard::EngineRead read(reinterpret_cast<const void*>(base),size_t(bytes));std::memcpy(owned->view.mapped,reinterpret_cast<const void*>(base),size_t(bytes));}
     owned->view.flush();Slot &target=slots[slot_index];
     for(const auto &part:plan){auto &w=pending_writebacks[part.index];
-        if(w.owner)target.retire.objects.push_back(w.owner);
+        std::shared_ptr<void> retained=w.owner;
+        if(!retained && w.resident_owner)retained=w.resident_owner;
+        if(retained)target.retire.objects.push_back(std::move(retained));
         else if(w.slot!=&target){target.xview=true;const_cast<Slot*>(static_cast<const Slot*>(w.slot))->viewed.push_back({w.buffer.buffer,w.buffer.offset+part.source_offset,w.buffer.offset+part.source_offset+part.bytes});}
     }
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -8997,6 +9359,9 @@ void execute(const uint8_t *pc,unsigned depth,uint64_t &budget){
             }
             ++counter_ops[(is_ts_bottom||is_ts_top)?1:2];if(is_samples)samples_report_seen=true;
             PendingReport r{addr,type,counter_epoch,epochs[counter_epoch].size(),nullptr,VK_NULL_HANDLE,0,0,false};
+            if(xbg_wb_overlaps(addr,sizeof(NVNcounterData),
+                    xbg_resident_storage::target_address,xbg_resident_storage::target_bytes))
+                resident_storage::invalidate_range(addr,sizeof(NVNcounterData),"report_alias");
             VkPipelineStageFlagBits ts_stage=is_ts_top?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
             // A samples report closes its counted run, not its attachment pass. The frozen
             // epoch prefix and genuine GPU timestamp are still resolved after slot retirement.
@@ -9083,6 +9448,7 @@ void reclaim_memory_caches(unsigned level,bool preserve_warm=false,bool system_p
             return;
         }
     }
+    if(level>=1)resident_storage::release("pressure");
     if(level>=2)vcache::release();
     if(system_pressure || level>=2){
         storage_cache::release();
@@ -9405,11 +9771,27 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-full-barrier").c_str(),"rb");full_barrier_strict=m&&fgetc(m)=='1';if(m)fclose(m);xbg_logf("NVN full barrier strict=%d (marker gfx-full-barrier, 0=compute scoped)",int(full_barrier_strict));}
     cfg=*c;xbg_logf("NVN completion_wait enabled=%d legacy_waitall=%d",int(completion_wait_enabled),int(legacy_waitall));vkGetPhysicalDeviceProperties(cfg.physical,&properties);vkGetPhysicalDeviceMemoryProperties(cfg.physical,&memories);
     readback_chunk_pool_enabled=false;
+    resident_storage::mode=0;
+    resident_storage::exact_device=false;
 #ifdef __ANDROID__
     char readback_model[PROP_VALUE_MAX]={};
     __system_property_get("ro.product.model",readback_model);
     readback_chunk_pool_enabled=std::strcmp(readback_model,"ROD2-W69")==0 &&
         properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
+    resident_storage::exact_device=readback_chunk_pool_enabled;
+    resident_storage::mode=resident_storage::exact_device?1:0;
+    {
+        const std::string shader_dir=c->shader_directory?c->shader_directory:"";
+        const size_t slash=shader_dir.find_last_of('/');
+        const std::string files=slash==std::string::npos?shader_dir:shader_dir.substr(0,slash);
+        if(FILE *mode=fopen((files+"/gfx-resident-storage").c_str(),"rb")){
+            resident_storage::mode=fgetc(mode)!='0';
+            fclose(mode);
+        }
+    }
+    xbg_logf("RESIDENT_STORAGE mode=%d model=%s vendor=%#x device=%#x driver=%#x",
+        resident_storage::mode,readback_model,properties.vendorID,
+        properties.deviceID,properties.driverVersion);
     if(readback_chunk_pool_enabled){
         const std::string shader_dir=c->shader_directory;
         const size_t slash=shader_dir.find_last_of('/');
@@ -9468,8 +9850,8 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         const char *tablet=getenv("FFRS_PROFILE_TABLET");
         const bool is_adreno=properties.vendorID==0x5143 ||
                              strstr(properties.deviceName,"Adreno")!=nullptr;
-        bool honor=tablet && tablet[0]=='1' && properties.vendorID==0x5143 &&
-                   !strcmp(properties.deviceName,"Adreno (TM) 735");
+        bool honor=tablet && tablet[0]=='1' &&
+                   honor_inline_device(readback_model, properties);
         honor_radix_sync=is_adreno;
         std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');
         FILE *overlay=honor?fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-partial-overlay-check").c_str(),"rb"):nullptr;
@@ -9488,9 +9870,8 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
 #ifdef XBG_HAVE_SPIRV_OPT
     {
         const char *tablet = getenv("FFRS_PROFILE_TABLET");
-        const bool is_adreno = properties.vendorID == 0x5143 ||
-                               strstr(properties.deviceName, "Adreno") != nullptr;
-        honor_inline_enabled = tablet && tablet[0] == '1' && is_adreno;
+        honor_inline_enabled = tablet && tablet[0] == '1' &&
+                               honor_inline_device(readback_model, properties);
         if (honor_inline_enabled) {
             std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
             std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);
@@ -9633,7 +10014,8 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
       storage_cache::mode=rg_profile?1:0;
       if(storage_marker){const int request=fgetc(storage_marker);if(properties.vendorID==0x13b5 || properties.vendorID==0x5143)storage_cache::mode=request=='1'?1:request=='2'?2:0;fclose(storage_marker);}
       xbg_logf("NVN storage cache mode=%d",storage_cache::mode);}
-     xbg_dirty_enable((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && (vcache::enabled || storage_cache::mode));
+    xbg_dirty_enable((properties.vendorID==0x13b5 || properties.vendorID==0x5143) &&
+                     (vcache::enabled || storage_cache::mode || resident_storage::enabled()));
      xbg_logf("NVN host geometry tracker=%d",int((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && vcache::enabled));
      /* Android: no guest memory remapping probe. */
      {FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pipe-stats").c_str(),"rb");if(m){fclose(m);pstat_props=reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(cfg.device,"vkGetPipelineExecutablePropertiesKHR"));
@@ -9810,13 +10192,13 @@ extern "C" void xbg_request_memory_trim(unsigned level){
     unsigned previous=memory_trim_requested.load();
     while(previous<level && !memory_trim_requested.compare_exchange_weak(previous,level)){}
 }
-extern "C" int xbg_game_shutdown(){gfx_drain();gfx_async_stop();std::lock_guard<std::recursive_mutex> lock(mutex);if(!initialized)return 0;timing_report("shutdown-partial");provenance_close("SHUTDOWN");resolve_pending();submit_slots(true);state_gfx_variant_mask=0;state_comp_variant_mask=0;save_pipeline_cache();pending_writebacks.clear();recent_indirect_batches.clear();pending_reports.clear();pending_events.clear();recording_events.clear();epochs.clear();VkResult r=vkQueueWaitIdle(cfg.queue);if(r!=VK_SUCCESS)return r;xbg_dirty_enable(0);vcache::release();storage_cache::release();wtrack::release();destroy_slots();owned_pool_enabled=false;owned_pool_release();clear_pipeline_objects();cache_save_join();warm::shutdown();bright::shutdown();shutdown_rg16_proxy();clear_descriptor_caches();clear_render_pass_cache();images.clear();++images_epoch;for(auto &f:persistent_framebuffers)vkDestroyFramebuffer(cfg.device,f.second,nullptr);persistent_framebuffers.clear();image_index.clear();image_index_dirty=true;program_cache.clear();shaders.clear();textures.clear();texture_pool_cache=nullptr;samplers.clear();null_textures.clear();texture_pool_cache=nullptr;pools.clear();host_segments.clear();host_ranges.clear();host_bytes=0;cmd_range_lo=0;cmd_range_bytes=0;vkDestroyPipelineCache(cfg.device,pipeline_cache,nullptr);pipeline_cache=VK_NULL_HANDLE;vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(submit_sem_inited && cfg.device){for(unsigned i=0;i<kMaxSlots;i++){if(submit_semaphores[i]!=VK_NULL_HANDLE)vkDestroySemaphore(cfg.device,submit_semaphores[i],nullptr);submit_semaphores[i]=VK_NULL_HANDLE;submit_sem_signaled[i]=false;}submit_sem_inited=false;last_signal_sem=VK_NULL_HANDLE;last_signal_slot=-1;}push_descriptor_supported=false;max_push_descriptors=0;pfn_vkCmdPushDescriptorSetWithTemplateKHR=nullptr;initialized=false;return 0;}
+extern "C" int xbg_game_shutdown(){gfx_drain();gfx_async_stop();std::lock_guard<std::recursive_mutex> lock(mutex);if(!initialized)return 0;timing_report("shutdown-partial");provenance_close("SHUTDOWN");resolve_pending();submit_slots(true);state_gfx_variant_mask=0;state_comp_variant_mask=0;save_pipeline_cache();pending_writebacks.clear();recent_indirect_batches.clear();pending_reports.clear();pending_events.clear();recording_events.clear();epochs.clear();VkResult r=vkQueueWaitIdle(cfg.queue);if(r!=VK_SUCCESS)return r;resident_storage::release("shutdown");xbg_dirty_enable(0);vcache::release();storage_cache::release();wtrack::release();destroy_slots();owned_pool_enabled=false;owned_pool_release();clear_pipeline_objects();cache_save_join();warm::shutdown();bright::shutdown();shutdown_rg16_proxy();clear_descriptor_caches();clear_render_pass_cache();images.clear();++images_epoch;for(auto &f:persistent_framebuffers)vkDestroyFramebuffer(cfg.device,f.second,nullptr);persistent_framebuffers.clear();image_index.clear();image_index_dirty=true;program_cache.clear();shaders.clear();textures.clear();texture_pool_cache=nullptr;samplers.clear();null_textures.clear();texture_pool_cache=nullptr;pools.clear();host_segments.clear();host_ranges.clear();host_bytes=0;cmd_range_lo=0;cmd_range_bytes=0;vkDestroyPipelineCache(cfg.device,pipeline_cache,nullptr);pipeline_cache=VK_NULL_HANDLE;vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(submit_sem_inited && cfg.device){for(unsigned i=0;i<kMaxSlots;i++){if(submit_semaphores[i]!=VK_NULL_HANDLE)vkDestroySemaphore(cfg.device,submit_semaphores[i],nullptr);submit_semaphores[i]=VK_NULL_HANDLE;submit_sem_signaled[i]=false;}submit_sem_inited=false;last_signal_sem=VK_NULL_HANDLE;last_signal_slot=-1;}push_descriptor_supported=false;max_push_descriptors=0;pfn_vkCmdPushDescriptorSetWithTemplateKHR=nullptr;initialized=false;return 0;}
 extern "C" void xbg_game_get_stats(xbg_game_stats *out){if(out)*out={stats.submissions.load(),stats.draws.load(),stats.dispatches.load(),stats.presents.load(),stats.shader_loads.load()};}
 extern "C" void xbg_game_frame_counters(xbg_frame_counters *out){if(out)*out={hud::pipelines.load(),hud::pipeline_ns.load(),hud::shaders.load(),hud::shader_ns.load(),hud::uploads.load(),hud::reuploads.load(),hud::upload_bytes.load(),hud::upload_ns.load()};}
 extern "C" void xbg_game_set_frame(uint64_t frame){hud::frame.store(frame,std::memory_order_relaxed);}
 extern "C" double xbg_game_gpu_ms(uint64_t frame){const hud::Gpu &g=hud::gpu[frame%64];if(g.frame.load(std::memory_order_acquire)!=frame)return -1;return double(g.ns.load(std::memory_order_acquire))/1e6;}
 static void xbg_legacy_pool_add_now(void *p,size_t n){std::lock_guard<std::recursive_mutex> lock(mutex);need(p&&n,"Invalid NVN pool");pools[uintptr_t(p)]=n;wb_audit_pool_note(uintptr_t(p),uint64_t(n));cmd_range_lo=0;cmd_range_bytes=0;auto epoch=provenance.pool(uint64_t(p),true);provenance_log("POOL_ADD mem=%p bytes=%zu epoch=%llu",p,n,epoch);}
-static void xbg_legacy_pool_del_now(void *p){std::lock_guard<std::recursive_mutex> lock(mutex);provenance_log("POOL_DEL mem=%p epoch=%llu",p,provenance.epoch(uint64_t(p)));provenance.pool(uint64_t(p),false);{auto pit=pools.find(uintptr_t(p));if(pit!=pools.end()){vcache::drop_pool(uintptr_t(p),pit->second);storage_cache::drop_pool(uintptr_t(p),pit->second);}}pools.erase(uintptr_t(p));cmd_range_lo=0;cmd_range_bytes=0;}
+static void xbg_legacy_pool_del_now(void *p){std::lock_guard<std::recursive_mutex> lock(mutex);provenance_log("POOL_DEL mem=%p epoch=%llu",p,provenance.epoch(uint64_t(p)));provenance.pool(uint64_t(p),false);{auto pit=pools.find(uintptr_t(p));if(pit!=pools.end()){vcache::drop_pool(uintptr_t(p),pit->second);storage_cache::drop_pool(uintptr_t(p),pit->second);resident_storage::drop_pool(uintptr_t(p),pit->second);}else{resident_storage::drop_pool(uintptr_t(p),0);}}pools.erase(uintptr_t(p));cmd_range_lo=0;cmd_range_bytes=0;}
 static void xbg_register_texture_now(const dpool_t *p,int id,const tex_t *t,const view_t *v){std::lock_guard<std::recursive_mutex> lock(mutex);need(p&&id>=0&&id<p->n&&t,"Invalid texture registration");auto &slot=textures[pool_key(p)][id];if(register_texture_record(slot,*t,v))++memo_bump[0];}
 static void xbg_register_sampler_now(const dpool_t *p,int id,const samp_par *s){std::lock_guard<std::recursive_mutex> lock(mutex);need(p&&id>=0&&id<p->n&&s,"Invalid sampler registration");auto &slot=samplers[pool_key(p)][id];if(memcmp(&slot,s,sizeof(*s))){++memo_epoch;++memo_bump[1];}slot=*s;}
 static void xbg_legacy_tex_release_now(tex_t *t){std::lock_guard<std::recursive_mutex> lock(mutex);if(t){auto i=images.find(t->serial);if(i!=images.end()){provenance_image("RELEASE",t,*i->second);retire_object(i->second);++memo_bump[2];}images.erase(t->serial);image_index_dirty=true;++images_epoch;++memo_check_gen;}}
@@ -10294,17 +10676,18 @@ static void xbg_present_texture_now(const win_t *window,const tex_t *texture){gf
             if (s_dump_file) {
                 fclose(s_dump_file);
                 s_dump_file = nullptr;
-                xbg_logf("[snk-dump] Frame dump complete! Total %d draws written to /sdcard/draw_dump.txt", s_dump_draw_idx);
+                xbg_logf("[snk-dump] Frame dump complete! Recorded %d draws in draw_dump.txt", s_dump_draw_idx);
             }
         } else if (s_diag_draw_cnt >= 500) {
-            s_dump_file = fopen("/sdcard/draw_dump.txt", "w");
-            if (!s_dump_file) s_dump_file = fopen("/sdcard/Android/data/org.snk.the1st.gamewindow/files/draw_dump.txt", "w");
-            if (!s_dump_file) s_dump_file = fopen("/data/data/org.snk.the1st.gamewindow/draw_dump.txt", "w");
+            const char *files = getenv("FFRS_APP_FILES_DIR");
+            if (files && *files)
+                s_dump_file = fopen((std::string(files) + "/draw_dump.txt").c_str(), "w");
             if (s_dump_file) {
                 s_do_dump = true;
                 s_dump_draw_idx = 0;
                 xbg_logf("[snk-dump] Starting frame dump (previous frame had %d draws)...", s_diag_draw_cnt);
             } else {
+                s_dump_done = true;
                 xbg_logf("[snk-dump] FAILED to open dump file: %s", strerror(errno));
             }
         }
@@ -10420,6 +10803,11 @@ extern "C" void xbg_legacy_read_texels(const tex_t *t,unsigned level,unsigned la
 
 // ---- public entry points (queued in order on the graphics thread) ----
 extern "C" void xbg_legacy_pool_add(void *p,size_t n){gfx_enqueue([p,n]{xbg_legacy_pool_add_now(p,n);});}
+extern "C" void xbg_legacy_pool_invalidate(void *p){
+    gfx_drain();
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    resident_storage::drop_pool(uintptr_t(p),0);
+}
 extern "C" void xbg_legacy_pool_del(void *p){gfx_enqueue([p]{xbg_legacy_pool_del_now(p);});}
 extern "C" void xbg_register_texture(const dpool_t *p,int id,const tex_t *t,const view_t *v){
     if(!gfx_async){xbg_register_texture_now(p,id,t,v);return;}

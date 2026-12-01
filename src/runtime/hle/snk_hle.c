@@ -966,6 +966,10 @@ static uint64_t snk_time_finalize(void) {
 static char s_swkbd_initial_text[512] = "";
 static char s_swkbd_guide_text[512] = "";
 static char s_swkbd_custom_text[512] = "";
+typedef int (*snk_swkbd_request_fn)(
+        const char *initial_text, const char *guide_text,
+        char *result_text, size_t result_capacity);
+static snk_swkbd_request_fn s_swkbd_request_handler;
 
 void snk_swkbd_set_custom_text(const char *text) {
     if (text) {
@@ -978,6 +982,12 @@ void snk_swkbd_set_custom_text(const char *text) {
 
 const char *snk_swkbd_get_custom_text(void) {
     return s_swkbd_custom_text;
+}
+
+void snk_swkbd_set_request_handler(
+        int (*handler)(const char *initial_text, const char *guide_text,
+                       char *result_text, size_t result_capacity)) {
+    s_swkbd_request_handler = handler;
 }
 
 /* nn::swkbd::MakePreset(KeyboardConfig *config, Preset preset) */
@@ -1048,14 +1058,23 @@ static void snk_swkbd_set_ok_text_utf8(void *config, const char *ok_text) {
 /* nn::swkbd::ShowKeyboard(String *out_string, const ShowKeyboardArg &arg) */
 static uint32_t snk_swkbd_show_keyboard(void *out_string, const void *arg) {
     fprintf(stderr, "[snk-hle] nn::swkbd::ShowKeyboard: out_string=%p arg=%p\n", out_string, arg);
+    char requested_result[512] = "";
+    int request_status = -1;
+    if (s_swkbd_request_handler) {
+        request_status = s_swkbd_request_handler(
+                s_swkbd_initial_text, s_swkbd_guide_text,
+                requested_result, sizeof(requested_result));
+    }
     if (out_string) {
         char **buffer_ptr = (char **)out_string;
         size_t *capacity_ptr = (size_t *)((char *)out_string + 8);
         if (buffer_ptr && *buffer_ptr && capacity_ptr && *capacity_ptr > 0) {
             char *dest = *buffer_ptr;
             size_t cap = *capacity_ptr;
-            const char *src = (s_swkbd_custom_text[0] != '\0') ? s_swkbd_custom_text
-                            : ((s_swkbd_initial_text[0] != '\0') ? s_swkbd_initial_text : "Estelle");
+            const char *src = request_status == 0 && requested_result[0] != '\0'
+                    ? requested_result
+                    : ((s_swkbd_custom_text[0] != '\0') ? s_swkbd_custom_text
+                    : ((s_swkbd_initial_text[0] != '\0') ? s_swkbd_initial_text : "Estelle"));
             size_t len = strlen(src);
             if (len >= cap) len = cap - 1;
             memcpy(dest, src, len);

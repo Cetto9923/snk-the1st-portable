@@ -19,6 +19,7 @@ static int16_t sink[240*6*512];
 static size_t sink_samples;
 static int calls,opens,closes,errors,timeouts,disconnects,partial;
 static _Atomic int block_writes;
+static _Atomic int write_in_progress,close_while_write;
 static int fail_low_latency,low_latency_requests,default_requests;
 static uint64_t now_ns(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ull+t.tv_nsec;}
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL line%d %s\n",__LINE__,#c);errors++;}}while(0)
@@ -42,7 +43,10 @@ aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder *b,AAudioStre
  (*s)->rate=b->rate?b->rate:48000;(*s)->channels=b->channels;(*s)->size=6150;(*s)->performance=b->performance;
  atomic_store(&(*s)->state,AAUDIO_STREAM_STATE_OPEN);opens++;return 0;
 }
-aaudio_result_t AAudioStream_close(AAudioStream *s){closes++;free(s);return 0;}
+aaudio_result_t AAudioStream_close(AAudioStream *s){
+ if(atomic_load(&write_in_progress))close_while_write++;
+ closes++;free(s);return 0;
+}
 aaudio_result_t AAudioStream_requestStart(AAudioStream *s){atomic_store(&s->state,AAUDIO_STREAM_STATE_STARTED);return 0;}
 aaudio_result_t AAudioStream_requestStop(AAudioStream *s){atomic_store(&s->state,AAUDIO_STREAM_STATE_STOPPED);return 0;}
 int32_t AAudioStream_getFramesPerBurst(AAudioStream *s){(void)s;return 3075;}
@@ -63,6 +67,9 @@ int32_t AAudioStream_getChannelCount(AAudioStream *s){return s->channels;}
 int32_t AAudioStream_getSampleRate(AAudioStream *s){return s->rate;}
 aaudio_result_t AAudioStream_write(AAudioStream *s,const void *pcm,int32_t frames,int64_t timeout){
     CHECK(timeout==100000000ll);int call=++calls;
+    atomic_store(&write_in_progress,1);
+    struct timespec pause={0,50000};nanosleep(&pause,NULL);
+    atomic_store(&write_in_progress,0);
     if(call==18){timeouts++;return AAUDIO_ERROR_TIMEOUT;}
     if(call==30){disconnects++;return AAUDIO_ERROR_DISCONNECTED;}
     uint64_t until=now_ns()+(call%16==0?80000000ull:0);
@@ -148,6 +155,17 @@ static void stop_blocked_writer_test(void){
  unsigned returned=0;buffer_t *p;while((p=released(key))){CHECK(p>=b&&p<b+3);returned++;}CHECK(returned==3);
  close_out(key);
 }
+static void concurrent_close_waits_for_write_test(void){
+ unsigned char key[128]={0};uint64_t parameter=48000ull+(2ull<<32);
+ int16_t pcm[4800*2]={0};buffer_t b={.data=pcm,.capacity=sizeof pcm,.bytes=sizeof pcm};
+ calls=0;block_writes=0;close_while_write=0;
+ CHECK(open_out(key,key+80,&parameter)==0);
+ CHECK(append(key,&b));CHECK(start(key)==0);
+ uint64_t t=now_ns();
+ while(calls<2 && now_ns()-t<100000000ull)usleep(100);
+ close_out(key);
+ CHECK(close_while_write==0);
+}
 static void stereo_packet_test(void){
  unsigned char key[128]={0};uint64_t parameter=48000ull+(2ull<<32);
  int16_t pcm[3][1536*2];buffer_t b[3];unsigned sent=0,done=0;
@@ -176,7 +194,7 @@ int main(int argc,char **argv){
  load_api();stream_test(80,0);stream_test(160,1);
  CHECK(low_latency_requests==opens && default_requests==0);
  fail_low_latency=1;stream_test(80,0);CHECK(default_requests>0);
- stop_restart_test();stop_blocked_writer_test();stereo_packet_test();
+ stop_restart_test();stop_blocked_writer_test();concurrent_close_waits_for_write_test();stereo_packet_test();
  CHECK(low_latency_requests==opens && default_requests<opens);
  CHECK(opens==closes);printf("audio_bridge_transport_contract errors=%d opens=%d closes=%d events=%u\n",errors,opens,closes,(unsigned)events);return errors!=0;
 }

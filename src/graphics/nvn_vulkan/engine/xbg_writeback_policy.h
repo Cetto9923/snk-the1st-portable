@@ -50,12 +50,15 @@ bool xbg_wb_needs_partial_merge(const Pending &pending,uint64_t address,uint64_t
 // ranges; the caller must separately validate GPU buffer lifetime, barriers,
 // pending reports, and VkBuffer copy alignment before recording any command.
 struct XbgWritebackOverlay {size_t index;uint64_t source_offset,dest_offset,bytes;};
-template<class Pending>
-bool xbg_wb_overlay_plan(const Pending &pending,uint64_t address,uint64_t bytes,std::vector<XbgWritebackOverlay> &out){
+// Same plan, with a predicate that excludes entries which are no longer valid.
+// Indices in the plan remain indices into the original container.
+template<class Pending,class Skip>
+bool xbg_wb_overlay_plan_if(const Pending &pending,uint64_t address,uint64_t bytes,std::vector<XbgWritebackOverlay> &out,Skip skip){
     if(!xbg_wb_range_valid(address,bytes) || (bytes&3u))return false;
     std::vector<XbgWritebackOverlay> plan;
     for(size_t i=0;i<pending.size();++i){
         const auto &w=pending[i];if(!xbg_wb_range_valid(w.addr,w.bytes))return false;
+        if(skip(w))continue;
         if(!xbg_wb_overlaps(address,bytes,w.addr,w.bytes))continue;
         const uint64_t begin=address>w.addr?address:w.addr;
         const uint64_t end=(address+bytes)<(w.addr+w.bytes)?address+bytes:w.addr+w.bytes;
@@ -64,6 +67,10 @@ bool xbg_wb_overlay_plan(const Pending &pending,uint64_t address,uint64_t bytes,
         plan.push_back(copy);
     }
     if(plan.empty())return false;out.swap(plan);return true;
+}
+template<class Pending>
+bool xbg_wb_overlay_plan(const Pending &pending,uint64_t address,uint64_t bytes,std::vector<XbgWritebackOverlay> &out){
+    return xbg_wb_overlay_plan_if(pending,address,bytes,out,[](const auto &){return false;});
 }
 template<class Pending,class Flags,class Aliases>
 bool xbg_wb_superseded(const Pending &pending,size_t index,bool enabled,Flags flags,Aliases aliases) {

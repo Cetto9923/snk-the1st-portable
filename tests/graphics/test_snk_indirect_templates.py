@@ -174,15 +174,37 @@ int main(){
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 struct Image {};
 bool image_alias=false;
 uint64_t writeback_bytes=0,invalidated=0,cache_invalidated=0,cache_invalidations=0;
 struct Buffer {void *mapped;size_t size;void invalidate(){++cache_invalidations;cache_invalidated=size;}};
-struct PendingWriteback {uint64_t addr,bytes,modified_bytes;Buffer buffer;};
+struct OwnedIndirectBuffer {};
+struct Slot {uint64_t generation=1;};
+Slot slots[2];unsigned slot_index=0;
+struct PendingWriteback {
+    uint64_t addr,bytes,modified_bytes;
+    Buffer buffer;
+    const void *slot=nullptr;
+    std::shared_ptr<OwnedIndirectBuffer> resident_owner;
+    uint64_t resident_slot_serial=0;
+    uint64_t resident_registry_generation=0;
+    uint64_t resident_baseline_stamp=0;
+    bool resident_invalidated=false;
+};
 template<class F> void for_images_overlapping(uint64_t,uint64_t,F callback){
     if(image_alias){Image image;callback(image);}
 }
-void invalidate_cpu_range(uint64_t,uint64_t bytes){invalidated=bytes;}
+void invalidate_cpu_range(uint64_t,uint64_t bytes,bool=true){invalidated=bytes;}
+int nvn_dirty_since(const void *,size_t,uint64_t){return 0;}
+namespace xbg_resident_storage {
+constexpr uint64_t target_address=0x1000;
+constexpr uint64_t target_bytes=96;
+}
+namespace resident_storage {
+bool release_if_owner(const std::shared_ptr<OwnedIndirectBuffer> &,const char *){return false;}
+bool publish(PendingWriteback &){return false;}
+}
 ''' + function + r'''
 int main(){
     std::array<uint8_t,96> cpu,gpu;

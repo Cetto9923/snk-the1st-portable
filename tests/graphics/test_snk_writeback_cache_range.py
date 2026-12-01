@@ -28,6 +28,7 @@ class WritebackCacheRangeTests(unittest.TestCase):
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 using VkBuffer=uint64_t;
 using VkDeviceMemory=uint64_t;
@@ -53,14 +54,38 @@ static void need(bool value,const char *) {assert(value);}
 #define VK(call) assert((call)==0)
 ''' + buffer + r'''
 struct Image {};
-struct PendingWriteback {uint64_t addr,bytes,modified_bytes;Buffer buffer;};
+struct OwnedIndirectBuffer {};
+struct Slot {uint64_t generation=1;};
+static Slot slots[2];
+static unsigned slot_index=0;
+struct PendingWriteback {
+    uint64_t addr,bytes,modified_bytes;
+    Buffer buffer;
+    const void *slot=nullptr;
+    std::shared_ptr<OwnedIndirectBuffer> resident_owner;
+    uint64_t resident_slot_serial=0;
+    uint64_t resident_registry_generation=0;
+    uint64_t resident_baseline_stamp=0;
+    bool resident_invalidated=false;
+};
 static bool image_alias;
 static uint64_t writeback_bytes,cpu_dirty_address,cpu_dirty_bytes;
 template<class F>static void for_images_overlapping(uint64_t,uint64_t,F callback) {
     if(image_alias){Image image;callback(image);}
 }
-static void invalidate_cpu_range(uint64_t address,uint64_t bytes) {
+static void invalidate_cpu_range(uint64_t address,uint64_t bytes,bool=true) {
     cpu_dirty_address=address;cpu_dirty_bytes=bytes;
+}
+static int nvn_dirty_since(const void *,size_t,uint64_t) { return 0; }
+namespace xbg_resident_storage {
+static constexpr uint64_t target_address=0x1000;
+static constexpr uint64_t target_bytes=192;
+}
+namespace resident_storage {
+static bool release_if_owner(const std::shared_ptr<OwnedIndirectBuffer> &,const char *) {
+    return false;
+}
+static bool publish(PendingWriteback &) { return false; }
 }
 ''' + apply + r'''
 static void run_case(size_t total,uint64_t modified,bool alias,bool coherent,

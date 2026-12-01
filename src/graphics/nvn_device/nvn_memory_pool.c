@@ -497,6 +497,29 @@ void *nvn_memory_pool_resolve_address(uint64_t address, size_t *available) {
     return resolved;
 }
 
+int nvn_memory_pool_range_info(uint64_t address, size_t bytes, uint64_t *base,
+                               uint64_t *pool_bytes, uint32_t *flags) {
+    size_t i;
+    int found = 0;
+    if (!bytes || address > UINT64_MAX - bytes) return 0;
+    pthread_mutex_lock(&s_pool_lock);
+    for (i = 0; i < NVN_MEMORY_POOL_MAX_POOLS; i++) {
+        nvn_memory_pool_state *p = &s_pools[i];
+        uint64_t storage_base;
+        if (!p->in_use || !p->initialized || !p->storage) continue;
+        storage_base = (uint64_t)(uintptr_t)p->storage;
+        if (address < storage_base || address - storage_base >= p->size ||
+            bytes > p->size - (address - storage_base)) continue;
+        if (base) *base = storage_base;
+        if (pool_bytes) *pool_bytes = p->size;
+        if (flags) *flags = p->flags;
+        found = 1;
+        break;
+    }
+    pthread_mutex_unlock(&s_pool_lock);
+    return found;
+}
+
 /* ------------------------------------------------------------------ */
 /* The names                                                           */
 /* ------------------------------------------------------------------ */

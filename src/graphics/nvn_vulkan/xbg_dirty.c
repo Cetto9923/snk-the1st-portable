@@ -184,7 +184,7 @@ void xbg_dirty_add(const void *memory, size_t bytes) {
     dirty_range *range = NULL;
     for (unsigned i = 0; i < count; ++i) {
         dirty_range *candidate = ranges[i];
-        if (!atomic_load(&candidate->live) && candidate->begin == begin && candidate->end == end) {
+        if (candidate->begin == begin && candidate->end == end) {
             range = candidate;
             break;
         }
@@ -212,7 +212,6 @@ void xbg_dirty_add(const void *memory, size_t bytes) {
             atomic_init(&range->state[page], PAGE_WRITABLE);
             atomic_init(&range->generation[page], stamp);
         } else {
-            atomic_store(&range->state[page], PAGE_WRITABLE);
             atomic_store(&range->generation[page], stamp);
         }
     }
@@ -237,7 +236,6 @@ void xbg_dirty_remove(const void *memory) {
                 if (atomic_load(&ranges[j]->live))
                     prepare_range(ranges[j], range->begin, range->end - range->begin);
             atomic_store(&range->live, 0);
-            break;
         }
     }
     pthread_mutex_unlock(&range_mutex);

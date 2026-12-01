@@ -5,21 +5,30 @@ import android.os.Environment;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.Locale;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Restores guest save files from a previous export in Download into the game's save root.
  */
 final class SaveRestorer {
     private static final String TAG = "SNK-SaveRestore";
+    private static final LinkOption NO_LINKS = LinkOption.NOFOLLOW_LINKS;
 
     static final class Result {
         final File directory;
@@ -43,6 +52,14 @@ final class SaveRestorer {
     }
 
     private SaveRestorer() {}
+
+    static Result restoreFiles(File backupDir, File targetDir) {
+        return restoreFiles(backupDir, targetDir, false);
+    }
+
+    static Result restoreSnapshotFiles(File backupDir, File targetDir) {
+        return restoreFiles(backupDir, targetDir, true);
+    }
 
     static List<File> listBackupDirectories() {
         List<File> list = new ArrayList<File>();
@@ -71,65 +88,189 @@ final class SaveRestorer {
 
     static Result restore(Context context, File backupDir, File targetDir) {
         if (context == null) return new Result(backupDir, 0, 0, "缺少 context");
+        return restoreFiles(backupDir, targetDir);
+    }
+
+    static Result restoreSnapshot(Context context, File backupDir, File targetDir) {
+        if (context == null) return new Result(backupDir, 0, 0, "缺少 context");
+        return restoreSnapshotFiles(backupDir, targetDir);
+    }
+
+    private static Path previousPath(Path target) {
+        return target.resolveSibling(".snk-previous-" + target.getFileName());
+    }
+
+    // If the process died between the two directory renames, recover the old
+    // directory before a guest can create a fresh, empty save root.
+    static synchronized void recoverInterrupted(File directory) throws IOException {
+        Path target = directory.toPath();
+        Path previous = previousPath(target);
+        if (Files.notExists(target, NO_LINKS) && Files.isDirectory(previous, NO_LINKS)) {
+            Files.move(previous, target, StandardCopyOption.ATOMIC_MOVE);
+        }
+    }
+
+    private static synchronized Result restoreFiles(File backupDir, File targetDir,
+                                       boolean skipSnapshotMetadata) {
         if (backupDir == null || !backupDir.isDirectory())
             return new Result(backupDir, 0, 0, "备份目录不存在：" + backupDir);
         if (targetDir == null)
             return new Result(backupDir, 0, 0, "目标存档目录为空");
 
-        if (!targetDir.isDirectory() && !targetDir.mkdirs()) {
-            return new Result(backupDir, 0, 0, "无法创建目标存档目录：" + targetDir.getAbsolutePath());
-        }
-
+        Path staging = null;
+        Path previous = null;
+        Path target = null;
         try {
-            long[] stats = new long[2]; // count, bytes
-            copyDirectory(backupDir, targetDir, stats);
-
-            if (stats[0] == 0) {
-                return new Result(backupDir, 0, 0, "备份目录中未发现可还原的文件");
+            Path source = backupDir.toPath().toRealPath();
+            File parent = targetDir.getParentFile();
+            if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) {
+                throw new IOException("无法创建目标存档父目录");
             }
-            Log.i(TAG, "restore complete: count=" + stats[0] + " bytes=" + stats[1] + " from=" + backupDir.getAbsolutePath());
-            return new Result(backupDir, (int)stats[0], stats[1], null);
-        } catch (Throwable t) {
+            Path parentPath = parent.toPath().toRealPath();
+            target = parentPath.resolve(targetDir.getName());
+            if (target.startsWith(source)) throw new IOException("目标存档不能位于备份目录内");
+            if (source.startsWith(target)) throw new IOException("备份目录不能位于目标存档内");
+
+            recoverInterrupted(target.toFile());
+            staging = Files.createTempDirectory(parentPath, ".snk-restore-");
+            Map<String, byte[]> expected = collectAndVerify(
+                    source, staging, skipSnapshotMetadata);
+            if (expected.isEmpty()) throw new IOException("备份目录中未发现可还原的文件");
+
+            Map<String, Path> restored = new TreeMap<>();
+            collect(staging, staging, restored);
+            if (!expected.keySet().equals(restored.keySet())) {
+                throw new IOException("临时恢复目录的文件列表与备份不一致");
+            }
+            long total = 0;
+            for (Map.Entry<String, Path> entry : restored.entrySet()) {
+                if (!Arrays.equals(expected.get(entry.getKey()), sha256(entry.getValue()))) {
+                    throw new IOException("临时恢复目录校验失败：" + entry.getKey());
+                }
+                total += Files.size(entry.getValue());
+            }
+
+            if (Files.exists(target, NO_LINKS)) {
+                if (!Files.isDirectory(target, NO_LINKS)) {
+                    throw new IOException("目标存档路径不是目录");
+                }
+                Path rollback = previousPath(target);
+                if (Files.exists(rollback, NO_LINKS)) {
+                    SaveExporter.cleanup(rollback);
+                    if (Files.exists(rollback, NO_LINKS))
+                        throw new IOException("无法清理上一次还原的存档副本");
+                }
+                previous = rollback;
+                Files.move(target, previous, StandardCopyOption.ATOMIC_MOVE);
+            }
+            try {
+                Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
+                staging = null;
+            } catch (IOException moveFailure) {
+                if (previous != null) {
+                    try {
+                        Files.move(previous, target, StandardCopyOption.ATOMIC_MOVE);
+                        previous = null;
+                    } catch (IOException rollbackFailure) {
+                        moveFailure.addSuppressed(rollbackFailure);
+                    }
+                }
+                throw moveFailure;
+            }
+
+            if (previous != null) {
+                SaveExporter.cleanup(previous);
+                previous = null;
+            }
+            Log.i(TAG, "restore complete: count=" + expected.size() + " bytes=" + total
+                    + " from=" + backupDir.getAbsolutePath());
+            return new Result(backupDir, expected.size(), total, null);
+        } catch (IOException | SecurityException | NoSuchAlgorithmException t) {
             Log.e(TAG, "restore failed", t);
             return new Result(backupDir, 0, 0, String.valueOf(t.getMessage()));
-        }
-    }
-
-    private static void copyDirectory(File sourceDir, File targetDir, long[] stats) {
-        File[] files = sourceDir.listFiles();
-        if (files == null) return;
-        for (File f : files) {
-            if (f.getName().equals("README.txt")) continue;
-            if (f.isDirectory()) {
-                File sub = new File(targetDir, f.getName());
-                if (sub.isDirectory() || sub.mkdirs()) {
-                    copyDirectory(f, sub, stats);
+        } finally {
+            if (staging != null) SaveExporter.cleanup(staging);
+            if (previous != null) {
+                try {
+                    if (!Files.exists(target, NO_LINKS)) {
+                        Files.move(previous, target, StandardCopyOption.ATOMIC_MOVE);
+                        previous = null;
+                    }
+                } catch (IOException restoreFailure) {
+                    Log.e(TAG, "restore rollback failed", restoreFailure);
                 }
-            } else if (f.isFile()) {
-                long size = copyFile(f, new File(targetDir, f.getName()));
-                if (size >= 0) {
-                    stats[0]++;
-                    stats[1] += size;
+                if (previous != null) {
+                    Log.e(TAG, "previous save retained at " + previous);
                 }
             }
         }
     }
 
-    private static long copyFile(File source, File target) {
-        try (InputStream in = new FileInputStream(source);
-             OutputStream out = new FileOutputStream(target)) {
-            byte[] buffer = new byte[64 * 1024];
-            long total = 0;
-            int read;
-            while ((read = in.read(buffer)) > 0) {
-                out.write(buffer, 0, read);
-                total += read;
-            }
-            out.flush();
-            return total;
-        } catch (IOException | SecurityException e) {
-            Log.w(TAG, "copy failed for " + source.getName() + ": " + e.getMessage());
-            return -1;
+    private static Map<String, byte[]> collectAndVerify(Path source, Path staging,
+                                                        boolean skipSnapshotMetadata)
+            throws IOException, NoSuchAlgorithmException {
+        Map<String, Path> files = new TreeMap<>();
+        collect(source, source, files, skipSnapshotMetadata);
+        if (files.containsKey("README.txt")) files.remove("README.txt");
+        Map<String, byte[]> expected = new TreeMap<>();
+        for (Map.Entry<String, Path> entry : files.entrySet()) {
+            Path copy = staging.resolve(entry.getKey());
+            Files.createDirectories(copy.getParent());
+            Files.copy(entry.getValue(), copy, NO_LINKS);
+            expected.put(entry.getKey(), sha256(entry.getValue()));
         }
+        Path manifest = source.resolve("README.txt");
+        if (!skipSnapshotMetadata && Files.isRegularFile(manifest, NO_LINKS)) {
+            List<String> lines = Files.readAllLines(manifest, StandardCharsets.UTF_8);
+            if (lines.size() >= 2 && lines.get(0).equals("SNK the 1st save export")
+                    && lines.get(1).equals("SHA-256")) {
+                List<String> records = new ArrayList<>();
+                for (Map.Entry<String, byte[]> entry : expected.entrySet()) {
+                    StringBuilder record = new StringBuilder();
+                    for (byte b : entry.getValue())
+                        record.append(String.format(Locale.ROOT, "%02x", b & 255));
+                    records.add(record.append("  ").append(entry.getKey()).toString());
+                }
+                List<String> declared = new ArrayList<>(lines.subList(2, lines.size()));
+                Collections.sort(declared);
+                Collections.sort(records);
+                if (!declared.equals(records)) throw new IOException("导出清单与存档内容不一致");
+            }
+        }
+        return expected;
+    }
+
+    private static void collect(Path root, Path dir, Map<String, Path> files,
+                                boolean skipSnapshotMetadata) throws IOException {
+        try (java.nio.file.DirectoryStream<Path> children = Files.newDirectoryStream(dir)) {
+            for (Path path : children) {
+                String name = path.getFileName().toString();
+                if (name.equals("README.txt")) continue;
+                if (skipSnapshotMetadata && (name.equals("meta.txt") || name.equals("thumb.png"))) {
+                    continue;
+                }
+                if (Files.isDirectory(path, NO_LINKS)) {
+                    collect(root, path, files, skipSnapshotMetadata);
+                }
+                else if (Files.isRegularFile(path, NO_LINKS)) {
+                    files.put(root.relativize(path).toString(), path);
+                } else {
+                    throw new IOException("备份范围包含非普通文件");
+                }
+            }
+        }
+    }
+
+    private static void collect(Path root, Path dir, Map<String, Path> files) throws IOException {
+        collect(root, dir, files, false);
+    }
+
+    private static byte[] sha256(Path file) throws IOException, NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[65536];
+        try (InputStream in = Files.newInputStream(file, NO_LINKS)) {
+            for (int n; (n = in.read(buffer)) != -1; ) digest.update(buffer, 0, n);
+        }
+        return digest.digest();
     }
 }

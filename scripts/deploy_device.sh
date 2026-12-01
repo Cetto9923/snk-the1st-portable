@@ -2,14 +2,13 @@
 # Launch existing installation without replacing resources or clearing logs.
 set -euo pipefail
 HONOR_SERIAL='A42BBB5109000333'
-RG477M_SERIAL='RG477M01445122'
 serial="${FFRS_DEVICE:-$HONOR_SERIAL}"
 package='org.snk.the1st.gamewindow'
 activity='org.snk.the1st.GameActivity'
 root="$(cd "$(dirname "$0")/.." && pwd)"
 logdir="$root/.local/logs/device-launch/$(date +%Y%m%d-%H%M%S)"
-if [[ "$serial" != "$HONOR_SERIAL" && "$serial" != "$RG477M_SERIAL" ]]; then
-    echo "BLOCKED_DEVICE: device $serial not supported (expected Honor: $HONOR_SERIAL, RG477M: $RG477M_SERIAL)" >&2
+if [[ "$serial" != "$HONOR_SERIAL" ]]; then
+    echo "BLOCKED_DEVICE: this release entry is limited to Honor $HONOR_SERIAL; got $serial" >&2
     exit 2
 fi
 mkdir -p "$logdir"

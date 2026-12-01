@@ -5,6 +5,11 @@
 #include <android/native_window_jni.h>
 
 #include <pthread.h>
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+
+#include <jni.h>
 
 #include "native_window.h"
 #include "nso_host.h"
@@ -17,6 +22,113 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_org_snk_the1st_GameWindowNative_presentedFrames(JNIEnv*, jclass) {
     return static_cast<jlong>(nvn_engine_presented_frames());
 }
+
+namespace {
+JavaVM *g_java_vm = nullptr;
+pthread_mutex_t g_swkbd_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_swkbd_condition = PTHREAD_COND_INITIALIZER;
+bool g_swkbd_pending = false;
+bool g_swkbd_accepted = false;
+uint64_t g_swkbd_request_id = 0;
+char g_swkbd_result[512] = "";
+
+void FinishSoftwareKeyboard(uint64_t request_id, bool accepted, const char *text) {
+    pthread_mutex_lock(&g_swkbd_mutex);
+    if (g_swkbd_pending && g_swkbd_request_id == request_id) {
+        g_swkbd_accepted = accepted;
+        if (accepted && text) {
+            strncpy(g_swkbd_result, text, sizeof(g_swkbd_result) - 1);
+            g_swkbd_result[sizeof(g_swkbd_result) - 1] = '\0';
+        } else {
+            g_swkbd_result[0] = '\0';
+        }
+        g_swkbd_pending = false;
+        pthread_cond_broadcast(&g_swkbd_condition);
+    }
+    pthread_mutex_unlock(&g_swkbd_mutex);
+}
+
+int RequestSoftwareKeyboard(const char *initial_text, const char *guide_text,
+                            char *result_text, size_t result_capacity) {
+    JavaVM *vm = g_java_vm;
+    if (!vm || !result_text || result_capacity == 0) return -1;
+    result_text[0] = '\0';
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    const jint status = vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return -1;
+        attached = true;
+    } else if (status != JNI_OK) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_swkbd_mutex);
+    if (g_swkbd_pending) {
+        pthread_mutex_unlock(&g_swkbd_mutex);
+        if (attached) vm->DetachCurrentThread();
+        return -1;
+    }
+    const uint64_t request_id = ++g_swkbd_request_id;
+    g_swkbd_pending = true;
+    g_swkbd_accepted = false;
+    g_swkbd_result[0] = '\0';
+    pthread_mutex_unlock(&g_swkbd_mutex);
+    jclass type = env->FindClass("org/snk/the1st/GameActivity");
+    jmethodID request = type == nullptr ? nullptr :
+            env->GetStaticMethodID(type, "requestSoftKeyboard",
+                    "(JLjava/lang/String;Ljava/lang/String;)V");
+    bool posted = false;
+    if (request != nullptr) {
+        jstring initial = initial_text && *initial_text
+                ? env->NewStringUTF(initial_text) : nullptr;
+        jstring guide = guide_text && *guide_text
+                ? env->NewStringUTF(guide_text) : nullptr;
+        env->CallStaticVoidMethod(type, request, static_cast<jlong>(request_id), initial, guide);
+        if (env->ExceptionCheck()) {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        } else {
+            posted = true;
+        }
+        if (initial) env->DeleteLocalRef(initial);
+        if (guide) env->DeleteLocalRef(guide);
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (type) env->DeleteLocalRef(type);
+    int wait_status = 0;
+    if (posted) {
+        pthread_mutex_lock(&g_swkbd_mutex);
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 120;
+        while (g_swkbd_pending && g_swkbd_request_id == request_id
+                && wait_status == 0) {
+            wait_status = pthread_cond_timedwait(
+                    &g_swkbd_condition, &g_swkbd_mutex, &deadline);
+        }
+        if (wait_status != 0 && g_swkbd_pending && g_swkbd_request_id == request_id) {
+            g_swkbd_pending = false;
+            g_swkbd_accepted = false;
+            g_swkbd_result[0] = '\0';
+        }
+        const bool accepted = g_swkbd_accepted && !g_swkbd_pending
+                && g_swkbd_request_id == request_id;
+        if (accepted) {
+            strncpy(result_text, g_swkbd_result, result_capacity - 1);
+            result_text[result_capacity - 1] = '\0';
+            snk_swkbd_set_custom_text(result_text);
+        }
+        pthread_mutex_unlock(&g_swkbd_mutex);
+        if (!accepted) wait_status = -1;
+    } else {
+        FinishSoftwareKeyboard(request_id, false, nullptr);
+        wait_status = -1;
+    }
+    if (attached) vm->DetachCurrentThread();
+    return wait_status == 0 ? 0 : -1;
+}
+}  // namespace
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_snk_the1st_GameWindowNative_setReverseLandscape(JNIEnv*, jclass, jboolean reverse) {
@@ -34,6 +146,15 @@ Java_org_snk_the1st_GameWindowNative_setSwkbdText(JNIEnv* env, jclass, jstring t
         snk_swkbd_set_custom_text(chars);
         env->ReleaseStringUTFChars(text, chars);
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_completeSwkbd(
+        JNIEnv* env, jclass, jlong request_id, jboolean accepted, jstring text) {
+    const char *chars = text == nullptr ? nullptr : env->GetStringUTFChars(text, nullptr);
+    FinishSoftwareKeyboard(static_cast<uint64_t>(request_id),
+            accepted == JNI_TRUE, chars);
+    if (chars) env->ReleaseStringUTFChars(text, chars);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -106,6 +227,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_snk_the1st_GameWindowNative_setFocusState(JNIEnv*, jclass, jint state) {
     nso_host_oe_set_host_focus(static_cast<uint32_t>(state));
     if (xbg_game_set_focus) xbg_game_set_focus(state == 1 ? 1 : 0);
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
+    g_java_vm = vm;
+    snk_swkbd_set_request_handler(RequestSoftwareKeyboard);
+    return JNI_VERSION_1_6;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

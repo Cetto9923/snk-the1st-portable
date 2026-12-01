@@ -39,15 +39,24 @@ public class PadLifecycle extends Parent {
     boolean resumed = true, padConnected = true;
     long padButtons, axisButtons, touchButtons;
     int padLx, padLy, padRx, padRy, touchLx, touchLy, touchRx, touchRy;
+    int menuConfirmKey, menuStickX, menuStickY;
+    final Object fpsUpdate = new Object(), guestWatch = new Object(), padShortcutDispatch = new Object();
+    static class Handler { void removeCallbacks(Object ignored) {} }
+    final Handler guestWatchHandler = new Handler();
+    final java.lang.ref.WeakReference<PadLifecycle> currentActivity = new java.lang.ref.WeakReference<>(this);
+    static class Shortcut { long buttons; void reset() { buttons = 0; } }
+    final Shortcut padShortcut = new Shortcut();
+    void cancelActiveSoftKeyboard() {}
     TouchPad touchPad = new TouchPad(this);
     static class TouchPad {
         PadLifecycle owner;
-        int lsId, rsId, dragMode;
+        boolean shown, menuOpen;
+        int lsId, rsId, l3Id, r3Id, dragMode;
         long pressed;
         TouchPad(PadLifecycle activity) { owner = activity; }
 ''' + clear + r'''
     }
-''' + publish + '\n' + pause + r'''
+''' + method(source, 'private void clearPhysicalInputs() {') + publish + '\n' + pause + r'''
     public static void main(String[] args) {
         PadLifecycle activity = new PadLifecycle();
         activity.padButtons = 1; activity.axisButtons = 2; activity.touchButtons = 4;

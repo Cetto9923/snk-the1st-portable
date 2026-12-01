@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class TargetFpsMarker(unittest.TestCase):
     def test_marker_precedence_and_defaults(self):
         source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
-        start = source.index('static uint64_t s_target_frame_ns =')
+        start = source.index('static std::atomic<int> s_selected_frame_rate{0};')
         end = source.index('static uint64_t xbg_frame_pace()', start)
         body = source[start:end]
         fixture = r'''#include <cstdio>
@@ -33,6 +33,7 @@ static void marker(const char *value) {
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
     parent = argv[1];
+    (void)s_sampled_frame_rate;
     (void)s_next_present_ns;
     (void)s_pace_check_counter;
     unsetenv("FFRS_TARGET_FPS");

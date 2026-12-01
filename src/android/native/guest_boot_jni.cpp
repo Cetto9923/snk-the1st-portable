@@ -439,7 +439,8 @@ Java_org_snk_the1st_GameWindowNative_setProfileTargetFps(JNIEnv*, jclass, jint f
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_snk_the1st_GameWindowNative_setDisplaySettings(JNIEnv*, jclass, jint fps, jint render_height) {
-    const int normalized = (render_height == 450 || render_height == 540 || render_height == 720) ? render_height : 0;
+    const int normalized = (render_height == 450 || render_height == 540 ||
+                            render_height == 720 || render_height == 900) ? render_height : 0;
     g_render_height.store(normalized, std::memory_order_release);
     if (xbg_game_set_frame_rate) xbg_game_set_frame_rate(fps);
     guest_process_set_target_fps(fps);
@@ -450,13 +451,19 @@ Java_org_snk_the1st_GameWindowNative_setDisplaySettings(JNIEnv*, jclass, jint fp
     } else if (fps == 0) {
         setenv("FFRS_TARGET_FPS", "0", 1);
     }
-    const char *hstr = normalized == 450 ? "450" : normalized == 540 ? "540" : normalized == 720 ? "720" : "0";
+    const char *hstr = normalized == 450 ? "450" :
+                       normalized == 540 ? "540" :
+                       normalized == 720 ? "720" :
+                       normalized == 900 ? "900" : "0";
     setenv("FFRS_PROFILE_RENDER_HEIGHT", hstr, 1);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_snk_the1st_GameWindowNative_setProfileRenderHeight(JNIEnv*, jclass, jint height) {
-    const char *value = height == 450 ? "450" : height == 540 ? "540" : height == 720 ? "720" : "0";
+    const char *value = height == 450 ? "450" :
+                        height == 540 ? "540" :
+                        height == 720 ? "720" :
+                        height == 900 ? "900" : "0";
     setenv("FFRS_PROFILE_RENDER_HEIGHT", value, 1);
 }
 

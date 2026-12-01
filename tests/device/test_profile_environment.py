@@ -36,7 +36,7 @@ final class HonorPresentationContract {
             subprocess.run(['javac', '-d', directory, str(source), str(test)], check=True)
             subprocess.run(['java', '-cp', directory, 'org.snk.the1st.HonorPresentationContract'], check=True)
 
-    def test_rg477m_graphics_switch_and_450_native_height(self):
+    def test_profile_graphics_switch_and_native_render_heights(self):
         source = (ROOT / 'src/android/native/guest_boot_jni.cpp').read_text()
         bodies = []
         for signature, alias in [
@@ -54,9 +54,10 @@ int main(){
     graphics(true);assert(!strcmp(getenv("FFRS_PROFILE_RG477M"),"1"));
     render(450);assert(!strcmp(getenv("FFRS_PROFILE_RENDER_HEIGHT"),"450"));
     graphics(false);assert(!strcmp(getenv("FFRS_PROFILE_RG477M"),"0"));
-    for(int height:{0,540,720,1080,777}){
+    for(int height:{0,450,540,720,900,1080,777}){
         render(height);
-        const char *expected=height==540?"540":height==720?"720":"0";
+        const char *expected=height==450?"450":height==540?"540":
+                             height==720?"720":height==900?"900":"0";
         assert(!strcmp(getenv("FFRS_PROFILE_RENDER_HEIGHT"),expected));
     }
 }
@@ -79,7 +80,7 @@ int main(){
         start = source.index(signature) + len(signature)
         end = source.index('\n}\n', start)
         body = source[start:end]
-        fixture = '''#include <cstdlib>\n#include <cstring>\n#include <cstdio>\n'''
+        fixture = '''#include <cstdlib>\n#include <cstring>\n#include <cstdio>\nstatic void guest_process_set_target_fps(int fps) { (void)fps; }\n'''
         fixture += 'static void apply(int fps, bool tablet) {' + body + '\n}\n'
         fixture += r'''
 static bool eq(const char *name, const char *wanted) {
@@ -164,11 +165,13 @@ int main(void) {
         end = source.index('    VkSemaphore acquire_sem', begin)
         body = source[begin:end]
         fixture = r"""#include <stdint.h>
+#include <stdbool.h>
 #include <assert.h>
 #include <stddef.h>
 #define VK_NULL_HANDLE 0
 #define NVN_PRESENT_SKIPPED 1
 struct State { int present_path_ready; int swapchain; void *surface; uint64_t window_generation; };
+struct LiveCreate { struct State *device; int created; };
 static uint64_t generation = 1;
 static int destroyed, created;
 static int create_ok = 1;
@@ -186,9 +189,23 @@ static int nvn_vulkan_create_window_surface(struct State *st, void *window,
     st->present_path_ready = 1; st->swapchain = 1; st->window_generation = generation;
     return 1;
 }
+static void nvn_vulkan_create_live_callback(void *window, void *opaque) {
+    struct LiveCreate *request = (struct LiveCreate *)opaque;
+    uint32_t width = 0, height = 0;
+    void *surface = NULL, *swapchain = NULL;
+    request->created = nvn_vulkan_create_window_surface(request->device, window,
+                                                        &width, &height, &surface, &swapchain);
+}
+static bool nso_host_native_window_use(void (*fn)(void *, void *), void *context) {
+    fn((void *)1, context);
+    return true;
+}
+static int nvn_vulkan_create_current_window_surface(struct State *st) {
+    struct LiveCreate request = {st, 0};
+    return nso_host_native_window_use(nvn_vulkan_create_live_callback, &request) && request.created;
+}
 static int prepare(struct State *st) {
     struct State *device = st;
-    void *cur_win = st;
 """ + body + r"""
     return 0;
 }
@@ -218,21 +235,31 @@ int main(void) {
 
     def test_inline_gate_is_tablet_and_observed_gpu_only(self):
         source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
+        gate_start = source.index('bool honor_inline_device(')
+        gate_end = source.index('\n}', gate_start) + len('\n}')
+        gate = source[gate_start:gate_end]
         anchor = source.index('vkGetPhysicalDeviceProperties(cfg.physical,&properties)')
         start = source.index('#ifdef XBG_HAVE_SPIRV_OPT\n', anchor) + len('#ifdef XBG_HAVE_SPIRV_OPT\n')
         end = source.index('\n#endif', start)
-        body = source[start:end]
+        body = source[start:end].replace(
+            'honor_inline_device(readback_model, properties)',
+            'honor_inline_device(model, properties)')
         fixture = r"""#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-struct Properties { unsigned vendorID; const char *deviceName; } properties;
+struct Properties { unsigned vendorID; unsigned deviceID; unsigned driverVersion;
+                    const char *deviceName; } properties;
+using VkPhysicalDeviceProperties = Properties;
 struct Config { const char *shader_directory; } cfg;
 static bool honor_inline_enabled = false;
 static void xbg_logf(const char *, ...) {}
-static bool decide(const char *profile, unsigned vendor, const char *device, const char *directory) {
+""" + gate + r"""
+static bool decide(const char *profile, const char *model, unsigned vendor,
+                   unsigned device_id, unsigned driver, const char *device,
+                   const char *directory) {
     setenv("FFRS_PROFILE_TABLET", profile, 1);
-    properties = {vendor, device};
+    properties = {vendor, device_id, driver, device};
     cfg.shader_directory = directory;
 """ + body + r"""
     return honor_inline_enabled;
@@ -240,14 +267,26 @@ static bool decide(const char *profile, unsigned vendor, const char *device, con
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
     const std::string shaders = std::string(argv[1]) + "/shaders";
-    if (decide("0", 0x5143, "Adreno (TM) 735", shaders.c_str())) return 2;
-    if (decide("1", 0x13b5, "Mali-G615", shaders.c_str())) return 3;
-    if (decide("1", 0x5143, "Adreno (TM) 7350", shaders.c_str())) return 4;
-    if (!decide("1", 0x5143, "Adreno (TM) 735", shaders.c_str())) return 5;
+    const char *honor = "ROD2-W69";
+    if (decide("0", honor, 0x5143, 0x43030b00, 0x802fa02e,
+               "Adreno (TM) 735", shaders.c_str())) return 2;
+    if (decide("1", honor, 0x13b5, 0x43030b00, 0x802fa02e,
+               "Adreno (TM) 735", shaders.c_str())) return 3;
+    if (decide("1", "ROD2-W690", 0x5143, 0x43030b00, 0x802fa02e,
+               "Adreno (TM) 735", shaders.c_str())) return 4;
+    if (decide("1", honor, 0x5143, 0x43030b01, 0x802fa02e,
+               "Adreno (TM) 735", shaders.c_str())) return 5;
+    if (decide("1", honor, 0x5143, 0x43030b00, 0x802fa02f,
+               "Adreno (TM) 735", shaders.c_str())) return 6;
+    if (decide("1", honor, 0x5143, 0x43030b00, 0x802fa02e,
+               "Adreno (TM) 7350", shaders.c_str())) return 7;
+    if (!decide("1", honor, 0x5143, 0x43030b00, 0x802fa02e,
+                "Adreno (TM) 735", shaders.c_str())) return 8;
     FILE *marker = fopen((std::string(argv[1]) + "/gfx-honor-inline").c_str(), "wb");
-    if (!marker) return 6;
+    if (!marker) return 9;
     fputs("0", marker); fclose(marker);
-    if (decide("1", 0x5143, "Adreno (TM) 735", shaders.c_str())) return 7;
+    if (decide("1", honor, 0x5143, 0x43030b00, 0x802fa02e,
+               "Adreno (TM) 735", shaders.c_str())) return 10;
     return 0;
 }
 """
@@ -257,6 +296,12 @@ int main(int argc, char **argv) {
             subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                             str(path / 'test.cpp'), '-o', str(path / 'test')], check=True)
             subprocess.run([str(path / 'test'), str(path)], check=True)
+
+        depth_anchor = source.index('// Adreno 735: reusing the open depth/stencil pass flickers')
+        depth_end = source.index('xbg_logf("NVN depth-aspect sample reuse=', depth_anchor)
+        depth_gate = source[depth_anchor:depth_end]
+        self.assertIn('honor_inline_device(readback_model, properties)', depth_gate)
+        self.assertNotIn('!strcmp(properties.deviceName,"Adreno (TM) 735")', depth_gate)
 
 
 if __name__ == '__main__':

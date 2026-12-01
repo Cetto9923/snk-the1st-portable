@@ -52,7 +52,7 @@ int main() {
     def test_real_cache_page_updates_and_gpu_reader_lifetime(self):
         source = (ENGINE / 'xbg_game.cpp').read_text()
         start = source.index('namespace storage_cache {\nint mode=0;')
-        end = source.index('Buffer snapshot_slow(', start)
+        end = source.index('\nnamespace resident_storage {', start)
         cache = source[start:end]
         program = r'''
 #include "xbg_writeback_policy.h"
@@ -210,7 +210,12 @@ int main(){test_pages(4096);test_pages(16384);test_budget();}
         self.assertLess(snapshot.index('cpu_access(address,bytes,1)'), snapshot.index('storage_cache::snapshot('))
         self.assertIn('storage_cache::drop_pool(uintptr_t(p),pit->second)', source)
         self.assertIn('vcache::release();storage_cache::release();wtrack::release()', source)
-        self.assertIn('xbg_dirty_enable((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && (vcache::enabled || storage_cache::mode))', source)
+        start = source.index('xbg_dirty_enable((properties.vendorID')
+        end = source.index(');', start) + 2
+        enable = source[start:end]
+        self.assertIn('vcache::enabled', enable)
+        self.assertIn('storage_cache::mode', enable)
+        self.assertIn('resident_storage::enabled()', enable)
 
 
 if __name__ == '__main__':

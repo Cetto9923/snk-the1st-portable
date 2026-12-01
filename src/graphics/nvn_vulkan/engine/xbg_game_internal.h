@@ -17,6 +17,7 @@ int xbg_backend_failed(void);
 int xbg_shader_control_key(const void *control_0x880,char out_hex17[17]);
 int xbg_device_integer(int property,int *value);
 void xbg_legacy_pool_add(void *memory,size_t bytes);
+void xbg_legacy_pool_invalidate(void *memory);
 void xbg_legacy_pool_del(void *memory);
 void xbg_register_texture(const dpool_t *pool,int id,const tex_t *texture,const view_t *view);
 void xbg_register_sampler(const dpool_t *pool,int id,const samp_par *sampler);

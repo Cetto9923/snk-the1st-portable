@@ -8,32 +8,49 @@ public class DeviceProfileContract {
             throw new AssertionError("native render height " + soc);
     }
     public static void main(String[] args) {
-        check("SM8635", 768, "", "tablet_sd8s", 1080, 30);
-        check("MT6897", 420, "", "phone_mali", 720, 30);
+        check("SM8635", 768, "", "tablet_sd8s", 900, 60);
+        check("MT6897", 420, "", "handheld_mid", 540, 30);
         check(null, 0, null, "handheld_mid", 720, 30);
         check("SM8635", 768, "handheld_mid", "handheld_mid", 540, 30);
-        check("MT6897", 420, "odin_elite", "odin_elite", 1080, 30);
-        check("SM8635", 768, "invalid", "tablet_sd8s", 1080, 30);
-        check("SM8635", 420, "", "phone_adreno", 1080, 30);
+        check("MT6897", 420, "odin_elite", "odin_elite", 900, 30);
+        check("SM8635", 768, "invalid", "tablet_sd8s", 900, 60);
+        check("SM8635", 420, "", "phone_adreno", 900, 60);
         check("SM86350", 768, "", "handheld_mid", 720, 30);
-        check("SM8635", 0, "", "phone_adreno", 1080, 30);
-        check("SM8635", 420, "tablet_sd8s", "tablet_sd8s", 1080, 30);
+        check("SM8635", 0, "", "phone_adreno", 900, 60);
+        check("SM8635", 420, "tablet_sd8s", "tablet_sd8s", 900, 60);
+        DeviceProfile honor = DeviceProfile.select("SM8635", "HONOR ROD2-W69", 768, 1080, "");
+        if (!honor.id.equals("tablet_sd8s") || honor.targetShortEdge != 1080
+                || honor.targetFps != 60 || !honor.fixedPresentation)
+            throw new AssertionError("HONOR ROD2-W69 profile");
+        DeviceProfile honorOverride = DeviceProfile.select(
+                "SM8635", "HONOR ROD2-W69", 768, 1080, "tablet_sd8s");
+        if (!honorOverride.id.equals("tablet_sd8s") || honorOverride.targetShortEdge != 1080
+                || honorOverride.targetFps != 60 || !honorOverride.fixedPresentation)
+            throw new AssertionError("HONOR ROD2-W69 override profile");
+        DeviceProfile genericSm8635 = DeviceProfile.select(
+                "SM8635", "Generic Tablet", 768, 1080, "");
+        if (genericSm8635.fixedPresentation)
+            throw new AssertionError("generic SM8635 inherited Honor presentation");
         DeviceProfile rg = DeviceProfile.select("MT6897", "RG477M", 768, "");
         if (!rg.id.equals("rg477m") || rg.targetShortEdge != 450 || rg.targetFps != 30
                 || rg.nativeRenderHeight() != 450)
             throw new AssertionError("RG477M profile");
         check("MT6897", 420, "rg477m", "rg477m", 450, 30);
-        for (String chip : new String[]{"SM8450", "SM8475", "SM8550", "SM8650", "SM8750", "SM8850",
-                "SM8950", "Qualcomm Technologies, Inc SM8750-AB", "Snapdragon 8 Gen 3", "Snapdragon 8 Elite"})
-            check(chip, 420, "", "phone_adreno", 1080, 30);
+        for (String chip : new String[]{"SM8550", "SM8650", "SM8750", "SM8850"})
+            check(chip, 420, "", "phone_adreno", 900, 60);
+        for (String chip : new String[]{"SM8450", "SM8475"})
+            check(chip, 420, "", "phone_adreno", 720, 30);
         for (String chip : new String[]{"MT6983", "MT6985", "MT6989", "MT6991", "MT6993",
                 "MediaTek MT6993", "Dimensity 9000", "Dimensity 9200+", "Dimensity 9300", "Dimensity 9400", "Dimensity 9500"})
-            check(chip, 420, "", "phone_mali_high", 1080, 30);
+            check(chip, 420, "", "phone_mali_high", 900, 30);
         check("SM88500", 420, "", "handheld_mid", 720, 30);
-        check("SM7675", 420, "", "handheld_mid", 720, 30);
+        check("Qualcomm Technologies, Inc SM8750-AB", 420, "", "handheld_mid", 720, 30);
+        check("Snapdragon 8 Gen 3", 420, "", "handheld_mid", 720, 30);
+        check("Snapdragon 8 Elite", 420, "", "handheld_mid", 720, 30);
+        check("SM7675", 420, "", "phone_adreno", 720, 30);
         check("Dimensity 8400", 420, "", "phone_mali", 720, 30);
         DeviceProfile small = DeviceProfile.select("SM8750", "Test", 420, 720, "");
-        if (small.targetShortEdge != 720 || small.targetFps != 30)
+        if (small.targetShortEdge != 720 || small.targetFps != 60)
             throw new AssertionError("physical screen limit");
         if (DeviceProfile.formFactorWidthDp(1600, 2560, 320, 400) != 800
                 || DeviceProfile.formFactorWidthDp(0, 0, 0, 420) != 420)

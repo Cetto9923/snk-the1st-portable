@@ -36,7 +36,7 @@ class PresentTimingTests(unittest.TestCase):
 typedef struct { uint32_t presentID; uint64_t desiredPresentTime; } VkPresentTimeGOOGLE;
 typedef struct { int sType; const void *pNext; uint32_t swapchainCount; const VkPresentTimeGOOGLE *pTimes; } VkPresentTimesInfoGOOGLE;
 typedef struct { const void *pNext; unsigned waitSemaphoreCount; const void *pWaitSemaphores; unsigned swapchainCount; const void *pSwapchains; const void *pImageIndices; } VkPresentInfoKHR;
-typedef struct { unsigned present_timing_active, present_timing_id; } nvn_vulkan_state;
+typedef struct { unsigned present_timing_active, present_timing_id, display_timing_readback; } nvn_vulkan_state;
 #if defined(__APPLE__)
 extern uint64_t xbg_desired_present_time_ns(void) __attribute__((weak_import));
 #else
@@ -75,7 +75,16 @@ int main(int argc, char **argv) {
     state.present_timing_active=1;desired=0;
     nvn_vulkan_schedule_present(&state,&info,&timing,&time);
     assert(info.pNext==&old_next && state.present_timing_id==0);
+    state.present_timing_id=1;
+    state.display_timing_readback=1;
+    nvn_vulkan_schedule_present(&state,&info,&timing,&time);
+    assert(info.pNext==&timing && timing.pNext==&old_next);
+    assert(time.presentID==2 && time.desiredPresentTime==0);
+    info.pNext=&old_next;
+    state.present_timing_active=0;state.display_timing_readback=0;state.present_timing_id=0;
     desired=1000000000;
+    nvn_vulkan_schedule_present(&state,&info,&timing,&time);
+    state.present_timing_active=1;
     nvn_vulkan_schedule_present(&state,&info,&timing,&time);
 #ifdef WITH_ENGINE
     assert(info.pNext==&timing && timing.pNext==&old_next);
@@ -116,7 +125,8 @@ int main(int argc, char **argv) {
         self.assertIn('extern uint64_t xbg_desired_present_time_ns(void) __attribute__((weak));', source)
         self.assertEqual(source.count('nvn_vulkan_schedule_present(st, &present_info, &timing, &time);'), 2)
         self.assertEqual(source.count('result = vkQueuePresentKHR(st->queue, &present_info);'), 2)
-        self.assertIn('st->present_timing_active = st->display_timing_enabled && present_mode == VK_PRESENT_MODE_FIFO_KHR;', source)
+        self.assertIn('st->present_timing_active = st->display_timing_enabled', source)
+        self.assertIn('&& present_mode == VK_PRESENT_MODE_FIFO_KHR;', source)
         self.assertIn('st->swapchain_supported && display_timing_supported && wants_display_timing', source)
         self.assertIn('wants_display_timing = xbg_desired_present_time_ns && nvn_vulkan_present_timing_requested()', source)
         begin = source.index('if (result != VK_SUCCESS && st->display_timing_enabled)')
@@ -125,9 +135,30 @@ int main(int argc, char **argv) {
         self.assertIn('st->display_timing_enabled = 0;', source[begin:end])
         self.assertIn('vkCreateDevice(st->physical, &device_info, NULL, &st->device);', source[begin:end])
 
+    def test_presentation_timing_readback_uses_the_extension_getter(self):
+        source = SOURCE.read_text()
+        self.assertIn(
+            'vkGetDeviceProcAddr(\n'
+            '                        st->device, "vkGetPastPresentationTimingGOOGLE")',
+            source,
+        )
+        self.assertIn(
+            'VkPastPresentationTimingGOOGLE records[32];', source)
+        self.assertIn('result != VK_SUCCESS && result != VK_INCOMPLETE', source)
+        self.assertIn(
+            'nvn_vulkan_drain_presentation_timing(st, "teardown");', source)
+        self.assertIn(
+            'nvn_vulkan_drain_presentation_timing(st, "submit-and-present");',
+            source,
+        )
+        self.assertIn(
+            'nvn_vulkan_drain_presentation_timing(st, "present-image");',
+            source,
+        )
+
     def test_actual_device_extension_negotiation_and_failure_fallback(self):
         source = SOURCE.read_text()
-        begin = source.index('    const char *device_extensions[3];')
+        begin = source.index('    const char *device_extensions[5];')
         end = source.index('    /* vkCreateDevice succeeded', begin)
         program = r'''
 #include <assert.h>
@@ -140,10 +171,13 @@ typedef int VkResult;
 #define VK_FALSE 0
 #define VK_TRUE 1
 #define VK_SUCCESS 0
+#define VK_INCOMPLETE 5
 #define VK_NULL_HANDLE 0
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT 1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 2
 #define VK_KHR_SWAPCHAIN_EXTENSION_NAME "VK_KHR_swapchain"
+#define VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME "VK_KHR_sampler_mirror_clamp_to_edge"
+#define VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME "VK_KHR_push_descriptor"
 #define VK_EXT_DEVICE_FAULT_EXTENSION_NAME "VK_EXT_device_fault"
 #define VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME "VK_GOOGLE_display_timing"
 typedef struct { int sType;void *pNext;int deviceFaultVendorBinary,deviceFault; } VkPhysicalDeviceFaultFeaturesEXT;
@@ -185,7 +219,8 @@ static int negotiate(State *st) {
     DeviceInfo device_info={0};device_info.pNext=&old_feature_chain;
     VkResult result;
     unsigned core12_route=0;
-    struct { unsigned shaderOutputLayer,shaderOutputViewportIndex; } supported12={0},requested12={0};
+    struct { unsigned shaderOutputLayer,shaderOutputViewportIndex,samplerMirrorClampToEdge; } supported12={0},requested12={0};
+    const uint32_t physical_vendor=0x5143;
 ''' + source[begin:end] + r'''
     return 1;
 }

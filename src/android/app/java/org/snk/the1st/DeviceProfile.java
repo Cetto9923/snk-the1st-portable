@@ -74,7 +74,8 @@ final class DeviceProfile {
 
         if (socMatchesFamily(chip, "sm8635") && smallestWidthDp >= 600)
             return new DeviceProfile("tablet_sd8s", 900, 60);
-        if ((socMatchesFamily(chip, "sm8750") || socMatchesFamily(chip, "sm8850")) && smallestWidthDp >= 600)
+        if ((socMatchesFamily(chip, "sm8750") || socMatchesFamily(chip, "sm8850"))
+                && smallestWidthDp >= 600)
             return new DeviceProfile("tablet_elite", 900, 60);
 
         int phoneHeight = displayShortEdge > 0 && displayShortEdge < 900 ? 720 : 900;

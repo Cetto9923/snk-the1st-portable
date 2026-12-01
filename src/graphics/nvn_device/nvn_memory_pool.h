@@ -86,6 +86,12 @@ void nvn_memory_pool_get_stats(nvn_memory_pool_stats *out);
  * to no pool has no host address and the call says so by returning NULL. */
 void *nvn_memory_pool_resolve_address(uint64_t address, size_t *available);
 
+/* Return the flags and containing pool for a complete guest address range.
+ * This is a read-only query used by the owner-backed resident storage path;
+ * it deliberately does not change nvn_pool_flags() or writeback skipping. */
+int nvn_memory_pool_range_info(uint64_t address, size_t bytes, uint64_t *base,
+                               uint64_t *pool_bytes, uint32_t *flags);
+
 #ifdef __cplusplus
 }
 #endif

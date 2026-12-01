@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
+import os
 import struct
 from pathlib import Path
 
-# Load CRC table from main.bin
-MAIN_BIN = Path('/Users/yuyan9923/GitHub/snk-the1st-honor-gtpro/.local/nca/nso/main.bin')
+# The baseline repository is read-only. Both input and output may be overridden,
+# and the default output belongs to this project's ignored .local directory.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BASELINE_ROOT = Path(os.environ.get('SNK_BASELINE_ROOT', PROJECT_ROOT))
+MAIN_BIN = Path(os.environ.get(
+    'SNK_MAIN_BIN',
+    str(BASELINE_ROOT / '.local/nca/nso/main.bin')))
 with open(MAIN_BIN, 'rb') as f:
     f.seek(0x10 + 1 * 0x10)
     ro_off, ro_dst, ro_sz = struct.unpack('<III', f.read(12))
@@ -200,7 +206,9 @@ def generate_title():
     return BJSONBuilder().finish(doc)
 
 if __name__ == '__main__':
-    out_dir = Path('/Users/yuyan9923/GitHub/snk-the1st-honor-gtpro/.local/romfs_tree/layout')
+    out_dir = Path(os.environ.get(
+        'SNK_LAYOUT_OUT',
+        str(PROJECT_ROOT / '.local/romfs_tree/layout')))
     out_dir.mkdir(parents=True, exist_ok=True)
     loading_bytes = generate_loading()
     title_bytes = generate_title()
