@@ -71,31 +71,38 @@ def parse_header(data: bytes):
 def decompress_module(source: Path, out_path: Path) -> dict:
     data = source.read_bytes()
     segments = parse_header(data)
-    name_end = data.index(b"\x00", NSO_HEADER_SIZE)
-    module_name = data[NSO_HEADER_SIZE:name_end].decode("utf-8", "replace")
-    bounds = [segments[i]["file"] for i in range(3)] + [len(data)]
-    blobs = []
-    for index, segment in enumerate(segments):
-        blob = data[bounds[index]:bounds[index + 1]]
-        blobs.append(lz4_block_decompress(blob, segment["size"]))
+    flags, = struct.unpack_from("<I", data, 0x0C)
+    stored_sizes = struct.unpack_from("<III", data, 0x60)
+    name_offset = segments[0]["aux"]
+    name_size = segments[1]["aux"]
+    module_name = ""
+    if name_size:
+        if name_offset < NSO_HEADER_SIZE or name_offset + name_size > len(data):
+            raise ValueError("module name out of file range")
+        name = data[name_offset:name_offset + name_size]
+        module_name = name.split(b"\x00", 1)[0].decode("utf-8", "replace")
 
     image = bytearray(segments[2]["mem"] + segments[2]["size"] + NSO_HEADER_SIZE)
     header = bytearray(data[:NSO_HEADER_SIZE])
-    struct.pack_into("<I", header, 0x0C, 0x38)
+    struct.pack_into("<I", header, 0x0C, flags & ~7)
+    # Omit the optional name. The data entry keeps the BSS size.
+    auxiliary = (NSO_HEADER_SIZE, 0, segments[2]["aux"])
     for index, segment in enumerate(segments):
+        compressed = bool(flags & (1 << index))
+        stored_size = stored_sizes[index] if compressed else segment["size"]
+        start = segment["file"]
+        if start < NSO_HEADER_SIZE or start + stored_size > len(data):
+            raise ValueError(f"segment {index} out of file range")
+        blob = data[start:start + stored_size]
+        if compressed:
+            blob = lz4_block_decompress(blob, segment["size"])
         file_offset = segment["mem"] + NSO_HEADER_SIZE
         struct.pack_into("<IIII", header, 0x10 + index * 0x10,
-                         file_offset, segment["mem"], segment["size"], segment["aux"])
-        image[file_offset:file_offset + len(blobs[index])] = blobs[index]
+                         file_offset, segment["mem"], segment["size"], auxiliary[index])
+        image[file_offset:file_offset + len(blob)] = blob
     struct.pack_into("<III", header, 0x60,
                      segments[0]["size"], segments[1]["size"], segments[2]["size"])
     image[:NSO_HEADER_SIZE] = header
-
-    module_offset = segments[2]["aux"]
-    name_file_offset = segments[0]["mem"] + NSO_HEADER_SIZE + module_offset
-    encoded = module_name.encode("utf-8") + b"\x00"
-    if name_file_offset + len(encoded) <= len(image):
-        image[name_file_offset:name_file_offset + len(encoded)] = encoded
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(bytes(image))
