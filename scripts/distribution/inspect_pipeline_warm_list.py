@@ -53,6 +53,30 @@ def archive_keys(path):
     return result
 
 
+def variant_stage(key):
+    """Validate the base, fragment output and vertex input forms used by this inspector."""
+    if not re.fullmatch('[0-9a-f]{16}', key[:16]):
+        raise ValueError('invalid shader key')
+    suffix = key[16:]
+    if not suffix:
+        return None
+    mask = re.fullmatch(r'/output/([1-9][0-9]{0,4})', suffix)
+    if mask:
+        kinds = int(mask[1])
+        if kinds > 0xffff or (kinds & (kinds >> 1) & 0x5555):
+            raise ValueError('invalid fragment output kinds')
+        return 0x10  # VK_SHADER_STAGE_FRAGMENT_BIT
+    if suffix.startswith(':vin1:'):
+        previous = -1
+        for entry in suffix[6:].split(','):
+            pair = re.fullmatch(r'(1[0-5]|[0-9])_([0-2])', entry)
+            if not pair or int(pair[1]) <= previous:
+                raise ValueError('invalid vertex input class list')
+            previous = int(pair[1])
+        return 0x01  # VK_SHADER_STAGE_VERTEX_BIT
+    raise ValueError('unsupported shader variant')
+
+
 def inspect(data, available_keys=None):
     if not data or len(data) >= 64 * 1024 * 1024:
         raise ValueError('empty or oversized warm list')
@@ -81,12 +105,10 @@ def inspect(data, available_keys=None):
         keys = []
         for _ in range(stages):
             length = u32()
-            if length != 16:
+            if not 16 <= length <= 256:
                 raise ValueError('unsupported shader key length')
             key = take(length).decode('ascii')
-            if not re.fullmatch('[0-9a-f]{16}', key):
-                raise ValueError('invalid shader key')
-            keys.append(key)
+            keys.append((key, variant_stage(key)))
         count = u32()
         if not 1 <= count <= 4096:
             raise ValueError('invalid pipeline word count')
@@ -104,15 +126,18 @@ def inspect(data, available_keys=None):
         if count - pos < 3 + stages * 4 or words[pos + 2] != stages:
             raise ValueError('pipeline stage prefix mismatch')
         pos += 3
-        for key in keys:
+        for key, required_stage in keys:
+            if required_stage is not None and words[pos + 1] != required_stage:
+                raise ValueError('pipeline shader variant stage mismatch')
             identity = words[pos + 2] | (words[pos + 3] << 32)
             if identity != module_id(key):
                 raise ValueError('pipeline shader identity mismatch')
             pos += 4
-        shaders.update(keys)
+        shaders.update(key for key, _ in keys)
         unique.add(raw)
         records += 1
-    missing = sorted(shaders - available_keys) if available_keys is not None else None
+    archive_roots = {key[:16] for key in shaders}
+    missing = sorted(archive_roots - available_keys) if available_keys is not None else None
     return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
                 records=records, unique_records=len(unique), shader_keys=len(shaders),
                 missing_shader_keys=missing,

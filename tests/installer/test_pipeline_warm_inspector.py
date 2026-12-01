@@ -14,10 +14,10 @@ KEY = '0123456789abcdef'
 IDENTITY = 0xbfad94ed2e171b5f
 
 
-def record(identity=IDENTITY, version=1):
-    words = [version, 0, 0, 0, 0, 1, 0, 16,
+def record(identity=IDENTITY, version=1, key=KEY, stage=16):
+    words = [version, 0, 0, 0, 0, 1, 0, stage,
              identity & 0xffffffff, identity >> 32]
-    return (struct.pack('<III', 0x57504c58, 1, 16) + KEY.encode()
+    return (struct.pack('<III', 0x57504c58, 1, len(key)) + key.encode()
             + struct.pack('<I', len(words))
             + struct.pack('<' + 'I' * len(words), *words))
 
@@ -30,6 +30,34 @@ class WarmInspection(unittest.TestCase):
         self.assertEqual(result['unique_records'], 1)
         self.assertEqual(result['missing_shader_keys'], [])
         self.assertIn('not GPU', result['validation'])
+
+    def test_fragment_variant_uses_full_identity_and_base_archive_key(self):
+        key = KEY + '/output/84'
+        variant = record(warm.module_id(key), key=key)
+        self.assertEqual(warm.inspect(variant, {KEY})['missing_shader_keys'], [])
+        self.assertEqual(warm.inspect(variant, set())['missing_shader_keys'], [KEY])
+        with self.assertRaises(ValueError):
+            warm.inspect(record(IDENTITY, key=key))
+        with self.assertRaises(ValueError):
+            warm.inspect(record(warm.module_id(key), key=key, stage=1))
+
+    def test_vertex_input_variant_requires_ordered_location_classes(self):
+        key = KEY + ':vin1:0_0,2_1,15_2'
+        good = record(warm.module_id(key), key=key, stage=1)
+        self.assertEqual(warm.inspect(good, {KEY})['missing_shader_keys'], [])
+        with self.assertRaises(ValueError):
+            warm.inspect(record(warm.module_id(key), key=key, stage=16))
+        for entries in ['', '16_0', '1_3', '1_0,1_1', '2_0,1_0', '01_0', '1_0,']:
+            bad = KEY + ':vin1:' + entries
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                warm.inspect(record(warm.module_id(bad), key=bad, stage=1))
+
+    def test_invalid_output_masks_and_suffixes_are_refused(self):
+        for suffix in ['/output/0', '/output/084', '/output/3', '/output/12',
+                       '/output/65536', '/output/-1', '/output/1/', '/other/1']:
+            key = KEY + suffix
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                warm.inspect(record(warm.module_id(key), key=key))
 
     def test_duplicates_are_reported_without_becoming_unique(self):
         result = warm.inspect(record() * 2)
