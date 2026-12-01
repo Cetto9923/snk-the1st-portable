@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T05:47:39+08:00",
+  "updated_at": "2026-12-02T05:57:31+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 工作树运行 python3 .local/t97/sewer-paired/compare.py、同目录 summarize-gpu.py 和 python3 .local/t97/sewer-compute/compare.py。用 .local/t97/vertex-proof/nso-after 隔离档、app 私有 codex-story-nso 及原 game_dir 参数恢复。继续推进真实指令战斗，取同路径的逐帧尺寸和首次着色器证据。洛连特持续 CPU 瓶颈拆分描述符准备与写入，GPU 对应实际光照与几何通道。",
-      "checkpoint": "c7bd1a9 校正 NSO 后荣耀完成装备与地下水道首战。底座同档 422/423/422 预热把匹配长帧 98–99 ms 缩至 33 ms，战斗 52–53 FPS。混合计算回放已可提前创建，实战未匹配目标慢帧。首敌前全屏光照约 4.01 ms。轻闪、稳定 60 FPS 与跨机型未验，窗口修正版、21 包、隔离档及缓存复核通过。"
+      "recovery": "T97 工作树运行 python3 .local/t97/sewer-paired/check-command.py。基准为 .local/t97/vertex-proof/nso-after 原隔离档；进度为 .local/t97/sewer-paired/SewerCommand1/after 战后档。使用 .local/t97/sewer-compute 混合机制，以同一底座 423/427/423 回切核对东转角、战技和追击，记录启动与实战缓存，温控配对。为持续 60 FPS 继续采指令战斗 GPU 和主街 CPU，各机型保留相应回退。",
+      "checkpoint": "be183b6 记录 422/423/422 预热，匹配长帧 98–99 ms 缩到 33 ms。荣耀原生底座已跑完指令战斗，独立战技45.13 FPS，追击50.69 FPS，最长89.20 ms且短降450p。指令入口温控3时37.91 FPS，保留战后档和427条预热候选。原窗口修正版和21包及隔离档复核通过，稳定60 FPS、轻闪和跨机型未验收。"
     }
   ],
   "blockers": [
