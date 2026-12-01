@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T06:08:01+08:00",
+  "updated_at": "2026-12-02T06:21:25+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 工作树运行 python3 .local/t97/sewer-compute/compare-east.py 和 python3 .local/t97/sewer-paired/check-command.py。基准 .local/t97/vertex-proof/nso-after，战后进度 .local/t97/sewer-paired/SewerCommand1/after。用同机底座隔离包及 427 条候选，以同温控核对东转角、战技与追击，记录启动与实战缓存，持续 60 FPS 按实际通道查指令战斗 GPU 及主街 CPU。",
-      "checkpoint": "b4dd946 荣耀底座完成指令战斗、战技和追击。东转角同包 423/427/423 最长130.16/48.85/122.41 ms，开启轮最低1568×882，对照450p。开启轮温控3，独立40.90 FPS，对照温控2约50 FPS。127项图形、18项安装器回归，原缓存、21包和隔离档恢复通过。60 FPS、轻闪及跨机型未验收。"
+      "recovery": "T97 上次复算 python3 .local/t97/sewer-compute/check-budget.py，原始日志在该目录 SewerBudget1*，后八 GPU 通道帧见 pass-summary.json。实际战后档在 .local/t97/sewer-compute/SewerBudget1/after。优先同画面量 GPU 时钟及光照和后处理实际读写，追踪主街与战斗 CPU 尾部；继续同包验证预热长帧、原速、画质和跨机型。",
+      "checkpoint": "52f56f1 东转角长帧130/49/122 ms。427隔离包再跑完成两次追击，东转角40.49 ms且全程900p，追击38.11/35.35 ms。温控2快速/指令GPU17.60/18.76 ms，温控3指令25.67 ms。调度、GPU通道和战后档已留存。窗口修正版恢复并核验21包、隔离档和缓存。稳定60 FPS、轻闪、其他机型未验收。"
     }
   ],
   "blockers": [
