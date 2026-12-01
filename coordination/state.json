@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T06:21:25+08:00",
+  "updated_at": "2026-12-02T06:45:32+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 上次复算 python3 .local/t97/sewer-compute/check-budget.py，原始日志在该目录 SewerBudget1*，后八 GPU 通道帧见 pass-summary.json。实际战后档在 .local/t97/sewer-compute/SewerBudget1/after。优先同画面量 GPU 时钟及光照和后处理实际读写，追踪主街与战斗 CPU 尾部；继续同包验证预热长帧、原速、画质和跨机型。",
-      "checkpoint": "52f56f1 东转角长帧130/49/122 ms。427隔离包再跑完成两次追击，东转角40.49 ms且全程900p，追击38.11/35.35 ms。温控2快速/指令GPU17.60/18.76 ms，温控3指令25.67 ms。调度、GPU通道和战后档已留存。窗口修正版恢复并核验21包、隔离档和缓存。稳定60 FPS、轻闪、其他机型未验收。"
+      "recovery": "T97 在工作树运行 python3 .local/t97/sewer-light/check-light.py 核对双平台照明离屏结果，原始 .local/t97/sewer-light/SewerLightFullStatic，保守变体 runtime-light-direct.spv。待按绑定154的实际只读快照首字做逐绘制保护和回退，再做同版本真实移动及战斗 A/B。继续从 .local/t97/sewer-compute/SewerBudget1/after 推进原生底座，处理 GPU 总成本、CPU 长尾、实屏轻闪、原速和跨设备验证。",
+      "checkpoint": "f85cab2 定位指令战斗温控2/3 GPU约18.76/25.67 ms。本轮战后水渠底座约54 FPS，完整捕获 31 描述符和两个900p附件。保守单字照明变体在荣耀与 Apple M5 各自逐像素同原，荣耀离屏重复 A/B 省约0.075 ms，仍待接入实景。前台、22包、原隔离档和缓存已恢复校验，60 FPS、轻闪及其他安卓机型仍未验收。"
     }
   ],
   "blockers": [
