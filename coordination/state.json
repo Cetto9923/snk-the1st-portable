@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T05:03:38+08:00",
+  "updated_at": "2026-12-02T05:33:16+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "在 T97 工作树运行 python3 .local/t97/vertex-proof/compare-union.py、check-field-timing.py 和同目录录屏脚本，再运行 python3 .local/t97/city-descriptor/parse.py。turn-reuse/compare.py 的目标未配对需按饭店实际终点与模块加载复测。主街 CPU 优先拆分描述符准备和缓存写入的实际站点，继续推进原剧情到战斗；GPU 从主几何和光照实际成本切入。",
-      "checkpoint": "荣耀联合配置主街35.29、奔跑转镜38.41 FPS及最长47.10 ms。城外直路/弯道43.25/45.97 FPS，山地首入最长96.37 ms。三段录屏无大面积同步亮暗反转，用户轻闪未定位。着色器审计383次命中无差异，性能轮因终点未配对不采纳。主街24帧诊断描述符8.52 ms、快照5.56 ms，恢复20包核验通过。稳定60 FPS、实体屏和跨设备仍待验收。"
+      "recovery": "T97 工作树运行 python3 .local/t97/nso-integrity/check-acceptance.py 和同目录 check-sewer-recipes.py。使用 .local/t97/vertex-proof/nso-after 保存的隔离档与 app 私有 codex-story-nso 恢复原生底座场景，复用原 game_dir 的隔离启动参数并核对装机及存档哈希。第一战比较 422/423 清单，优先识别实际现场管线。推进指令战斗及移动画质。主街持续 CPU 瓶颈继续拆分描述符准备与写入，GPU 按实际通道定位。",
+      "checkpoint": "c7bd1a9 修复 NSO 解包覆盖 12 字节指令。两版24段校验、5项回归、荣耀工房同档复通过，已实际完成地下水道首战，走路53.15 FPS，首战含战后切换51.64 FPS及104.83 ms长帧。洛连特主街35.29，城外直路/弯道43.25/45.97 FPS。轻闪与稳定60 FPS未验，正式数据未换，荣耀原窗口修正版及20包存档复核通过。"
     }
   ],
   "blockers": [
