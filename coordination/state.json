@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T05:57:31+08:00",
+  "updated_at": "2026-12-02T06:08:01+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 工作树运行 python3 .local/t97/sewer-paired/check-command.py。基准为 .local/t97/vertex-proof/nso-after 原隔离档；进度为 .local/t97/sewer-paired/SewerCommand1/after 战后档。使用 .local/t97/sewer-compute 混合机制，以同一底座 423/427/423 回切核对东转角、战技和追击，记录启动与实战缓存，温控配对。为持续 60 FPS 继续采指令战斗 GPU 和主街 CPU，各机型保留相应回退。",
-      "checkpoint": "be183b6 记录 422/423/422 预热，匹配长帧 98–99 ms 缩到 33 ms。荣耀原生底座已跑完指令战斗，独立战技45.13 FPS，追击50.69 FPS，最长89.20 ms且短降450p。指令入口温控3时37.91 FPS，保留战后档和427条预热候选。原窗口修正版和21包及隔离档复核通过，稳定60 FPS、轻闪和跨机型未验收。"
+      "recovery": "T97 工作树运行 python3 .local/t97/sewer-compute/compare-east.py 和 python3 .local/t97/sewer-paired/check-command.py。基准 .local/t97/vertex-proof/nso-after，战后进度 .local/t97/sewer-paired/SewerCommand1/after。用同机底座隔离包及 427 条候选，以同温控核对东转角、战技与追击，记录启动与实战缓存，持续 60 FPS 按实际通道查指令战斗 GPU 及主街 CPU。",
+      "checkpoint": "b4dd946 荣耀底座完成指令战斗、战技和追击。东转角同包 423/427/423 最长130.16/48.85/122.41 ms，开启轮最低1568×882，对照450p。开启轮温控3，独立40.90 FPS，对照温控2约50 FPS。127项图形、18项安装器回归，原缓存、21包和隔离档恢复通过。60 FPS、轻闪及跨机型未验收。"
     }
   ],
   "blockers": [
