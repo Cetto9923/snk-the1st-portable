@@ -23,7 +23,9 @@
     "honor_test_status": "active_qa_real_game"
   },
   "update_mode": "event_driven_no_background_scheduler",
-  "active_writers": [],
+  "active_writers": [
+    "T97 Codex 独占 T97 工作树与荣耀 dailyqa 本轮测量"
+  ],
   "tasks": [
     {
       "id": "T00",
@@ -1513,6 +1515,34 @@
       ],
       "recovery": ".local/t96-delivery/，按 HANDOFF.md 复核",
       "checkpoint": "0.3 实现 63cf7e9，荣耀隔离包读档、移动、转镜实测；户外站立 26.12 FPS / P95 44.71 ms。三份存档相同。见 coordination/reports/T96-20261201-daily.md。"
+    },
+    {
+      "id": "T97",
+      "role": "GRAPHICS/QA",
+      "owner": "Codex",
+      "status": "in_progress",
+      "branch": "task/T97-docked-60fps",
+      "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/worktrees/T97-docked-60fps",
+      "objective": "原生底座模式稳定游戏60 FPS，保护跨机型兼容性",
+      "inputs": [
+        "daily-2026-12-01",
+        "荣耀 SM8635，游戏 1.07"
+      ],
+      "outputs": [
+        ".local/t97",
+        "按场景记录真实独立帧与图形回归"
+      ],
+      "dependencies": [
+        "T96"
+      ],
+      "write_scope": [
+        "T97 工作树的图形性能优化、测试与协调记录"
+      ],
+      "acceptance": [
+        "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
+      ],
+      "recovery": "从 .local/t97 的截图和 phase 复算",
+      "checkpoint": "两次户外基线 25.92–26.26 FPS；三项单变量对照与复盘见 coordination/reports/T97-docked-60fps.md。"
     }
   ],
   "blockers": [

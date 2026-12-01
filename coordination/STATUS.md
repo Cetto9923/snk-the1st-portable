@@ -53,10 +53,11 @@
 | T93 | GPU_COMPAT_CACHE | ready_for_review | Codex /root/battle_performance_fix | 无 | 无额外门禁 | task/T87-landscape-transform |
 | T95 | ANDROID/GRAPHICS | in_progress | Codex | 无 | 无额外门禁 | task/T94-unified-v2 |
 | T96 | ANDROID/QA | passed | Codex | 无 | 无额外门禁 | task/T96-resident-storage |
+| T97 | GRAPHICS/QA | in_progress | Codex | T96 | 无额外门禁 | task/T97-docked-60fps |
 
 ## 独占写入
 
-- 无
+- T97 Codex 独占 T97 工作树与荣耀 dailyqa 本轮测量
 
 ## 阻塞
 
