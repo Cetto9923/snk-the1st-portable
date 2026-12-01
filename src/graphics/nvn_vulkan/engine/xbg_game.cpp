@@ -2130,7 +2130,7 @@ bool pending_view(uint64_t address,uint64_t bytes,VkDeviceSize align,Buffer &out
         std::shared_ptr<void> retained=w->owner;
         if(!retained && w->resident_owner)retained=w->resident_owner;
         if(retained)slots[slot_index].retire.objects.push_back(std::move(retained));
-        if(!retained && w->slot!=&slots[slot_index]){++xviews;slots[slot_index].xview=true;
+        else if(w->slot!=&slots[slot_index]){++xviews;slots[slot_index].xview=true;
             const_cast<Slot*>(static_cast<const Slot*>(w->slot))->viewed.push_back({out.buffer,out.offset,out.offset+bytes});
             static unsigned n=0;if(n++<24)xbg_logf("NVN XVIEW frame=%llu addr=%#llx bytes=%llu writeback=%#llx+%llu",(unsigned long long)stats.presents.load(),(unsigned long long)address,(unsigned long long)bytes,(unsigned long long)w->addr,(unsigned long long)w->bytes);}
         return true;
@@ -6119,7 +6119,7 @@ bool storage_writeback_overlay(uint64_t address,uint64_t bytes,Buffer &out){
         std::shared_ptr<void> retained=write.owner;
         if(!retained && write.resident_owner)retained=write.resident_owner;
         if(retained)consumer.retire.objects.push_back(std::move(retained));
-        if(!retained && write.slot!=&consumer){
+        else if(write.slot!=&consumer){
             ++xviews;consumer.xview=true;
             auto *producer=const_cast<Slot*>(static_cast<const Slot*>(write.slot));
             producer->viewed.push_back({source.buffer,source.offset,source.offset+copy.bytes});

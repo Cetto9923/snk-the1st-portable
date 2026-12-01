@@ -173,6 +173,10 @@ class ResidentStorageIntegrationTests(unittest.TestCase):
         for body in (pending,overlay,partial):
             self.assertIn('resident_owner',body)
             self.assertIn('retire.objects.push_back',body)
+        # A moved-from shared_ptr is empty even when the reader now owns it.
+        # Only the alternative slot-backed path can need a reuse guard.
+        self.assertRegex(pending, r'push_back\(std::move\(retained\)\);\s*else if\(w->slot!=')
+        self.assertRegex(overlay, r'push_back\(std::move\(retained\)\);\s*else if\(write.slot!=')
         self.assertIn('std::shared_ptr<void> retained=w->owner;',pending)
         self.assertIn('if(!retained && w->resident_owner)retained=w->resident_owner;',pending)
         self.assertIn('std::shared_ptr<void> retained=write.owner;',overlay)
