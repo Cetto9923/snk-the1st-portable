@@ -1945,3 +1945,5 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 ## 2026-12-01 T97 底座 60 FPS 实测
 
 基于 e4d1065，在同一荣耀隔离包和户外机位测得默认 25.92–26.26 FPS。三项对照及下一组恢复命令见[T97 实测记录](reports/T97-docked-60fps.md)。本轮证据在 T97 工作树 .local/t97/。目标继续进行中。
+
+T97 候选 baedf99 恢复了历史配置下的图形异步吞吐。用户报告候选持续抖闪，已回退 dailyqa 并将平板切回历史对照。按[版本、机位与录屏时间](reports/T97-docked-60fps.md)核对，勿将候选当作画面验收版。

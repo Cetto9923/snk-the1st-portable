@@ -45,3 +45,22 @@ python3 scripts/graphics/analyze_frame_metrics.py "$r/frame.csv" --label a2 --st
 按 Android NDK Simpleperf 的线程、函数及调用栈分析方法，将 10 秒采样置于性能窗口之后。h1 图形线程占应用 CPU 周期 47.72%，其中 libc 内存复制占全进程 16.28%；a3 图形线程占 66.75%，仅 snapshot 最终上传的复制调用点已占全进程 23.61%。这种差异使跨配置推断失效。已回查 FFRS 的 MAVIS-PERF-V4-AFFINITY-20261123.md，本项目日志已有图形线程超大核亲和性设置；系统会修改部分线程的掩码，需逐次采样。保留现有默认设置。原始采样位于对应目录 perf.data，通过 simpleperf report-sample --show-callchain 与 T96 同构建符号复算。[Android Simpleperf](https://developer.android.com/ndk/guides/simpleperf)
 
 另建荣耀平板历史隔离对照，从 75de5034 原 APK 复制全部 13 项 DEX、库、资产，修改包标识与独立标签并核验签名。只向新的测试包导入已逐字节核对的隔离存档。对照输入及装机 SHA-256 记于 .local/t97/archive-control/identity.json、install-state.txt。
+
+## 历史版本、候选与用户实屏观察
+
+21:52 用户报告当前画面无闪。查询前台为历史对照包 org.snk.the1st.t97control，PID 28520。历史原包 75de5034，重编包标识后的对照 APK SHA-256 为 38c3733d2c72dc0dbc9523155ed313a5e196bc995489f4f6a129cff77b40b188。两次户外站立 k2 / k3 分别为 44.03 / 43.69 FPS，P95 为 27.36 / 27.81 ms。历史包画面占满 16:9 有效区宽度，0.3 保留右侧菜单空间。截屏比对先对齐游戏视口。首次 k1 因未对齐而在标题检查中中止，没有产生帧率数据。
+
+0.3 引擎符号将异步队列清空的调用地址 0x3abca0 定位到 xbg_legacy_pool_invalidate。此前每个主机命令包退休都要等待队列清空，即使它与唯一驻留的草地缓冲完全不相交。候选 baedf99 传递真实分配长度，只有范围可能影响该缓冲时才进入原同步路径。长度未知或溢出仍同步，所有常规池注销和已排队的 GPU 资源退休保留。127 项图形、15 项安装器回归通过，另跑了精确地址边界、相交、未知长度和销毁顺序的回归。
+
+相同五个标记下，0.3 的 i1 为 26.35 FPS / P95 48.33 ms，候选 m1 为 43.73 FPS / P95 27.98 ms，后者包含 8 秒系统录屏。每帧队列清空由 2 次降至 0。候选单用默认配置 l1 为 29.38 FPS / P95 43.52 ms。候选装机 SHA-256 cdd07e43ea2be3ec407f741f5a4d993f0123aabee4f1eff00b09839693adb4d6，对照 0.3 的 DEX、资产均同字节，仅原生库有变化。独立候选分支的提交不构成发布。
+
+21:57 用户报告画面持续抖动、闪烁。反馈以前的户外是 l1，核查时前台已重启为同一候选 APK 的 m1，处于加载画面。单一开关和具体场景的因果关系尚未确定。候选视觉验收失败。另取两包相同户外的 8 秒系统录屏。以有效画面归一化到 800×450 后，候选 350 帧、历史 339 帧，三个静态地标的整像素位移峰值均为 0，整帧相邻平均亮度跳变量峰值分别为 0.064、0.059（0–255）。该数据仅覆盖站立时的系统录屏，实体屏闪动的报告保留。原始录像、截图、时间、APK身份、计数脚本在 .local/t97/user-flicker/ 与 k3/。
+
+候选已撤出设备，dailyqa 回装原 0.3 并核对哈希，测前三个存档、测试后导出、11 个外部设置文件及内部设置逐文件相同。22:01 将荣耀切回用户观察较稳定的历史对照及原户外站位，五项配置保存在新建历史隔离包，不影响正式包。证据在 .local/t97/after-candidate/ 与 archive-control/。按以下命令复核。
+
+```sh
+python3 -m unittest discover -s tests/graphics -v
+python3 -m unittest discover -s tests/installer -v
+/opt/anaconda3/bin/python3 .local/t97/user-flicker/compare.py .local/t97/user-flicker/candidate-field.h264
+/opt/anaconda3/bin/python3 .local/t97/user-flicker/compare.py .local/t97/k3/stable-field.h264 archive
+```
