@@ -5,7 +5,7 @@
 ## 目标与边界
 
 - 目标游戏：《空之轨迹 the 1st / Sora no Kiseki the 1st》（Falcom，2025-09-19）。TID `01001E9023920000`，Rights ID `01001e90239200000000000000000012`。
-- 目标设备：荣耀平板 GT Pro（HONOR ROD2-W69 / SM8635 / Adreno 735 / Android 16）。荣耀设备使用 `adb -s A42BBB5109000333`。当前用户要求暂停荣耀真机操作，转到已授权的 RG477M（MT6897 / Android 14），使用 `adb -s RG477M01445122`。天玑通用配置与逐机实测结果分别记录。
+- 目标设备：荣耀平板 GT Pro（HONOR ROD2-W69 / SM8635 / Adreno 735 / Android 16）。荣耀设备使用 `adb -s A42BBB5109000333`。用户于 2026-12-01 恢复荣耀隔离测试包的真机操作授权。RG477M（MT6897 / Android 14）使用 `adb -s RG477M01445122`。两台设备的配置和实测结果分别记录。
 - 技术路线：**原生移植**。游戏本体是 Switch 原生 ARM64 NSO，在 Android ARM64 上原生执行；NVN 图形接口由本项目的 Vulkan 兼容层提供。不用模拟器、串流、空窗口、硬编码菜单或视频替代。
 - 继承基线：`/Users/yuyan9923/GitHub/ff-resonance-honor-gtpro`（分支 `work/honor-gtpro-30hz`，提交 `032e5f6` + 该工作区的未提交改动）。基线仓只读，不在其上继续开发，不删除其 `.local` 数据。
 - 可直接继承：`src/runtime`（NSO 加载器、HLE）、`src/graphics/nvn_*`（NVN→Vulkan）、`src/android`（应用壳）、`scripts/`（构建与分析工具）。

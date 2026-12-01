@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-01T06:22:34+08:00",
+  "updated_at": "2026-12-01T10:24:56+08:00",
   "phase": "荣耀口琴临时存储变换改变实例量，已撤回并保留提前提交，待精确重放着色器输入",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1471,6 +1471,7 @@
       "write_scope": [
         "src/android/app/java/org/snk/the1st/",
         "src/graphics/nvn_vulkan/engine/xbg_game.cpp",
+        "src/graphics/nvn_vulkan/engine/xbg_grass_private_scratch.h",
         "scripts/android/build_isolated_apk.py",
         "src/runtime/hle/guest_process.c 的原生渲染档位",
         "对应测试与协调记录"
@@ -1481,7 +1482,7 @@
         "实际游戏帧时间与清晰度分别核对"
       ],
       "recovery": "原装机包及原存档保留；独立包可按证据目录中的 identity 重新核对和装机。",
-      "checkpoint": "户外主几何历史测时中位 4.7465 ms 和 108 绘制，分段诊断 APK c5f8db5f… 主机 384 个区间与 20 项回归通过，荣耀尚未执行，60 FPS 和站立闪动待验。"
+      "checkpoint": "荣耀 USB 恢复。口琴重镜头同控制字从 6.46 到 16.27 FPS，草地 P95 从 147.08 到 0.52 ms。缓存开启的同句对话短窗为 20.86 FPS。约书亚画面 1600×900 主场景合成到 1920×1080，固定 900p 对照进行中。兼容保护版 fb46c373… 已构建，真机仍运行 1c091b06…。"
     }
   ],
   "blockers": [
@@ -1567,7 +1568,9 @@
     "2026-12-01 T95 草地与三角形比对和两个内层候选：Mac 32 次实例对照、16 次线程对照及负控通过，荣耀未执行。证据 grass-source-triangles.nJSLk2。",
     "2026-12-01 T95 草地实例来源追踪：主机 24 次输出逐字对照、4 个单组验证、错配负控、Android ARM64 构建通过，荣耀未执行。原件 grass-instance-owners.4A8akV。",
     "2026-12-01 T95 完整颜色清除布局：主机三种格式、3,072 项选择、22 项回归与负控通过。荣耀未执行，证据 clear-in-general.ncfORH。",
-    "2026-12-01 T95 户外主几何诊断：384 个分段时间戳、附件一致性、20 项回归通过，荣耀未执行。证据 main-geometry-slices.YmbSNC。"
+    "2026-12-01 T95 户外主几何诊断：384 个分段时间戳、附件一致性、20 项回归通过，荣耀未执行。证据 main-geometry-slices.YmbSNC。",
+    "2026-12-01 T95 荣耀草地：同帧重放 2,997 条离开来源地形的异常坐标，线程私有化后 6,421 条均有效。隔离包 1c091b06… 装机回读一致，真实阳台 118 组调度 P95 0.512 ms，户外站立 43.05 FPS，三份存档前后哈希相同。证据 honor-resumed.bekQjo。",
+    "2026-12-01 T95 跨设备保护：13 种模块策略分别通过有无 SPIRV-Tools 的主机测试，21 项定向回归通过，图形全量与清洁基线同样 8 项失败。USB 真机采到约书亚对话五附件 1600×900 主几何与 1920×1080 末端合成。"
   ],
   "unverified": [
     "主城区街道帧率 NOT_RUN：镜头在城门外山坡陷入地形，未能到达；测试期间游戏自动写档（save015 2 097 583→2 097 591 B、新建 save000 2 126 237 B），scoped storage 导致测试前无字节备份，原档无法回滚——违反 AGENTS.md 存档保护要求。",
@@ -1577,10 +1580,10 @@
     "T75 latest installed9b410c8b: gate SF29.580 then29.035;flower28.233 with132.294ms physical max. Stable30 remains pending.",
     "T74 latest long motion: save008 SF28.375FPS,max115.735ms;save007 SF27.086FPS,max115.500ms. Overall stable30 remains pending.",
     "RG477M稳定30尚未完全达到。0dfca4a6无调参文件，城门与花盆各2400移动间隔的物理帧率29.939/29.847，p95约33.2ms，仍有约99ms长间隔。",
-    "高端机先使用原生底座渲染配置，1080p场景原生分辨率与60帧仍待验证。其他主流高通/天玑只有分档与通用代码覆盖，逐机实测未完成，荣耀仍暂停真机。",
+    "高端机先使用原生底座渲染配置，荣耀已验证 1080p 输出和 60 Hz 屏幕刷新。场景原生分辨率与实帧 60 FPS 仍待验证。其他主流高通/天玑只有分档与通用代码覆盖，逐机实测未完成。",
     "RG477M缓存/defer2/450/4槽/FIFO/timing/BC2已固化并发布1.0.2-preview，草叶/天空更多场景、过图和长流程仍待回归，物理约99ms长间隔继续定位。",
     "Swappy2.1.3实验SIGABRT/signal11根因仍未确认，产品已完整移除。当前原生呈现候选T69已通过三轮HOME，但GPU间接调度参数CPU回读触发全批同步的长停顿仍待优化。两帧呈现余量约66ms是当前实验选择，实际端到端输入延迟尚未测量，默认未固化到其他设备。",
-    "T95 序章阳台草地着色器的性能修复、清晰度实质改善、主城区与战斗尚未通过。"
+    "T95 阳台及户外实际 60 FPS、实体屏幕闪动复现、清晰度实质改善、主城区与战斗尚未通过。"
   ],
   "historical_verified": [
     "v1.0.7 ExeFS/NSO 提取并集成，彻底消除卡带实体更新提示 (vis_9999)",

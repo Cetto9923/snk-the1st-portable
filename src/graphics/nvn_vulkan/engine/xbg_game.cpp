@@ -16,6 +16,7 @@
 #include "xbg_shader_archive.h"
 #ifdef XBG_HAVE_SPIRV_OPT
 #include "xbg_spirv_inline.h"
+#include "xbg_grass_private_scratch.h"
 #endif
 #include "xbg_cpu_timing.h"
 #include "xbg_completion_wait.h"
@@ -3527,6 +3528,7 @@ bool snk_grass_arguments_audited(const std::vector<uint32_t> &words){
     return std::memcmp(digest,audited,sizeof(audited))==0;
 }
 bool honor_radix_sync=false,snk_grass_scalar=false,snk_grass_spirv_opt=false;
+bool snk_grass_thread_local=false,snk_grass_spirv_auto=false;
 unsigned partial_overlay_diagnostic=0;
 void snk_sort_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
     if(stage!=5 || std::strcmp(key,"c5bc8b44a9224e7a"))return;
@@ -3777,12 +3779,26 @@ void optimize_shader_words(std::vector<uint32_t> &words,uint32_t stage,const std
     narrow_rewrite(words,stage,key.c_str(),loader);
     tidy_rewrite(words);
 #ifdef XBG_HAVE_SPIRV_OPT
-    if(audited_grass && snk_grass_scalar && snk_grass_spirv_opt &&
+    if(audited_grass && snk_grass_scalar && (snk_grass_spirv_opt || snk_grass_spirv_auto) &&
        properties.vendorID==0x5143){
+        std::vector<uint32_t> unmodified;
+        if(snk_grass_spirv_auto)unmodified=words;
         const auto original_size=words.size();
         const auto result=xbg_optimize_compute_instructions(words);
         xbg_logf("NVN Honor grass performance passes loader=%s result=%d words=%zu->%zu",
                  loader,int(result),original_size,words.size());
+        bool localized=false;
+        if(snk_grass_thread_local){
+            // Match the optimizer output verified by same-frame Adreno replay.
+            static const uint8_t audited_runtime[32]={
+                0xca,0xa7,0x63,0x50,0xfa,0x91,0xc5,0x8e,0xa4,0x5f,0xc2,0xa9,0x24,0xc3,0x7c,0x0a,
+                0x0d,0xa6,0xa0,0xd1,0xfa,0x71,0x1a,0xfb,0x88,0x11,0x9f,0xfd,0xec,0x4e,0x7c,0xc9};
+            uint8_t digest[32];
+            nvn_sha256(words.data(),words.size()*sizeof(uint32_t),digest);
+            localized=std::memcmp(digest,audited_runtime,sizeof(audited_runtime))==0 && grass_scratch::rewrite(words);
+            if(localized)xbg_logf("NVN Honor grass thread-local scratch loader=%s slots=24 words=%zu",loader,words.size());
+        }
+        if(snk_grass_spirv_auto && !localized)words.swap(unmodified);
     }
 #else
     (void)audited_grass;
@@ -9494,7 +9510,12 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      std::string base=cut==std::string::npos?directory:directory.substr(0,cut);
      FILE *marker=fopen((base+"/gfx-grass-scalar").c_str(),"rb");
      snk_grass_scalar=!marker || fgetc(marker)!='0';if(marker)fclose(marker);
+     marker=fopen((base+"/gfx-grass-thread-local").c_str(),"rb");
+     const bool thread_local_enabled=!marker || fgetc(marker)!='0';if(marker)fclose(marker);
+     snk_grass_thread_local=thread_local_enabled && snk_grass_scalar && properties.vendorID==0x5143 &&
+         properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
      marker=fopen((base+"/gfx-grass-spirv-opt").c_str(),"rb");
+     snk_grass_spirv_auto=!marker && snk_grass_thread_local;
      snk_grass_spirv_opt=marker && fgetc(marker)=='1';if(marker)fclose(marker);
      marker=fopen((base+"/gfx-grass-count-trace").c_str(),"rb");
      grass_count_trace=marker && fgetc(marker)=='1';if(marker)fclose(marker);
