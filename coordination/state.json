@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T00:11:03+08:00",
+  "updated_at": "2026-12-02T00:43:35+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "在 T97 工作树执行 python3 .local/t97/hd3/check-hitch.py 并核对 .local/t97/gp3/matched-rows.json。后续以相同缓存初态实测首遇材质的11条预热管线和实体屏移动画面。",
-      "checkpoint": "ab4cac2 荣耀底座冷启动默认生效，同包户外站立回切 41.68/22.55/43.22 FPS。用户确认 hd1 站立未见闪烁。hd3 转镜 771ms 长帧对应九个首次加载模块，覆盖窗口创建 11 条管线。hd4 两轮 41.29/41.75 FPS。cc8f034 支持检查相应预热变体；三组几何诊断成功。已核验回装，存档与设置一致，电量23%。"
+      "recovery": "在 T97 工作树执行 python3 .local/t97/warm-route/summary.py wr1 wr2 wr3 wr4 wr5 gs1 gs2 gs3 和 python3 .local/t97/warm-route/exposure.py wr4 wr5 gs3。下一轮用同通道顶点及片元调用数区分 GPU 瓶颈；首次材质预热以实际命中目标组为验收前提。",
+      "checkpoint": "ab4cac2 荣耀底座用户站立确认未闪。隔离缓存 8 次实景对照，普通站立约42–43 FPS，移动约41 FPS。木栅栏反向镜头复现870ms，8个目标程序在帧内加载，第9个随后加载。预热组未命中相同材质，效果待证。四个几何模块精简后 GPU 18.93 ms，前后对照18.96/18.91 ms，未采纳。三组回装通过，最新电量33%。"
     }
   ],
   "blockers": [
