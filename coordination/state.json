@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "用 /opt/anaconda3/bin/python3 .local/t97/city-residency/analyze.py Original Reclaimed 复算实际上传与绑定。下一轮按 1618f5e9ae2a6df7/35 及 68d3e3efb66ff349/17 采 dispatch 后完整 GPU 内容，等围栏完成并查大范围未回写尾部，再验证持有与回收。此前整帧对照仍为33.13/34.42/33.15 FPS。",
-      "checkpoint": "荣耀洛连特两个完整四帧窗口中，12,800,000 字节部分写回的 15 次后续上传及 2,654,208 字节全量写回的 25 次后续上传逐字节一致。大缓冲的 GPU 尾部待验证，未开启新优化。荣耀恢复窗口亮度修正隔离包，七个关联包 APK 与存档核验。稳定60 FPS、实屏轻闪与跨设备待验收。"
+      "recovery": "执行 /opt/anaconda3/bin/python3 .local/t97/city-gpu-proof/analyze.py Original Reclaimed 复算 81 次 GPU 逐字节结果，并执行 /opt/anaconda3/bin/python3 .local/t97/city-cull-reuse/compare.py 复算复用三轮及回退计数。下一轮追踪覆盖同一范围但未被保留的生产者与代际，确认陈旧候选来源，同时保留 GPU 主几何与照明优化路径。",
+      "checkpoint": "81 次实际上传均与已完成的 GPU 全范围一致。隔离只读复用降低 4.14–5.11 MiB/帧上传，不过同包 33.70/34.27/34.52 FPS 未显著改善。完整比较遇变化均回退，默认未启用。荣耀恢复亮度修正隔离包，九个关联 APK 与存档核验。稳定 60 FPS、实屏轻闪及跨设备验收开放。"
     }
   ],
   "blockers": [
