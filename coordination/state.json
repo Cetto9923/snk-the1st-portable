@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "执行 python3 .local/t97/city-reuse3/compare.py 复算同包回收对照。私有补丁在 .local/t97/city-reuse3/source.patch。下一轮采样开启回收时剩余 CPU 复制热点和完整 GPU 阶段，并补主街移动画面证据及同包原路径回切。",
-      "checkpoint": "洛连特 11 MiB 写回复用已真机命中。同包只复用为30.98 FPS，回收分配后34.34 FPS、P95 33.79 ms，5 次视口均为1600×900。原路径33.18 FPS来自另一构建。试验未纳入默认。荣耀已恢复亮度修正隔离包主街，6 个关联包的 APK 与存档逐文件核验。稳定60 FPS、实屏轻闪与跨设备待验收。"
+      "recovery": "用 /opt/anaconda3/bin/python3 .local/t97/city-reuse3/analyze-next.py comparison cpu gpu 复算三轮与热点。下一轮从 .local/t97/city-reuse3/remaining-uploads.json 的 12,800,000 和 2,654,208 字节范围做带绑定与逐字节证据的生产消费采样，保留 CPU 写回和正确回退。",
+      "checkpoint": "荣耀洛连特同包原路径/回收/回切为 33.13/34.42/33.15 FPS，内部视口均采到1600×900。CPU 主要剩余复制在快照上传和槽退休写回，GPU 主几何和照明为 4.52/3.03 ms，中间隔 20 个绘制。录屏见局部边缘变化，实屏轻闪未判定。平板已恢复窗口亮度修正隔离包，6 个关联包及存档核验。稳定60 FPS与跨设备待验收。"
     }
   ],
   "blockers": [
