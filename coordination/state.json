@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "运行 /opt/anaconda3/bin/python3 .local/t97/city-sync/compare.py 复算四轮，quad-stages.py 关联 R8 三段和照明。下一轮在洛连特同帧捕获 dd9af42a7ebd3bba → 17af40639c6973f0 → 17af40639c6973f0 的完整输入、采样器和运行期常量，独立重放验证等价输出后再测 GPU。",
-      "checkpoint": "荣耀洛连特同步试验每帧省2.40或33.04条屏障，四轮33.09/32.96/33.27/34.08 FPS，GPU约20 ms，未确认提速。已定位R8资源链中位1.91 ms。平板恢复窗口亮度修正包，十个关联包 APK 与存档核验。稳定60 FPS、实屏轻闪、跨设备仍开放。"
+      "recovery": "复算 /opt/anaconda3/bin/python3 .local/t97/city-quad/compare-replay.py Move1 Move2 Fixed1 Move1Opt Move2Opt Fixed1Opt 与同目录 compare-opt.py。回原亮度修正版，走城门、主街至协会，采无探针同路线画面和帧节奏。保留 R8 原实现，按 CPU 渲染提交和 GPU 主几何及光照追踪可减少的成本。",
+      "checkpoint": "荣耀洛连特真实跑动三帧采齐 R8 链，原着色器同机重放 8,164,800 像素零差异。优化器改写第一段有 472 像素差异，后两段保真但荣耀计时仅省 0.28 µs/绘制。平板恢复窗口亮度修正包主街，11 个装机 APK 与存档核对。60 FPS、实屏轻闪、其他安卓机型仍待验收。"
     }
   ],
   "blockers": [
