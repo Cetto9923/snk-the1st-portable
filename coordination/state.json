@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T06:57:31+08:00",
+  "updated_at": "2026-12-02T07:07:44+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 在工作树运行 /opt/anaconda3/bin/python3 .local/t97/sewer-light/compare-guard.py 复算水渠候选，源补丁 source-guard.patch，开关已撤出活动路径。沿 .local/t97/vertex-proof/start-field.sh 的城门与艾里兹街道输入配置作跨帧描述符复用与实际呈现对照。继续从 .local/t97/sewer-compute/SewerBudget1/after 推进原生底座，处理 GPU 总成本、CPU 长尾、实屏轻闪、原速和跨设备验证。",
-      "checkpoint": "ec8ed2f 双平台照明逐像素一致。运行期隔离包在荣耀底座水渠移动 54.13／54.76／53.54 FPS，静止 52.77／52.69／51.99 FPS，均 900p，开启累计 1440 次匹配均走候选。整帧稳定收益未证，保留隔离诊断。前台、22包、三份原隔离档和缓存状态均核验恢复。60 FPS、轻闪及另一安卓机型待验收。"
+      "recovery": "T97 在工作树运行 /opt/anaconda3/bin/python3 .local/t97/vertex-proof/compare-field-memo.py，复算荣耀城门及草坪描述符与实际呈现。先收齐 .local/t97/turn-reuse/field-warm.py 的城门着色器复验、恢复所有隔离档和原前台，再处理 GPU 总成本、CPU 长尾、实屏轻闪、原速和跨设备验证。",
+      "checkpoint": "0348267 水渠隔离照明实走约54–55 FPS。荣耀城门描述符开／关／开为 37.06／38.37／37.75 FPS，19 个三周期实际呈现间隔均伴随邻域游戏长帧，两种配置草坪遇长帧后均出现过450p。三轮隔离档、缓存已恢复。轻闪未定位，60 FPS 及另一安卓机型待验收。"
     }
   ],
   "blockers": [
