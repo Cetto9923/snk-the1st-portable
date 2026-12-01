@@ -31,6 +31,14 @@ class Rg477mDefaultsTests(unittest.TestCase):
         for marker in ['gfx-vcache', 'gfx-tex-dirty', 'gfx-storage-cache',
                        'gfx-slot-count', 'gfx-perf-sample']:
             blocks += marker_block(source, marker) + '\n'
+        start = source.index('bool honor_gt_pro_driver(')
+        gate = source[start:source.index('\n}', start) + 2]
+        start = source.index('    const char *operation_mode=getenv("FFRS_OPERATION_MODE")')
+        docked = source[start:source.index('\n#else', start)]
+        start = source.index('    stream_chunk_pool_mode=honor_docked?')
+        arena = source[start:source.index('\n#endif', start) + len('\n#endif')]
+        start = source.index('     FILE *m=fopen((base+"/gfx-codex-early-flush-ms")')
+        early = source[start:source.index('     xbg_logf("NVN early flush', start)]
         program = r'''
 #include <cassert>
 #include <cstdio>
@@ -38,7 +46,12 @@ class Rg477mDefaultsTests(unittest.TestCase):
 #include <cstring>
 #include <cstdint>
 #include <string>
-static struct { unsigned vendorID; } properties;
+#define __ANDROID__ 1
+struct VkPhysicalDeviceProperties { unsigned vendorID,deviceID,driverVersion;const char *deviceName; };
+static VkPhysicalDeviceProperties properties{};
+static unsigned stream_chunk_pool_mode,stream_keep_chunks;
+static bool stream_chunk_split_enabled;
+static uint64_t early_flush_ns,early_flush_frame;
 namespace vcache {static bool enabled;}
 namespace storage_cache {static int mode;}
 static int defer_events;static bool tex_dirty,perf_frame_timed;
@@ -47,10 +60,14 @@ static unsigned slot_count,perf_sample;static uint64_t perf_timed_frames;
 static constexpr unsigned kMaxSlots=16;
 static constexpr bool nvn_dirty_since=false,nvn_dirty_tracked=false,nvn_dirty_protect=false,nvn_dirty_now=false;
 static void xbg_logf(const char*,...){}
-static void configure(const std::string &dir,const char *profile,unsigned vendor){
+''' + gate + r'''
+static void configure(const std::string &dir,const char *profile,unsigned vendor,const char *readback_model=""){
+    struct Config { const char *shader_directory; } config{dir.c_str()};
+    const Config *c=&config;
+    std::string base=dir.substr(0,dir.find_last_of('/'));
     properties.vendorID=vendor;setenv("FFRS_PROFILE_RG477M",profile,1);
     size_t cut=dir.find_last_of('/');
-''' + profile + '\n' + blocks + r'''
+''' + profile + '\n' + docked + '\n' + arena + '\n' + blocks + '\n{' + early + '\n}' + r'''
 }
 static void original(){
     assert(defer_events==0 && !vcache::enabled && !tex_dirty);
@@ -61,6 +78,36 @@ int main(int argc,char **argv){
     configure(dir,"1",0x13b5);
     assert(defer_events==2 && vcache::enabled && tex_dirty);
     assert(storage_cache::mode==1 && slot_count==4 && perf_sample==0 && !perf_frame_timed);
+    auto honor=[&](const char *model="ROD2-W69"){configure(dir,"0",0x5143,model);};
+    auto scheduling=[&](int events,unsigned pool,bool split,unsigned ms){
+        assert(defer_events==events && stream_chunk_pool_mode==pool &&
+               stream_chunk_split_enabled==split && early_flush_ns==uint64_t(ms)*1000000);
+    };
+    setenv("FFRS_OPERATION_MODE","1",1);setenv("FFRS_PROFILE_TABLET","1",1);
+    properties={0x5143,0x43030b00,0x802fa02e,"Adreno (TM) 735"};
+    honor();scheduling(1,2,true,6);
+    properties.driverVersion++;honor();scheduling(0,0,false,0);properties.driverVersion--;
+    properties.deviceID++;honor();scheduling(0,0,false,0);properties.deviceID--;
+    properties.deviceName="Adreno (TM) 730";honor();scheduling(0,0,false,0);
+    properties.deviceName="Adreno (TM) 735";honor("other");scheduling(0,0,false,0);
+    configure(dir,"0",0x13b5,"ROD2-W69");scheduling(0,0,false,0);
+    setenv("FFRS_OPERATION_MODE","0",1);honor();scheduling(0,0,false,0);
+    unsetenv("FFRS_OPERATION_MODE");honor();scheduling(0,0,false,0);
+    setenv("FFRS_OPERATION_MODE","1",1);setenv("FFRS_PROFILE_TABLET","0",1);
+    honor();scheduling(0,0,false,0);setenv("FFRS_PROFILE_TABLET","1",1);
+    setenv("DM_GFX_DEFER_EVENTS","2",1);honor();scheduling(2,2,true,6);
+    const auto put=[&](const char *name,const char *value){
+        std::string path=std::string(argv[1])+"/"+name;
+        FILE *file=fopen(path.c_str(),"wb");assert(file);fputs(value,file);fclose(file);
+    };
+    put("gfx-defer-events","0");put("gfx-stream-chunk-pool","0");
+    put("gfx-stream-chunk-split","0");put("gfx-codex-early-flush-ms","0");
+    honor();scheduling(0,0,false,0);
+    put("gfx-stream-chunk-pool","1");put("gfx-codex-early-flush-ms","17");
+    honor();scheduling(0,1,false,17);
+    put("gfx-stream-chunk-pool","bad");put("gfx-codex-early-flush-ms","bad");
+    honor();scheduling(0,0,false,0);
+    unsetenv("DM_GFX_DEFER_EVENTS");
     configure(dir,"0",0x13b5);original();
     configure(dir,"1",0x5143);original();
     configure(dir,"",0x13b5);original();

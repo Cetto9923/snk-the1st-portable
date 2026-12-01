@@ -235,15 +235,15 @@ int main(void) {
 
     def test_inline_gate_is_tablet_and_observed_gpu_only(self):
         source = (ROOT / 'src/graphics/nvn_vulkan/engine/xbg_game.cpp').read_text()
-        gate_start = source.index('bool honor_inline_device(')
+        gate_start = source.index('bool honor_gt_pro_driver(')
         gate_end = source.index('\n}', gate_start) + len('\n}')
         gate = source[gate_start:gate_end]
         anchor = source.index('vkGetPhysicalDeviceProperties(cfg.physical,&properties)')
         start = source.index('#ifdef XBG_HAVE_SPIRV_OPT\n', anchor) + len('#ifdef XBG_HAVE_SPIRV_OPT\n')
         end = source.index('\n#endif', start)
         body = source[start:end].replace(
-            'honor_inline_device(readback_model, properties)',
-            'honor_inline_device(model, properties)')
+            'honor_gt_pro_driver(readback_model, properties)',
+            'honor_gt_pro_driver(model, properties)')
         fixture = r"""#include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -300,7 +300,7 @@ int main(int argc, char **argv) {
         depth_anchor = source.index('// Adreno 735: reusing the open depth/stencil pass flickers')
         depth_end = source.index('xbg_logf("NVN depth-aspect sample reuse=', depth_anchor)
         depth_gate = source[depth_anchor:depth_end]
-        self.assertIn('honor_inline_device(readback_model, properties)', depth_gate)
+        self.assertIn('honor_gt_pro_driver(readback_model, properties)', depth_gate)
         self.assertNotIn('!strcmp(properties.deviceName,"Adreno (TM) 735")', depth_gate)
 
 

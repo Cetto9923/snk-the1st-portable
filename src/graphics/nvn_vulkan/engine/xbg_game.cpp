@@ -1025,8 +1025,7 @@ std::vector<PendingReport> pending_reports;
 // so a frame stays one submission and the 2-slot ring does not wrap inside it.
 // The game reads event values only through nvnEventGetValue, and the host's CPU event initialize, finalize and signal land a
 // pending value first (xbg_game_event_read); a command-buffer wait on an event with a pending value completes the GPU work
-// first (main's 07ea121). Without the marker the host may set the default through DM_GFX_DEFER_EVENTS (the Android app sets
-// 2); a marker '0' turns deferral off.
+// first. A marker overrides DM_GFX_DEFER_EVENTS, which overrides the device default.
 // Queued CPU translation and deferred GPU publication each hold a reference.
 // A new/idle event can be initialized or reset without draining unrelated work.
 std::mutex event_reference_mutex;
@@ -1079,7 +1078,7 @@ bool ordered_clear_device(const char *model, const VkPhysicalDeviceProperties &g
            (std::strcmp(model, "25098PN5AC") == 0 &&
             gpu.deviceID == 0x44050a31 && gpu.driverVersion == 0x8034a02c);
 }
-bool honor_inline_device(const char *model, const VkPhysicalDeviceProperties &gpu) {
+bool honor_gt_pro_driver(const char *model, const VkPhysicalDeviceProperties &gpu) {
     return model && std::strcmp(model, "ROD2-W69") == 0 &&
            gpu.vendorID == 0x5143 && gpu.deviceID == 0x43030b00 &&
            gpu.driverVersion == 0x802fa02e &&
@@ -9705,27 +9704,6 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      std::string path=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-memory-profile";
      FILE *f=fopen(path.c_str(),"rb");memory_profile_counts=f && fgetc(f)=='1';if(f)fclose(f);
      slot_arena_churn={};
-     stream_chunk_pool_mode=0;
-     stream_chunk_split_enabled=false;
-     stream_keep_chunks=3;
-#ifdef __ANDROID__
-     const std::string arena_dir=cut==std::string::npos?dir:dir.substr(0,cut);
-     if(FILE *m=fopen((arena_dir+"/gfx-stream-chunk-pool").c_str(),"rb")){
-         const int mode=fgetc(m);
-         if(mode=='1' || mode=='2')stream_chunk_pool_mode=unsigned(mode-'0');
-         fclose(m);
-     }
-     if(FILE *m=fopen((arena_dir+"/gfx-stream-chunk-split").c_str(),"rb")){
-         stream_chunk_split_enabled=fgetc(m)=='1';
-         fclose(m);
-     }
-     const std::string stream_path=arena_dir+"/gfx-stream-keep-chunks";
-     if(FILE *m=fopen(stream_path.c_str(),"rb")){
-         unsigned chunks=0;
-         if(fscanf(m,"%u",&chunks)==1 && chunks>=3 && chunks<=8)stream_keep_chunks=chunks;
-         fclose(m);
-     }
-#endif
     }
     {std::string dir=c->shader_directory;size_t cut=dir.find_last_of('/');
      FILE *file=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-owned-buffer-pool").c_str(),"rb");
@@ -9769,13 +9747,50 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      if (tablet_profile && tablet_profile[0]=='1' && !m) legacy_waitall=false;
      xbg_logf("NVN legacy_waitall=%d (tablet profile=%d, marker gfx-legacy-waitall overrides)", int(legacy_waitall), (tablet_profile && tablet_profile[0]=='1')?1:0);}
     {std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-full-barrier").c_str(),"rb");full_barrier_strict=m&&fgetc(m)=='1';if(m)fclose(m);xbg_logf("NVN full barrier strict=%d (marker gfx-full-barrier, 0=compute scoped)",int(full_barrier_strict));}
-    cfg=*c;xbg_logf("NVN completion_wait enabled=%d legacy_waitall=%d",int(completion_wait_enabled),int(legacy_waitall));vkGetPhysicalDeviceProperties(cfg.physical,&properties);vkGetPhysicalDeviceMemoryProperties(cfg.physical,&memories);
+    cfg=*c;
+    vkGetPhysicalDeviceProperties(cfg.physical,&properties);
+#ifdef __ANDROID__
+    char readback_model[PROP_VALUE_MAX]={};
+    __system_property_get("ro.product.model",readback_model);
+    const char *operation_mode=getenv("FFRS_OPERATION_MODE");
+    const char *tablet_profile=getenv("FFRS_PROFILE_TABLET");
+    const bool honor_docked=honor_gt_pro_driver(readback_model, properties) &&
+        operation_mode && std::strcmp(operation_mode,"1")==0 &&
+        tablet_profile && std::strcmp(tablet_profile,"1")==0;
+#else
+    constexpr bool honor_docked=false;
+#endif
+    stream_chunk_pool_mode=honor_docked?2:0;
+    stream_chunk_split_enabled=honor_docked;
+    stream_keep_chunks=3;
+#ifdef __ANDROID__
+    {
+     const std::string dir=c->shader_directory;
+     const size_t cut=dir.find_last_of('/');
+     const std::string arena_dir=cut==std::string::npos?dir:dir.substr(0,cut);
+     if(FILE *m=fopen((arena_dir+"/gfx-stream-chunk-pool").c_str(),"rb")){
+         const int mode=fgetc(m);
+         stream_chunk_pool_mode=(mode=='1' || mode=='2')?unsigned(mode-'0'):0;
+         fclose(m);
+     }
+     if(FILE *m=fopen((arena_dir+"/gfx-stream-chunk-split").c_str(),"rb")){
+         stream_chunk_split_enabled=fgetc(m)=='1';
+         fclose(m);
+     }
+     const std::string stream_path=arena_dir+"/gfx-stream-keep-chunks";
+     if(FILE *m=fopen(stream_path.c_str(),"rb")){
+         unsigned chunks=0;
+         if(fscanf(m,"%u",&chunks)==1 && chunks>=3 && chunks<=8)stream_keep_chunks=chunks;
+         fclose(m);
+     }
+    }
+#endif
+    xbg_logf("NVN completion_wait enabled=%d legacy_waitall=%d",int(completion_wait_enabled),int(legacy_waitall));
+    vkGetPhysicalDeviceMemoryProperties(cfg.physical,&memories);
     readback_chunk_pool_enabled=false;
     resident_storage::mode=0;
     resident_storage::exact_device=false;
 #ifdef __ANDROID__
-    char readback_model[PROP_VALUE_MAX]={};
-    __system_property_get("ro.product.model",readback_model);
     readback_chunk_pool_enabled=std::strcmp(readback_model,"ROD2-W69")==0 &&
         properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
     resident_storage::exact_device=readback_chunk_pool_enabled;
@@ -9851,7 +9866,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         const bool is_adreno=properties.vendorID==0x5143 ||
                              strstr(properties.deviceName,"Adreno")!=nullptr;
         bool honor=tablet && tablet[0]=='1' &&
-                   honor_inline_device(readback_model, properties);
+                   honor_gt_pro_driver(readback_model, properties);
         honor_radix_sync=is_adreno;
         std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');
         FILE *overlay=honor?fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-partial-overlay-check").c_str(),"rb"):nullptr;
@@ -9871,7 +9886,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {
         const char *tablet = getenv("FFRS_PROFILE_TABLET");
         honor_inline_enabled = tablet && tablet[0] == '1' &&
-                               honor_inline_device(readback_model, properties);
+                               honor_gt_pro_driver(readback_model, properties);
         if (honor_inline_enabled) {
             std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
             std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);
@@ -9914,16 +9929,24 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((parent+"/gfx-codex-frame-metrics").c_str(),"rb");bool enabled=false;if(m){enabled=fgetc(m)=='1';fclose(m);}if(enabled){std::string path=parent+"/codex-frame-"+std::to_string(getpid())+".csv";int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0644);if(fd>=0){frame_trace.file=fdopen(fd,"wb");if(!frame_trace.file)close(fd);else{setvbuf(frame_trace.file,nullptr,_IOFBF,65536);fputs("frame,monotonic_ns,texture_serial,image_writer,draws,dispatches,submissions,present_result\n",frame_trace.file);xbg_logf("CODEX_FRAME metrics path=%s maxRows=120000 flushEvery=60",path.c_str());}}}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-codex-gpu-step";FILE *m=fopen(marker.c_str(),"rb");codex_gpu_step=false;if(m){codex_gpu_step=fgetc(m)=='1';fclose(m);}xbg_logf("CODEX_GPU step diagnosis=%d",int(codex_gpu_step));}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-mode";FILE *m=fopen(marker.c_str(),"rb");sync_mode=false;if(m){sync_mode=fgetc(m)=='1';fclose(m);}}
-     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=rg_profile?2:0;if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *rb=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-readback-retire").c_str(),"rb");readback_retire_targeted=true;if(rb){readback_retire_targeted=fgetc(rb)!='0';fclose(rb);}xbg_logf("NVN readback retirement targeted=%d (marker gfx-readback-retire)",int(readback_retire_targeted));}{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=rg_profile;if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since && nvn_dirty_tracked && nvn_dirty_protect && nvn_dirty_now));}
+     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=rg_profile?2:int(honor_docked);if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *rb=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-readback-retire").c_str(),"rb");readback_retire_targeted=true;if(rb){readback_retire_targeted=fgetc(rb)!='0';fclose(rb);}xbg_logf("NVN readback retirement targeted=%d (marker gfx-readback-retire)",int(readback_retire_targeted));}{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=rg_profile;if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since && nvn_dirty_tracked && nvn_dirty_protect && nvn_dirty_now));}
      {FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-tex-dirty").c_str(),"rb");tex_dirty=rg_profile;if(v){tex_dirty=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_TEX_DIRTY"))tex_dirty=atoi(e)!=0;
       xbg_logf("NVN texture checks through the dirty tracker=%d (marker gfx-tex-dirty)",int(tex_dirty));}{const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-native-bc").c_str(),"rb");native_bc=false;if(b){native_bc=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NATIVE_BC")){native_bc=is_adreno && atoi(e)!=0;}else if(is_adreno){const VkFormatFeatureFlags need_bc=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;VkFormatProperties bcp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,VK_FORMAT_BC7_UNORM_BLOCK,&bcp);native_bc=(bcp.optimalTilingFeatures&need_bc)==need_bc;}xbg_logf("NVN native BC textures=%d (marker gfx-native-bc)",int(native_bc));}
      {FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-noload").c_str(),"rb");noload_enabled=false;if(b){noload_enabled=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NOLOAD"))noload_enabled=atoi(e)!=0;xbg_logf("NVN proven full-overwrite first draws skip the color load=%d (marker gfx-noload; A/B target noload)",int(noload_enabled));}{FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-bright").c_str(),"rb");bright::enabled=true;if(q){bright::enabled=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_BRIGHT"))bright::enabled=atoi(e)!=0;xbg_logf("NVN 3D brightening=%d (marker gfx-bright; A/B target bright)",int(bright::enabled));}{FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-perf-sample").c_str(),"rb");perf_sample=rg_profile?0:32;if(m){if(fscanf(m,"%u",&perf_sample)!=1)perf_sample=32;fclose(m);}else if(const char *e=getenv("DM_GFX_PERF_SAMPLE"))perf_sample=unsigned(atoi(e));perf_frame_timed=perf_sample!=0;perf_timed_frames=0;xbg_logf("NVN perf timing every %u frames (marker gfx-perf-sample; 0 = off)",perf_sample);}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
      std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
      FILE *m=fopen((base+"/gfx-codex-early-flush-ms").c_str(),"rb");
-     early_flush_ns=0;early_flush_frame=UINT64_MAX;
-     if(m){unsigned ms=0;if(fscanf(m,"%u",&ms)==1 && ms>=1 && ms<=40)early_flush_ns=uint64_t(ms)*1000000;fclose(m);}
+     early_flush_ns=honor_docked?6000000:0;
+     early_flush_frame=UINT64_MAX;
+     if(m){
+         unsigned ms=0;
+         early_flush_ns=(fscanf(m,"%u",&ms)==1 && ms>=1 && ms<=40)?uint64_t(ms)*1000000:0;
+         fclose(m);
+     }
      xbg_logf("NVN early flush ns=%llu",(unsigned long long)early_flush_ns);}
+    if(honor_docked)
+        xbg_logf("NVN Honor docked defaults: events=%d early_flush_ns=%llu stream_pool=%u stream_split=%d",
+                 defer_events,(unsigned long long)early_flush_ns,stream_chunk_pool_mode,int(stream_chunk_split_enabled));
     draw_base_instance=0;for(auto &row:driver_cache)for(auto &cache:row)cache.key={};
     for(auto &sl:slots)sl=Slot{};slot_index=0;pass_prof_enabled=false;pass_prof_grass_only=false;pass_prof_next=300;pass_prof_period=600;pass_prof_until=UINT64_MAX;pass_prof_frame=UINT64_MAX;pass_prof_draws=0;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;perf=Perf{};for(auto &c:perf_timing_before)c=XbgCpuTiming::Counter{};static_arena.cached=false;support_static.clear();format_property_cache.clear();format_property3_cache.clear();for(auto &k:format_flat_known)k=false;for(auto &k:format_flat3_known)k=false;
     VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
