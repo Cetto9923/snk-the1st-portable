@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "从 T97 工作树运行 python3 .local/t97/warm-base/compare-gate.py、python3 .local/t97/dynres/stat-route.py 和 /opt/anaconda3/bin/python3 .local/t97/dynres/compare-wall.py DynA1 DynB DynA2 复算。继续参考 .local/t97/city-reuse3/cpu-next.json 及 .local/t97/street-retake/profile-budget.json，分解主街渲染提交与五附件几何。后续性能回切同时检查逐帧实际视口和画质。",
-      "checkpoint": "新预热六个运行期重写约由29降到5 ms，出城≥50 ms为3/1/5，持续约34 FPS。动态升档门槛试验中协会墙饰回跳2/0/2，主街短反转26/8/15，保持900p的帧占比70.89%/55.00%/80.98%，未纳入默认。荣耀已回窗口亮度修正版主街，15包APK和逐文件存档核对通过。稳定60 FPS与跨设备仍待验收。"
+      "recovery": "从 T97 工作树运行 python3 .local/t97/city-budget/schedule-budget.py、python3 .local/t97/city-budget/compare-route.py vertex 和同脚本 ubo 复算。优先在隔离包限帧逐字节复核顶点索引缓存命中、换代与过图，再做奔跑转镜、战斗、较长窗口及跨机型。用 .local/t97/street-retake/profile-budget.json 与 .local/t97/counters/source.patch 续做洛连特五附件主几何分段。",
+      "checkpoint": "Perfetto 证实洛连特渲染线程约98%在CPU执行，每工作帧中位30.65 ms。几何缓存原/开/回切32.05/35.68/32.66 FPS、CPU约29.24/26.19/29.13 ms，动态900p占比84.66%/97.24%/93.37%，GPU仍约19.6 ms。独立常量缓冲消除动态偏移拒绝，主街31.60/32.70/32.55 FPS，未确认持续收益。荣耀已回窗口亮度修正版主街，16包及逐文件存档核验通过。稳定60 FPS与跨设备仍待验收。"
     }
   ],
   "blockers": [
