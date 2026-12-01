@@ -27,3 +27,21 @@ r=.local/t97/a2
 read -r pid start end < "$r/phase"
 python3 scripts/graphics/analyze_frame_metrics.py "$r/frame.csv" --label a2 --start-ns "$start" --end-ns "$end"
 ```
+
+## 第二组与 CPU 采样
+
+|轮次|相对默认的设置|独立帧|FPS|P95（ms）|
+|---|---|---:|---:|---:|
+|e1|事件处提交，异步发布|661|27.56|42.01|
+|f1|提前 6 ms 提交|661|26.41|47.08|
+|g1|复用已退休的上传缓冲|601|24.97|50.15|
+|h1|事件模式 1、提前提交、池模式 2、拆分大块|661|26.68|46.88|
+|i1|h1 加归档草地优化标记|601|26.35|48.33|
+|a3|恢复默认|601|26.91|42.99|
+|j1|启用顶点和索引跨帧缓存|601|24.04|48.08|
+
+以上窗口的排队失败和重复均为零。e1 提升幅度较小，a3 默认回测也达到 26.91 FPS。五项历史开关合用未重现旧包同机位约 42 FPS。j1 每帧命中了 17.46 MiB 几何缓存，却降至 24.04 FPS。j1 场内 SurfaceFlinger 周期为 16,666,666 ns。系统面板 60 Hz 与实际渲染帧率可分别复核。
+
+按 Android NDK Simpleperf 的线程、函数及调用栈分析方法，将 10 秒采样置于性能窗口之后。h1 图形线程占应用 CPU 周期 47.72%，其中 libc 内存复制占全进程 16.28%；a3 图形线程占 66.75%，仅 snapshot 最终上传的复制调用点已占全进程 23.61%。这种差异使跨配置推断失效。已回查 FFRS 的 MAVIS-PERF-V4-AFFINITY-20261123.md，本项目日志已有图形线程超大核亲和性设置；系统会修改部分线程的掩码，需逐次采样。保留现有默认设置。原始采样位于对应目录 perf.data，通过 simpleperf report-sample --show-callchain 与 T96 同构建符号复算。[Android Simpleperf](https://developer.android.com/ndk/guides/simpleperf)
+
+另建荣耀平板历史隔离对照，从 75de5034 原 APK 复制全部 13 项 DEX、库、资产，修改包标识与独立标签并核验签名。只向新的测试包导入已逐字节核对的隔离存档。对照输入及装机 SHA-256 记于 .local/t97/archive-control/identity.json、install-state.txt。

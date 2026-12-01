@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-01T21:05:25+08:00",
-  "phase": "T96 荣耀 0.3 每日流程验证版交付",
+  "updated_at": "2026-12-01T21:49:53+08:00",
+  "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
   "baseline": {
@@ -1542,7 +1542,7 @@
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
       "recovery": "从 .local/t97 的截图和 phase 复算",
-      "checkpoint": "两次户外基线 25.92–26.26 FPS；三项单变量对照与复盘见 coordination/reports/T97-docked-60fps.md。"
+      "checkpoint": "已复算三次默认与七项配置对照，已采真实户外 CPU 调用栈；历史二进制同机对照进行中。"
     }
   ],
   "blockers": [
