@@ -1508,10 +1508,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (surface_view != null) surface_view.setKeepScreenOn(true);
         try {
-            int cur = android.provider.Settings.System.getInt(getContentResolver(),
-                    android.provider.Settings.System.SCREEN_BRIGHTNESS, 128);
             WindowManager.LayoutParams lp = window.getAttributes();
-            lp.screenBrightness = Math.max(0.05f, Math.min(1.0f, cur / 255.0f));
             int target = requestedGameFps();
             requestedDisplayHz = 0.0f;
             Display display = getWindowManager().getDefaultDisplay();
