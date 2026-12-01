@@ -130,10 +130,12 @@ int main(){
     assert(storage_writeback_overlay(address,96,merged));
     assert(!copy_pending && barriers==4);
     for(unsigned i=0;i<96;++i)assert(static_cast<uint8_t *>(merged.mapped)[i]==(i<88?3:i<92?7:9));
-    assert(slots[0].viewed.size()==3 && slots[1].xview);
-    assert(slots[0].viewed[0].begin==88 && slots[0].viewed[0].end==96);
-    assert(slots[0].viewed[1].begin==88 && slots[0].viewed[1].end==96);
-    assert(slots[0].viewed[2].begin==0 && slots[0].viewed[2].end==4);
+    // Both overlays retain the owned suffix. Only the four slot-backed
+    // bytes from the newer write need guarding when the producer reuses its arena.
+    assert(slots[1].retire.objects.size()==2 && slots[1].retire.objects[0]==owner &&
+           slots[1].retire.objects[1]==owner);
+    assert(slots[0].viewed.size()==1 && slots[1].xview);
+    assert(slots[0].viewed[0].begin==0 && slots[0].viewed[0].end==4);
     pending_writebacks.clear();
     slots[1].retire.objects.clear();
     auto resident_write_owner=std::make_shared<OwnedIndirectBuffer>();
@@ -145,6 +147,7 @@ int main(){
     assert(storage_writeback_overlay(address,96,merged));
     assert(slots[1].retire.objects.size()==1);
     assert(slots[1].retire.objects[0]==resident_write_owner);
+    assert(slots[0].viewed.size()==1);
     pending_writebacks.clear();
     auto reset=[&](uint64_t modified=0){pending_writebacks={{address,96,{gpu.data(),0,96,gpu.data()},&slots[0],{},owner,0,modified}};};
     reset(88);trim(address,88);assert(pending_writebacks.empty());
