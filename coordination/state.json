@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "在 T97 工作树执行 python3 .local/t97/city-audit/compare.py 和 python3 .local/t97/city-audit/profile-summary.py。先用洛连特转身到围栏路线定向采样 xbg_game.cpp 的 snapshot_slow 与 resolve_slot_writebacks，按字节量、缓冲生命周期与 CPU/GPU 最近读写定位可省复制。若实屏再闪，同时留存原图层录屏、用户观察位置和设备端时间。",
-      "checkpoint": "主街原生底座两组回测 32.63 与 33.15 FPS，关闭额外审计、关闭槽内描述符缓存及 FIFO 均无可见吞吐收益。用户闪烁反馈一度出现在 1600×900 采样附近，随后报告消失，原因未定。另取 CPU 采样，图形 memcpy 占全进程周期 22.45%。平板已回原城区包，存档回读一致。60 FPS 与其他设备待验。"
+      "recovery": "在 T97 工作树执行 python3 .local/t97/city-copy/compare.py、python3 .local/t97/city-proof/census.py，读取 city-proof/Q/verified-byte-proof.json。先关联 517c19b656a0eba6 的 11 MiB 存储绑定、NVN 内存池属性及游戏 CPU 写入，再验证带所有权的 Vulkan 缓冲复用，同时保留原写回及跨设备回退。",
+      "checkpoint": "主街原配置 33.09/33.19 FPS。旧缓存 28.27，合并复制 28.72，主机和荣耀微基准通过，实景缓存不采用。11 MiB 缓冲的 8 次写回后重传逐字节相同。60 FPS、实屏闪烁根因与跨设备待验。"
     }
   ],
   "blockers": [

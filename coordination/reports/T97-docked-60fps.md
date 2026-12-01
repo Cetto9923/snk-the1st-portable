@@ -314,3 +314,25 @@ B 每 60 帧回收数千次容器，帧率落在两次对照以下。C、D 的�
 局部证据在 .local/t97/city-audit/。执行 python3 .local/t97/city-audit/compare.py 复核五轮和合成器数据，执行 /opt/anaconda3/bin/python3 .local/t97/city-audit/visual-motion.py 复核滚动录像检测，执行 python3 .local/t97/city-audit/profile-summary.py 复核 CPU 周期。装机和采样成功退出。闪烁、稳定 60 FPS 和跨设备验收仍待验证。
 
 五个性能运行退出码都为 0。已退出实验包并回到原城区隔离包的洛连特商店街。回读取样包、原城区包和 dailyqa 的 APK 与逐文件存档哈希，三包一致性均通过。证据见 .local/t97/city-audit/verified-device.json、restore.log 与 restore-viewports.txt。
+
+### 12 月 2 日 · 洛连特缓冲复制与大块写回重传
+
+荣耀 ROD2-W69、SM8635、Android 16、Adreno 735 无线复测。延用 1.07 原生底座模式和洛连特测试存档。隔离包 org.snk.the1st.t97citycopy（0.3-t97citycopy / 15）基于 ab4cac2 与 .local/t97/city-copy/source.patch。装机回读 SHA-256 为 b5949a65f0ee3abdb5063196f649c4fda55fc0beb4701007018e616c2937ee4b。四次从同一位置连续推杆九秒，温控等级起止均为 2，摇杆区间内无录屏，实测呈现无跳过、失败、重复。样本不同的原游戏动态分辨率分别列出。
+
+| 配置 | 独立工作帧 FPS | P95 间隔 | CPU 提交中位 | GPU 时间中位 | 走动内部视口 |
+|---|---:|---:|---:|---:|---|
+| A 原配置 | 33.09 | 36.78 ms | 28.39 ms | 19.85 ms | 1568×882 至 1600×900 |
+| B 原只读存储缓存 | 28.27 | 50.07 ms | 33.94 ms | 14.99 ms | 800×450 至 1376×774 |
+| C 同缓存合并复制连续变动页 | 28.72 | 48.43 ms | 33.55 ms | 16.31 ms | 1024×576 至 1568×882 |
+| A2 回切原配置 | 33.19 | 37.25 ms | 27.91 ms | 20.25 ms | 1568×882 至 1600×900 |
+
+C 把原来每页一次的追踪范围查找改为整段查找一次，把连续变动页合并为一次复制。已有跟踪失败时可退回原上传。主机用 ASan、UBSan 检过未对齐边界、变动段和干净段、删除、重新注册和停用，已有并发保护与宿主写入测试也通过。荣耀停止隔离游戏后执行独立 4 MiB 微基准。4 KiB 页，每组 220 次，稀疏、连续 1 MiB、连续 4 MiB 三种变动分别为旧 36.103、84.187、574.981 微秒，合并后 2.566、32.991、258.411 微秒，全量输出等于原数据。游戏实测 C 确实执行了合并复制，例如一块 60 帧统计内 274 次、约 557 MiB，真正游戏 P95 只比 B 低约 1.64 ms，原配置更清楚且更快。这两项缓存保持试验状态。
+
+Q 用原配置另取复制时间顺序。文件上限 8192 条导致后段截断，计算只用最初 8 个完整帧的 7459 条记录，单次不足 4 KiB 的片段不计。每帧观测到的只读存储上传 39.27 MiB、顶点/索引上传 21.19/2.42 MiB、GPU 写回 31.78 MiB、可写存储的初始上传 32.98 MiB。最近一次同帧或前一帧写回覆盖了约 20.96 MiB 的可写存储初始上传和 7.56 MiB 的只读存储上传。主要的 11 MiB 可写存储在这 8 帧内每帧上传一次，区间内最近一次同地址、同大小写回来自 517c19b656a0eba6。7 次同帧、1 次跨前一帧。4 个高频生产程序经本机 XGS 反射核对为计算阶段。517c 的 SPIR-V 验证通过，其 6 个存储绑定中至少两项能静态确认同时有读和写。绑定与 11 MiB 资源的实际对应关系仍要补采，不能假定整个分配会被覆盖。
+
+Khronos 的 UMA 示例用 GPU/CPU 可共享的分配省去额外暂存，仍需保证宿主写入可见、GPU 写结束和读写边界。当前设备 Vulkan 用的映射分配支持共享内存属性，但游戏原生 CPU 内存另有一份。最终幻想共鸣神殿的上传块复用和描述符命中收益与缓冲寿命相关。本轮观测的 11 MiB 已退休后再上传发生在另一条路径。直接引用此前的 Vulkan 缓冲，仍需核查 CPU 写入、后续写者及旧提交的读者寿命。[Khronos Vulkan 同步示例](https://docs.vulkan.org/guide/latest/synchronization_examples.html) · [Khronos Android 计算](https://github.khronos.org/Vulkan-Site/tutorial/latest/Advanced_Vulkan_Compute/12_Mobile_and_Embedded_Compute/02_android_compute.html)
+
+证据目录为 .local/t97/city-copy/。执行 python3 .local/t97/city-copy/compare.py 可复算 A/B/C/A2，执行 python3 .local/t97/city-copy/census.py 可复算地址、写者和复制次序。.local/t97/city-copy/batch-bench-device.log 保存荣耀微基准。试验计数的前置声明缺失曾导致编译失败。修正后构建和真机运行退出码为 0。
+
+
+另一隔离包 org.snk.the1st.t97cityproof（0.3-t97cityproof / 16）SHA-256 为 51fc7ba2cf41cbdb4321b62a1063f9659fa8495f4a1a8ac5336ae90ca8db7e23。应用启动使用原配置。只在同一路段的 8 个连续帧保留 11 MiB 写回之后的游戏内存快照，在下一次同址上传时逐字节比对。7296 条范围记录全部收齐，8 次写回与重传都在同帧，同址同长，总计 88 MiB 数据相同，差异字节为零。核验只证明这 8 帧中的上传内容可从已完成的写回取得，未来省掉 CPU 上传前仍须验证游戏 CPU 写入、Vulkan 缓冲所有权、并发读写和兼容回退。未将测量用额外复制的窗口计入缓存性能对照。实际产物、原始逐帧和比对数据在 .local/t97/city-proof/Q/verified-byte-proof.json、byte-proof.csv 与 copy-census.csv。
