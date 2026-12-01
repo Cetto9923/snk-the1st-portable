@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "复算 /opt/anaconda3/bin/python3 .local/t97/city-quad/compare-replay.py Move1 Move2 Fixed1 Move1Opt Move2Opt Fixed1Opt 与同目录 compare-opt.py。回原亮度修正版，走城门、主街至协会，采无探针同路线画面和帧节奏。保留 R8 原实现，按 CPU 渲染提交和 GPU 主几何及光照追踪可减少的成本。",
-      "checkpoint": "荣耀洛连特真实跑动三帧采齐 R8 链，原着色器同机重放 8,164,800 像素零差异。优化器改写第一段有 472 像素差异，后两段保真但荣耀计时仅省 0.28 µs/绘制。平板恢复窗口亮度修正包主街，11 个装机 APK 与存档核对。60 FPS、实屏轻闪、其他安卓机型仍待验收。"
+      "recovery": "从 T97 工作树执行 zsh .local/t97/street-retake/reuse-run.sh GateA1 0，随后同脚本 GateB 1 和 GateA2 0，固定清单及空驱动缓存，比较出城首次模块加载与长帧。另在协会外同墙面做动态/临时固定900p逐帧视口对照。持续提速聚焦主街CPU提交与五附件主几何，原R8保留。",
+      "checkpoint": "荣耀实走主街、城门和协会。主街无录屏29.13 FPS，出城最高66.50 ms，室内对白55.46 FPS。协会外实际录屏墙带一帧回跳，根因未定。出城预热SPIR-V逐字审计173命中无差异。原亮度修正包主街、12个关联APK及逐文件档核验。稳定60 FPS及跨设备仍开放。"
     }
   ],
   "blockers": [
