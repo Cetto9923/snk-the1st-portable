@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "在 T97 工作树执行 python3 .local/t97/city-route/evaluate.py。读取 city-route/gate-comparison.json、city-route/town-main-street、city-warm/gate-in 和 verified-device.json。下一次使用洛连特街道、城门和协会内外，区分剩余长帧和城区持续负载。",
-      "checkpoint": "ab4cac2 荣耀默认候选已从布莱特家实走至洛连特、游击士协会。首次城门 32.08 FPS、最长 646.00 ms，9 次超过 100 ms；同存档提前加载本路线配方后 35.45 FPS、最长 109.88 ms，2 次超过 100 ms。同组 21 条管线获得预热命中。城内主街 33.34 FPS，60 FPS 待验收。原 dailyqa 存档已核对，平板留在独立城区预热包协会对话。"
+      "recovery": "在 T97 工作树执行 python3 .local/t97/city-perf/compare.py 与 /opt/anaconda3/bin/python3 .local/t97/city-perf/quality.py。先在原城区包重现人物或材质的局部闪烁，再按移动窗口的实际视口逐帧关联。",
+      "checkpoint": "原城区隔离包停在洛连特主街。ab4cac2 对照 32.60–32.70 FPS，容器复用 32.40，存储缓存和校验降至 28.18/25.30 FPS 并触发 800×450 的低视口。已退出实验包，原配置站定采样回到 1600×900。用户实屏反馈闪动尚未定位。"
     }
   ],
   "blockers": [
