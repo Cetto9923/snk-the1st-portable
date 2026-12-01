@@ -1,20 +1,20 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-12-01T11:35:40+08:00
-阶段：荣耀已实测并启用大块回写缓冲复用，继续减少三次全量复制
+状态事件时间：2026-12-01T21:05:25+08:00
+阶段：T96 荣耀 0.3 每日流程验证版交付
 总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
 
 | 任务 | 角色 | 状态 | 实际负责人 | 启动依赖 | 验收门禁 | 分支 |
 |---|---|---|---|---|---|---|
-| T00 | RE | passed | MiniMax Code | 无 | 无额外门禁 | work/snk-the1st-honor-gtpro |
-| T01 | CORE | passed | Antigravity | T00 | 无额外门禁 | work/snk-the1st-honor-gtpro |
-| T02 | CORE | passed | Antigravity | T01 | 无额外门禁 | work/snk-the1st-honor-gtpro |
-| T03 | GRAPHICS | passed | Antigravity | T01 | 无额外门禁 | work/snk-the1st-honor-gtpro |
-| T04 | ANDROID | passed | Antigravity | T01 | 无额外门禁 | work/snk-the1st-honor-gtpro |
-| T05 | ANDROID | passed | Antigravity | T03 | 无额外门禁 | work/snk-the1st-honor-gtpro |
-| T06 | QA | passed | Antigravity | T04 | 无额外门禁 | work/snk-the1st-honor-gtpro |
-| T07 | RESOURCE | passed | Antigravity | T00 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T00 | RE | partial | MiniMax Code | 无 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T01 | CORE | partial | Antigravity | T00 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T02 | CORE | partial | Antigravity | T01 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T03 | GRAPHICS | partial | Antigravity | T01 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T04 | ANDROID | partial | Antigravity | T01 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T05 | ANDROID | partial | Antigravity | T03 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T06 | QA | partial | Antigravity | T04 | 无额外门禁 | work/snk-the1st-honor-gtpro |
+| T07 | RESOURCE | partial | Antigravity | T00 | 无额外门禁 | work/snk-the1st-honor-gtpro |
 | T58 | RELEASE_ANDROID | passed | Codex | 无 | 无额外门禁 | task/T58-community-release |
 | T59 | GRAPHICS | in_progress | Codex | T58 | 无额外门禁 | task/T59-rg477m-frame-time |
 | T60 | GRAPHICS | in_progress | Codex | T58 | 无额外门禁 | task/T60-docked-profiles |
@@ -52,6 +52,7 @@
 | T92 | RUNTIME | passed | Codex | 无 | 无额外门禁 | task/T87-landscape-transform |
 | T93 | GPU_COMPAT_CACHE | ready_for_review | Codex /root/battle_performance_fix | 无 | 无额外门禁 | task/T87-landscape-transform |
 | T95 | ANDROID/GRAPHICS | in_progress | Codex | 无 | 无额外门禁 | task/T94-unified-v2 |
+| T96 | ANDROID/QA | passed | Codex | 无 | 无额外门禁 | task/T96-resident-storage |
 
 ## 独占写入
 
@@ -144,6 +145,7 @@
 - 2026-12-01 T95 USB 复测：真实户外主几何同序列约 5.22 ms，阳台回写池无命中，3,798 个 CPU 周期样本确认复制路径。常规隔离包 5bb1bad9… 同源，户外 43.16 FPS，14 项设置和三份存档哈希通过。
 - 2026-12-01 T95 草地复制：阳台实际 8 帧共 4,884 条零丢失，同区间每帧复制约 162.76 MiB。留存第 11156 帧回写 1,188,224 字节即可还原完整 GPU 输出。诊断原件 current-copy-audit.path，运行源码无变更。
 - 2026-12-01 T95 荣耀大块复用：96 MiB 两块精确池，默认入口候选 75de5034… 已装机回读并保留在原存档户外。同对白默认 24.03 FPS，户外 42.61 FPS。6 项定向用例通过，119 项图形全量与清洁基线同 8 项失败。原件 current-sparse-writeback.path。
+- T96 · 荣耀 0.3 隔离包户外有限流程见 coordination/reports/T96-20261201-daily.md。
 
 ## 未验证
 
@@ -158,5 +160,6 @@
 - RG477M缓存/defer2/450/4槽/FIFO/timing/BC2已固化并发布1.0.2-preview，草叶/天空更多场景、过图和长流程仍待回归，物理约99ms长间隔继续定位。
 - Swappy2.1.3实验SIGABRT/signal11根因仍未确认，产品已完整移除。当前原生呈现候选T69已通过三轮HOME，但GPU间接调度参数CPU回读触发全批同步的长停顿仍待优化。两帧呈现余量约66ms是当前实验选择，实际端到端输入延迟尚未测量，默认未固化到其他设备。
 - T95 阳台及户外实际 60 FPS、实体屏幕闪动复现、清晰度实质改善、主城区与战斗尚未通过。
+- T96 · 完整剧情、战斗、游戏命名输入、音画同步、长时稳定性及稳定 60 FPS 待验证。
 
 具体恢复命令与未完成修改见 HANDOFF.md。

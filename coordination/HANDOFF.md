@@ -1935,3 +1935,9 @@ APK位于.local/codex-snk-cache-20261118/apk/snk-the1st-1.0.7-preview-t93-cache-
 - 仅将精确尺寸池合入运行源码，回写范围诊断保留在隔离目录。默认入口校验 ROD2-W69、Adreno 735 和 Vulkan driver `0x802fa02e`。6 项图形定向回归通过；全量 119 项，候选与 7854ff4 基线各 110 通过、1 跳过、同 8 项失败。
 - 原件位置 `honor-resumed.bekQjo/current-sparse-writeback.path`。使用 `python3 usb-resume/parse-readback-ab.py <证据目录>/ab.phase <证据目录>/ab.csv <证据目录>/ab.log` 复算。下轮先核对大缓冲的 NVN 内存池与 CPU 写入来源，按确认的所有权设计完整回退，再验证同段长帧与人物画面。[报告](../docs/analysis/codex-honor-display-perf-20261130.md)
 - 默认入口隔离版 `75de5034…` 真机回读一致，目标对白 289 个独立帧，24.03 FPS / P95 55.48 ms。候选保留在原存档户外，42.61 FPS / P95 27.40 ms。复核三份存档及 14 项设置哈希，临时标记已清理。重镜头严格配对、实体屏和其他机型另验。
+
+## 2026-12-01 T96 每日交付
+
+实现提交 `63cf7e9`，分支 `task/T96-resident-storage`，交付标签 `daily-2026-12-01`。荣耀无线实机隔离包已读档进入布莱特家户外，移动和转镜经过截图核对。20.68 秒内 541 个独立渲染帧，26.12 FPS，P95 44.71 ms。三份存档与设置在本轮测试前后相同。正式 APK 0.3（13）单独核验。详细修复、回归结果、构建和复算命令见[本轮报告](reports/T96-20261201-daily.md)。
+
+接手时先执行 `git show daily-2026-12-01 --stat`，再从本工作树 `.local/t96-delivery/ship/outdoor.phase` 复算户外数据。后续性能对照须在同一设备、同一存档和机位分别记录设置、独立帧和帧时间。
