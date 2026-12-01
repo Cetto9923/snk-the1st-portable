@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T07:21:40+08:00",
+  "updated_at": "2026-12-02T07:30:59+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 工作树执行 /opt/anaconda3/bin/python3 .local/t97/sewer-light/compare-field-compute.py 和 summarize-field-cpu.py 复算荣耀城门与主街。先用 .local/t97/city-reuse3/remaining-uploads.py 核对既有范围来源，再用实际写入代际与后续消费者取证安全省上传条件，保留 CPU 发布和跨设备回退，同时推进 GPU 通道预算。轻闪、原速及跨设备验收仍待。",
-      "checkpoint": "1703f9b 的混合计算清单已在荣耀隔离 v40 真机运行，启动预建 4.08 ms，实际呈现约37.4–37.6 FPS，未推广。主街7秒35.00工作帧FPS和26.67/19.92ms CPU/GPU块，采样4984个，图形线程内存搬移30.17%，明确快照和槽退休热点。恢复22包、原档和窗口亮度修正版通过，稳定60 FPS及轻闪待验收。"
+      "recovery": "T97 用 /opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-lineage.py FieldLineage --complete-prefix 及独立 FieldLineageQuick 复算两个主街窗口。优先针对68d3e3efb66ff349产生的2654208字节只读候选实现有所有权的独立视图，保留CPU正常发布，绝对地址不写死。重新保护页并核对全部覆盖写者、报告和槽生命周期，随后跨设备回退及实景回切。继续独立GPU预算、实屏轻闪、原速和稳定60Hz。",
+      "checkpoint": "3b85afa 主街CPU采样发现快照和槽退休热点。隔离v41真实主街两窗8+7完整帧：2654208字节只读27次逐字相同，25次对应不同Vulkan绑定；12.8MB仅证5718272前缀。原前台、22包和隔离档核验恢复。候选未推广，轻闪、稳定60 FPS及跨设备仍待。"
     }
   ],
   "blockers": [
