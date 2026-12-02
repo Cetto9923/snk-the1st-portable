@@ -84,7 +84,38 @@ final class PhoneTouchLayoutContract {
         }
     }
 
+    /** 16:9 content rectangle the game draws into; the rest is letterbox. */
+    private static MenuSafeArea.Rect content(int width, int height) {
+        int cw = MenuSafeArea.fitWidth(width, height);
+        int ch = MenuSafeArea.fitHeight(cw);
+        int left = (width - cw) / 2, top = (height - ch) / 2;
+        return new MenuSafeArea.Rect(left, top, left + cw, top + ch);
+    }
+
+    /** Reproduces the pad layout for a phone: fit the controls inside the 16:9 content and offset them. */
+    private static void checkControlsInsideContent(int width, int height, float density) {
+        MenuSafeArea.SafeInsets none = new MenuSafeArea.SafeInsets(0, 0, 0, 0);
+        MenuSafeArea.Rect c = content(width, height);
+        PhoneTouchLayout layout = PhoneTouchLayout.fit(c.right - c.left, c.bottom - c.top, density, none);
+        check(layout.controls.length == NAMES.length, "controls");
+        for (int i = 0; i < NAMES.length; i++) {
+            PhoneTouchLayout.Control control = layout.controls[i];
+            Target hit = new Target(control, i);
+            float x = c.left + control.x, y = c.top + control.y;
+            check(hit.circle || (x - hit.halfWidth >= c.left - .01f && x + hit.halfWidth <= c.right + .01f
+                    && y - hit.halfHeight >= c.top - .01f && y + hit.halfHeight <= c.bottom + .01f),
+                    NAMES[i] + " outside the 16:9 content at " + width + "x" + height);
+            check(x >= c.left - .01f && x <= c.right + .01f && y >= c.top - .01f && y <= c.bottom + .01f,
+                    NAMES[i] + " centre in the letterbox at " + width + "x" + height);
+        }
+    }
+
     public static void main(String[] args) {
+        // 视频里的长手机：竖屏 1224x2700，横屏 2700x1224。控件必须留在 16:9 内容里。
+        checkControlsInsideContent(1224, 2700, 2.75f);
+        checkControlsInsideContent(2700, 1224, 2.75f);
+        checkControlsInsideContent(1920, 1080, 3f);
+        checkControlsInsideContent(2400, 1080, 3f);
         exercise(1920, 1080, 3f, new MenuSafeArea.SafeInsets(30, 0, 30, 72), true);
         exercise(2400, 1080, 3f, new MenuSafeArea.SafeInsets(60, 24, 48, 72), true);
         exercise(2400, 1080, 3f, MenuSafeArea.mapInsets(60, 24, 48, 72, true), true);

@@ -547,6 +547,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static final class TouchPad extends View {
         private static final int T_BTN = 0, T_STICK = 1, T_DPAD = 2;
         private static final int LEGACY_LAYOUT = 0, COMPACT_LAYOUT = 2, PHONE_LAYOUT = 3;
+        // 2: positions are fractions of the window but were computed inside the 16:9 content rectangle.
+        private static final int CFG_VERSION = 2;
         private static final class Ctl {
             final String name; final int type; final int bit; final float hw, hh;
             float fx, fy, baseHalfWidth, baseHalfHeight, scale = 1f; boolean visible = true;
@@ -570,6 +572,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private PhoneTouchLayout phoneLayout;
         private boolean hasCustomLayout;
         private int safeInsetLeft, safeInsetRight, safeInsetTop, safeInsetBottom;
+        // 游戏内容区（16:9 居中）。横屏长手机左右有黑边、竖屏录制上下有黑边，按钮若按整窗布局就会跑进黑边。
+        // The 16:9 game area. A long phone has side bars in landscape, a tall one has top/bottom bars;
+        // laying controls out against the whole window put them in the bars, which is what the player saw.
+        private float contentLeft, contentTop, contentWidth, contentHeight;
         private final Ctl[] ctls = new Ctl[15];
         private long pressed;
         private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -626,6 +632,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return Math.min(vw, vh) >= 600f * density;
         }
 
+        private void computeContent() {
+            contentLeft = contentTop = 0f; contentWidth = vw; contentHeight = vh;
+            if (vw <= 0f || vh <= 0f) return;
+            int cw = MenuSafeArea.fitWidth((int) vw, (int) vh);
+            int ch = MenuSafeArea.fitHeight(cw);
+            if (cw <= 0 || ch <= 0) return;
+            contentLeft = (vw - cw) / 2f; contentTop = (vh - ch) / 2f;
+            contentWidth = cw; contentHeight = ch;
+        }
+
         private void defaults() {
             float density = getResources().getDisplayMetrics().density;
             opacity = 1f;
@@ -636,14 +652,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
         private void applyControlLayout(float density, boolean defaultPositions) {
             if (controlLayout == PHONE_LAYOUT) {
-                phoneLayout = PhoneTouchLayout.fit(vw, vh, density, mappedInsets());
+                phoneLayout = PhoneTouchLayout.fit(contentWidth, contentHeight, density, mappedInsets());
                 controlUnit = 26f * phoneLayout.density;
                 for (int i = 0; i < ctls.length; i++) {
                     Ctl ctl = ctls[i];
                     PhoneTouchLayout.Control target = phoneLayout.controls[i];
                     ctl.baseHalfWidth = target.width / 2f;
                     ctl.baseHalfHeight = target.height / 2f;
-                    if (defaultPositions) place(i, target.x, target.y, 1f);
+                    if (defaultPositions) place(i, contentLeft + target.x, contentTop + target.y, 1f);
                 }
                 return;
             }
@@ -658,8 +674,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private void compactDefaults() {
             MenuSafeArea.SafeInsets insets = mappedInsets();
             float x = controlUnit;
-            float left = insets.left, right = vw - insets.right;
-            float top = insets.top, bottom = vh - insets.bottom;
+            float left = contentLeft + insets.left, right = contentLeft + contentWidth - insets.right;
+            float top = contentTop + insets.top, bottom = contentTop + contentHeight - insets.bottom;
             float shoulderTop = top + (bottom - top) * 0.18f;
             float shoulderLower = shoulderTop + 1.35f * x;
 
@@ -685,9 +701,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
 
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            // Content first: u, the layouts and the menu all describe the 16:9 area.
             vw = w; vh = h;
             if (w <= 0 || h <= 0) return;
-            u = Math.min(w, h) / 15f;
+            computeContent();
+            u = Math.min(contentWidth, contentHeight) / 15f;
             defaults();
             hasCustomLayout = false;
             loadConfig();
@@ -796,6 +814,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             try {
                 File f = cfgFile(); if (f == null) return;
                 StringBuilder sb = new StringBuilder();
+                sb.append("cfg-version ").append(CFG_VERSION).append('\n');
                 if (controlLayout != LEGACY_LAYOUT) sb.append("touch-layout ").append(controlLayout).append('\n');
                 sb.append("opacity ").append(opacity).append('\n');
                 for (Ctl c : ctls) sb.append(c.name).append(' ').append(c.fx).append(' ').append(c.fy).append(' ').append(c.scale).append(' ').append(c.visible ? 1 : 0).append('\n');
@@ -809,9 +828,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 File f = cfgFile(); if (f == null || !f.exists()) return;
                 BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8));
                 String ln;
-                int savedLayout = LEGACY_LAYOUT;
+                int savedLayout = LEGACY_LAYOUT, version = 0;
                 while ((ln = r.readLine()) != null) {
                     String[] t = ln.trim().split("\\s+");
+                    if (t.length == 2 && "cfg-version".equals(t[0])) {
+                        version = Integer.parseInt(t[1]);
+                        continue;
+                    }
                     if (t.length == 2 && "touch-layout".equals(t[0])) {
                         if ("2".equals(t[1])) savedLayout = COMPACT_LAYOUT;
                         else if ("3".equals(t[1])) savedLayout = PHONE_LAYOUT;
@@ -831,6 +854,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     }
                 }
                 r.close();
+                // 旧版把控件按整窗布局，横屏长手机上落到黑边里。位置不可迁移，旧文件直接按新默认值。
+                // Older builds laid controls out against the whole window, which on a long phone lands in the
+                // letterbox. Those fractions are meaningless now, so an unversioned file keeps the new defaults.
+                if (version < CFG_VERSION) { hasCustomLayout = false; return; }
                 if (hasCustomLayout) {
                     controlLayout = savedLayout;
                     applyControlLayout(getResources().getDisplayMetrics().density, false);
