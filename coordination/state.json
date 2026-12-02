@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T10:32:32+08:00",
+  "updated_at": "2026-12-02T10:35:31+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "v58 恢复凭据 .local/t97/sewer-light/cull-zero-ab-from-v50/restore.json，复算 analyze-cull-zero-ab.py。v59 隔离取证仅在主剔除结束、下槽空闲时提前提交一批，观察实际绘制准备前围栏，无等待。60 FPS、轻闪和跨机型待验。",
-      "checkpoint": "c91c7a8 主街提交前可证明零实例。v58 同包回切真机跳过约 50 次/帧，主街实帧 30.47／30.09／30.10，呈现 P95 均 49.89 ms，实验不开默认。v50 原机位、三档、22 包恢复核验通过。"
+      "recovery": "v59 恢复 .local/t97/sewer-light/cull-early-from-v50/restore.json，复算同目录 analyze-cull-early.py。下一轮用已有 Perfetto 时序及设备只读 gpubusy 重测同场景真实帧关键路径，能力在 honor-frame-timeline-capabilities.log。发布根目录 /Users/yuyan9923/GitHub/游戏发布包。60 FPS、实屏闪烁、原速长测和其他机型待验。",
+      "checkpoint": "a2c7f92 v58 跳过约 50 次/帧且呈现无收益。v59 荣耀真实三段各八帧，主街 2433 个驻留绘制仅 1 个零实例在准备前就绪，未开启产品路径。荣耀已恢复发布 v50、原档与机位。"
     }
   ],
   "blockers": [

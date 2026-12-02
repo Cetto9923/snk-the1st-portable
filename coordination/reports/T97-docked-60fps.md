@@ -1246,3 +1246,21 @@ Khronos 官方样例依赖相同的绑定状态及设备驻留的参数缓冲。
 开启和回切都曾降至 1472×828，关闭最低 1504×846。起始镜头三组静态场景区域的开启对照相关度 0.974–0.999。走动终点的组图核对人物、地面、城门、建筑、树和对白，存在正常姿态和机位差，未作画面逐像素或连续实屏闪烁验收。开启的 CPU 提交位于两个关闭窗之间，实际呈现 P95 相同，未获得可推广的整帧改善。v58 留作私有隔离实验。已回装并复核发布 v50、洛连特原机位、三个隔离存档、缓存及 22 个装机包。运行和复算退出 0。
 
 复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-cull-zero-ab.py`，原始日志 `FieldCullZeroAB-run.log`，同目录结果、组图及恢复 `cull-zero-ab-from-v50/restore.json`。下一步将精确 cull 所属的已封闭命令批次提前提交，量只有当帧实际结果且无需等待的可用性。已有 v57 样本很多在同一未提交槽，无法在 CPU 开始准备前获得结果；批次时序实验与原本的零判定开关分开。
+
+### 12 月 2 日 · 主剔除提前提交的围栏就绪取证
+
+隔离 v59 基于私有 v57，`cull-early-probe-v59.diff` SHA-256 `297e1655f652a28147b52ba661e16a235a7edbd688a6e2fd54c293d4c19028bc`、APK SHA-256 `dd3487c46daafba7919bbd6f28996c89b5093a817f8127bc6c3ae9e93b126476`、ELF Build ID `6261a313d2347b252cec0c57abe2ca0a0a6806ff`。荣耀 USB、校正 1.07、底座 1、424 条预热。只在限定取证窗且当前渲染通道关闭、下一个槽空闲时，使用现有异步提交函数提前提交已记录的精确主剔除批次，每帧最多一次。以不超过每所有者每 250 µs 一次的围栏状态检查观察实际绘制准备前的就绪状态。取证在正常退休后读取事实值，没有增加等待式读回或启用跳过。
+
+| 实景 | 实际捕获帧 | 提前提交 | 驻留间接绘制 | 绘制准备前检测到已完成 | 其中零实例 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 出城 | 2224–2231 | 8 | 513 | 2 | 0 |
+| 回城 | 2648–2655 | 8 | 747 | 1 | 1 |
+| 主街 | 3024–3031 | 8 | 2,433 | 1 | 1 |
+
+主街 1,771 条后来确认为零，只有 1 条在准备绘制前检测到完成。提前拆分后样本中驻留绘制数量低于 v57，现有选路可能变化，表只计真正进入驻留绘制的命令，不能拿两个窗口的差值当省下的工作。实际主街 30.40 FPS，P95 42.26 ms，温控 3→3。启用与结果均由真机验证，正常退休的值无丢失，脚本及复算退出 0。现有批次级提前提交缺少足够的无等待就绪样本，保留原路径。NVIDIA 作者关于异步可见性测量的经验说明等待结果会反吃收益，本轮以实际围栏状态验证其在此项目中的适用边界。[Vulkan 围栏状态](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetFenceStatus.html) · [GPU Gems 可见性查询](https://developer.nvidia.com/gpugems/gpugems2/part-i-geometric-complexity/chapter-6-hardware-occlusion-queries-made-useful)
+
+复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-cull-early.py`，原始日志 `FieldCullEarly-run.log`。结束回装发布 v50、回到原洛连特机位并校对三个隔离存档、两个缓存、设置、原进程和 22 个包。恢复凭据 `cull-early-from-v50/restore.json`。游戏发布根目录继续按 `/Users/yuyan9923/GitHub/游戏发布包`，此轮没有新稳定包。
+
+#### 连续帧预算复核
+
+前几轮已经分别约束空粒子写回、无共享描述符的批处理、可提前证明的空绘制和提前提交。v54、v58 的实际呈现 P95 仍是 49.89 ms，v59 的驻留路径中提前确认的零实例基本为空。复用 FFRS L-182/L-183 的同热态和关键路径优先原则。荣耀历史主街 Perfetto 窗口显示图形线程大多在 CPU7 上运行，T77 的 RG477M 提示会话也未确认收益。下一轮先重新对齐真实工作帧、图形线程运行区间、GPU 繁忙与提交时间及 SurfaceFlinger 时钟，找整段能逼近 16.67 ms 的瓶颈。v50 回装后只读确认荣耀 Perfetto 有 FrameTimeline、linux.ftrace，`gpubusy` 两字段可读，设备频点的 sysfs 路径对 shell 禁用。该读数覆盖全 GPU，后续只能与时序与进程证据一起使用。能力原件 `honor-frame-timeline-capabilities.log`。稳定 60 FPS、实屏闪烁、原速长测和其他机型仍待验收。
