@@ -2055,3 +2055,5 @@ T97 v59 荣耀三个实景各八帧，均每帧提前提交一批；主街 2,433
 T97 发布 v50 荣耀同档两次实走城门和洛连特主街。第一轮回城最大实际呈现间隔 365.89 ms，代表帧仅确认约 17.97 ms 着色器加载，所处 60 帧窗有同步管线创建。复跑回城峰值 66.53 ms。主街复跑实际呈现 29.40 FPS，图形线程运行中位 32.01 ms，GPU 23.58–27.05 ms。复算 `python3 .local/t97/sewer-light/analyze-timeline-v50.py V50AlignedRepeat`，结果与恢复在 `.local/t97/sewer-light/V50AlignedRepeatTrace/`。保持发布 v50 和原机位、三档。下一轮区分首趟管线创建与主街持续预算，设备无 KHR/EXT 校准时间戳扩展。
 
 T97 发布 v50 同缓存和同档三轮，回城最大实际呈现间隔 349.26／49.89／349.26 ms。两次原清单最大工作帧均命中同四条同步 Vulkan 创建，交叠约 293 ms。中间轮追加 18 条真实配方后，三段实际呈现无超过 100 ms，主街仍约 29 FPS。复算 `python3 .local/t97/sewer-light/compare-v50-gate-pipelines.py V50GateBase V50GateWarm V50GateReturn`，候选增量和逐帧证据在 `V50GateBaseFixture/`，荣耀恢复凭据在 `V50GateReturnFixture/restore.json`。专用游戏发布目录继续提供已验收 v50。下一轮隔离验证合并缓存及冷启动，持续帧预算按命令与图形资源寿命推进。
+
+T97 真机 v60 内存增量按已知荣耀底座和当前 1.07 Build ID 选择。正常启动 355+18，含全部配方的本地清单 373+0，到城后本地配方文件哈希逐轮一致。关闭／开启回城峰值 332.62／49.89 ms，主街约 29 FPS，标题单次 25.39／27.43 s。包、差分、源码身份和原始证据在 `.local/t97/sewer-light/` 的 `V60GateEvidence/`、`apk-gate-warm-v60/` 与 `source-gate-warm-v60-manifest.json`。复算 `python3 .local/t97/sewer-light/analyze-v60-gate-profile.py V60Gate`。结束已校验恢复原 v50、三个档和原机位。下一轮主街按命令包、槽与资源寿命细分持续 CPU/GPU 开销。
