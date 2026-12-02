@@ -546,9 +546,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private static final class TouchPad extends View {
         private static final int T_BTN = 0, T_STICK = 1, T_DPAD = 2;
+        private static final int LEGACY_LAYOUT = 0, COMPACT_LAYOUT = 2, PHONE_LAYOUT = 3;
         private static final class Ctl {
             final String name; final int type; final int bit; final float hw, hh;
-            float fx, fy, scale = 1f; boolean visible = true;
+            float fx, fy, baseHalfWidth, baseHalfHeight, scale = 1f; boolean visible = true;
             Ctl(String n, int t, int b, float hw, float hh) { name = n; type = t; bit = b; this.hw = hw; this.hh = hh; }
         }
         private final GameActivity owner;
@@ -565,7 +566,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private int lsId = -1, rsId = -1, menuId = -1;
         private int r3Id = -1, l3Id = -1;
         private float u, controlUnit, menuUnit, vw, vh, lsKx, lsKy, rsKx, rsKy;
-        private boolean compactControlUnits, hasCustomLayout;
+        private int controlLayout;
+        private PhoneTouchLayout phoneLayout;
+        private boolean hasCustomLayout;
         private int safeInsetLeft, safeInsetRight, safeInsetTop, safeInsetBottom;
         private final Ctl[] ctls = new Ctl[15];
         private long pressed;
@@ -615,51 +618,41 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
         private float cxOf(Ctl c) { return c.fx * vw; }
         private float cyOf(Ctl c) { return c.fy * vh; }
-        private float hwOf(Ctl c) { return c.hw * controlUnit * c.scale; }
-        private float hhOf(Ctl c) { return c.hh * controlUnit * c.scale; }
+        private float hwOf(Ctl c) { return c.baseHalfWidth * c.scale; }
+        private float hhOf(Ctl c) { return c.baseHalfHeight * c.scale; }
         private void place(int i, float px, float py, float sc) { ctls[i].fx = px / vw; ctls[i].fy = py / vh; ctls[i].scale = sc; }
 
-        private void defaults() {
-            float w = vw, h = vh;
-            float density = getResources().getDisplayMetrics().density;
-            float minDp = Math.min(w, h) / density;
-            opacity = 1f;
-            for (Ctl c : ctls) c.visible = true;
-            compactControlUnits = minDp >= 600f;
-            controlUnit = compactControlUnits ? compactUnit(density) : u;
-            if (compactControlUnits) {
-                compactDefaults();
-                return;
-            }
-            float boost = Math.max(1.0f, Math.min(1.30f, 1.0f + (560f - minDp) / 600f));
-            float t = (boost - 1.0f) / 0.30f;
-
-            float fx = w - (3.40f + 0.30f * t) * u, fy = h - (3.00f + 0.25f * t) * u;
-            float d = (1.22f + 0.24f * t) * u;
-            float abxyScale = 0.92f * (1.0f + 0.24f * t);
-            place(0, fx, fy + d, abxyScale); place(1, fx + d, fy, abxyScale);
-            place(2, fx - d, fy, abxyScale); place(3, fx, fy - d, abxyScale);
-
-            float shoulderX = (1.25f + 0.32f * t) * u;
-            float r1Y = h * (0.480f - 0.045f * t), r2Y = h * (0.415f - 0.070f * t);
-            float shoulderScale = 0.55f * (1.0f + 0.32f * t);
-            place(4, shoulderX, r1Y, shoulderScale); place(5, shoulderX, r2Y, shoulderScale);
-            place(6, w - shoulderX, r1Y, shoulderScale); place(7, w - shoulderX, r2Y, shoulderScale);
-
-            float sysScale = 0.55f * (1.0f + 0.30f * t);
-            float sysX = (0.85f + 0.22f * t) * u, sysY = h - (0.55f + 0.08f * t) * u;
-            place(8, w / 2f - sysX, sysY, sysScale); place(9, w / 2f + sysX, sysY, sysScale);
-
-            place(10, (1.95f + 0.22f * t) * u, h * (0.635f - 0.040f * t), 0.85f * (1.0f + 0.22f * t));
-            float lsY = h - (2.55f + 0.30f * t) * u;
-            place(11, (3.10f + 0.45f * t) * u, lsY, 0.68f * (1.0f + 0.22f * t));
-            place(12, w - (1.85f + 0.35f * t) * u, h * (0.595f - 0.085f * t), 0.75f * (1.0f + 0.22f * t));
-            place(13, w - (4.10f + 0.45f * t) * u, r1Y, 0.72f * (1.0f + 0.25f * t));
-            place(14, (5.45f + 0.85f * t) * u, lsY, 0.72f * (1.0f + 0.25f * t));
+        private boolean tabletSize(float density) {
+            return Math.min(vw, vh) >= 600f * density;
         }
 
-        private float compactUnit(float density) {
-            return Math.min(u, 36f * density);
+        private void defaults() {
+            float density = getResources().getDisplayMetrics().density;
+            opacity = 1f;
+            for (Ctl c : ctls) c.visible = true;
+            controlLayout = tabletSize(density) ? COMPACT_LAYOUT : PHONE_LAYOUT;
+            applyControlLayout(density, true);
+        }
+
+        private void applyControlLayout(float density, boolean defaultPositions) {
+            if (controlLayout == PHONE_LAYOUT) {
+                phoneLayout = PhoneTouchLayout.fit(vw, vh, density, mappedInsets());
+                controlUnit = 26f * phoneLayout.density;
+                for (int i = 0; i < ctls.length; i++) {
+                    Ctl ctl = ctls[i];
+                    PhoneTouchLayout.Control target = phoneLayout.controls[i];
+                    ctl.baseHalfWidth = target.width / 2f;
+                    ctl.baseHalfHeight = target.height / 2f;
+                    if (defaultPositions) place(i, target.x, target.y, 1f);
+                }
+                return;
+            }
+            controlUnit = controlLayout == COMPACT_LAYOUT ? Math.min(u, 36f * density) : u;
+            for (Ctl ctl : ctls) {
+                ctl.baseHalfWidth = ctl.hw * controlUnit;
+                ctl.baseHalfHeight = ctl.hh * controlUnit;
+            }
+            if (defaultPositions && controlLayout == COMPACT_LAYOUT) compactDefaults();
         }
 
         private void compactDefaults() {
@@ -776,14 +769,21 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (!editing && !hasCustomLayout) {
                 clearInput();
                 defaults();
+            } else if (controlLayout == PHONE_LAYOUT) {
+                applyControlLayout(getResources().getDisplayMetrics().density, false);
             }
             updateMenuGeometry();
             invalidate();
         }
 
         private void updateMenuGeometry() {
+            float density = getResources().getDisplayMetrics().density;
+            // On phones keep the launcher above the gameplay controls in both orientations.
+            boolean keepPhysicalCorner = owner.reverseLandscape && tabletSize(density);
+            float menuX = controlLayout == PHONE_LAYOUT ? phoneLayout.menuX : Float.NaN;
+            float menuDensity = controlLayout == PHONE_LAYOUT ? phoneLayout.density : density;
             MenuSafeArea.Placement placement = MenuSafeArea.place((int)vw, (int)vh,
-                    getResources().getDisplayMetrics().density, mappedInsets(), owner.reverseLandscape);
+                    menuDensity, mappedInsets(), keepPhysicalCorner, menuX);
             MenuSafeArea.Rect visible = placement.visible;
             MenuSafeArea.Rect touch = placement.touch;
             menuBtn.set(visible.left, visible.top, visible.right, visible.bottom);
@@ -796,7 +796,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             try {
                 File f = cfgFile(); if (f == null) return;
                 StringBuilder sb = new StringBuilder();
-                if (compactControlUnits) sb.append("touch-layout 2\n");
+                if (controlLayout != LEGACY_LAYOUT) sb.append("touch-layout ").append(controlLayout).append('\n');
                 sb.append("opacity ").append(opacity).append('\n');
                 for (Ctl c : ctls) sb.append(c.name).append(' ').append(c.fx).append(' ').append(c.fy).append(' ').append(c.scale).append(' ').append(c.visible ? 1 : 0).append('\n');
                 FileOutputStream o = new FileOutputStream(f); o.write(sb.toString().getBytes(StandardCharsets.UTF_8)); o.close();
@@ -809,11 +809,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 File f = cfgFile(); if (f == null || !f.exists()) return;
                 BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8));
                 String ln;
-                boolean compact = false;
+                int savedLayout = LEGACY_LAYOUT;
                 while ((ln = r.readLine()) != null) {
                     String[] t = ln.trim().split("\\s+");
-                    if ("touch-layout 2".equals(ln)) {
-                        compact = true;
+                    if (t.length == 2 && "touch-layout".equals(t[0])) {
+                        if ("2".equals(t[1])) savedLayout = COMPACT_LAYOUT;
+                        else if ("3".equals(t[1])) savedLayout = PHONE_LAYOUT;
                         continue;
                     }
                     if (t.length == 2 && t[0].equals("opacity")) {
@@ -831,8 +832,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 }
                 r.close();
                 if (hasCustomLayout) {
-                    compactControlUnits = compact;
-                    controlUnit = compact ? compactUnit(getResources().getDisplayMetrics().density) : u;
+                    controlLayout = savedLayout;
+                    applyControlLayout(getResources().getDisplayMetrics().density, false);
                 }
             } catch (Exception e) { Log.w(TAG, "touch_pad cfg load failed: " + e.getMessage()); }
         }
@@ -1021,8 +1022,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
                 int pid = e.getPointerId(idx); float x = e.getX(idx), y = e.getY(idx);
                 Ctl ls = ctls[11], rs = ctls[12], r3 = ctls[13], l3 = ctls[14];
-                if (ls.visible && lsId < 0 && Math.hypot(x - cxOf(ls), y - cyOf(ls)) < hwOf(ls) * 1.6f) lsId = pid;
-                else if (rs.visible && rsId < 0 && Math.hypot(x - cxOf(rs), y - cyOf(rs)) < hwOf(rs) * 1.6f) rsId = pid;
+                if (ls.visible && lsId < 0 && Math.hypot(x - cxOf(ls), y - cyOf(ls)) < hwOf(ls) * PhoneTouchLayout.STICK_CAPTURE) lsId = pid;
+                else if (rs.visible && rsId < 0 && Math.hypot(x - cxOf(rs), y - cyOf(rs)) < hwOf(rs) * PhoneTouchLayout.STICK_CAPTURE) rsId = pid;
                 else if (r3.visible && r3Id < 0 && hit(r3, x, y)) r3Id = pid;
                 else if (l3.visible && l3Id < 0 && hit(l3, x, y)) l3Id = pid;
             }
@@ -1060,7 +1061,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                         for (int k = 0; k < 10; k++) if (ctls[k].visible && hit(ctls[k], x, y)) buttons |= 1L << ctls[k].bit;
                         if (dp.visible) {
                             float dx = x - cxOf(dp), dy = y - cyOf(dp), dist = (float) Math.hypot(dx, dy), R = hwOf(dp);
-                            if (dist < R * 1.1f && dist > R * 0.18f) {
+                            if (dist < R * PhoneTouchLayout.DPAD_CAPTURE && dist > R * 0.18f) {
                                 if (Math.abs(dx) > Math.abs(dy)) buttons |= dx < 0 ? 1L << 12 : 1L << 14;
                                 else buttons |= dy < 0 ? 1L << 13 : 1L << 15;
                             }
@@ -1082,9 +1083,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (int i = 0; i < 10; i++)
                 if (ctls[i].visible && hit(ctls[i], x, y)) return true;
             Ctl dp = ctls[10], ls = ctls[11], rs = ctls[12], r3 = ctls[13], l3 = ctls[14];
-            if (dp.visible && Math.hypot(x - cxOf(dp), y - cyOf(dp)) <= hwOf(dp) * 1.1f) return true;
-            if (ls.visible && Math.hypot(x - cxOf(ls), y - cyOf(ls)) <= hwOf(ls) * 1.6f) return true;
-            if (rs.visible && Math.hypot(x - cxOf(rs), y - cyOf(rs)) <= hwOf(rs) * 1.6f) return true;
+            if (dp.visible && Math.hypot(x - cxOf(dp), y - cyOf(dp)) <= hwOf(dp) * PhoneTouchLayout.DPAD_CAPTURE) return true;
+            if (ls.visible && Math.hypot(x - cxOf(ls), y - cyOf(ls)) <= hwOf(ls) * PhoneTouchLayout.STICK_CAPTURE) return true;
+            if (rs.visible && Math.hypot(x - cxOf(rs), y - cyOf(rs)) <= hwOf(rs) * PhoneTouchLayout.STICK_CAPTURE) return true;
             return (r3.visible && hit(r3, x, y)) || (l3.visible && hit(l3, x, y));
         }
 
@@ -1122,7 +1123,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private void drawCtl(Canvas c, int i) {
             Ctl k = ctls[i]; float cx = cxOf(k), cy = cyOf(k), hw = hwOf(k), hh = hhOf(k);
             if (editing && !k.visible) c.saveLayerAlpha(cx - hw - 8, cy - hh - 8, cx + hw + 8, cy + hh + 8, 75);
-            line.setColor(col(0xB0)); text.setColor(col(0xD0)); text.setTextSize(0.65f * u * Math.min(1.4f, k.scale));
+            line.setColor(col(0xB0)); text.setColor(col(0xD0));
+            float labelUnit = controlLayout == PHONE_LAYOUT ? controlUnit : u;
+            text.setTextSize(0.65f * labelUnit * Math.min(1.4f, k.scale));
             if (k.type == T_BTN) {
                 boolean on = (pressed & (1L << k.bit)) != 0;
                 RectF r = new RectF(cx - hw, cy - hh, cx + hw, cy + hh);

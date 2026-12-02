@@ -23,6 +23,16 @@ class MenuSafeAreaTests(unittest.TestCase):
             self.assertEqual(run_result.returncode, 0, run_result.stderr)
             self.assertIn('MENU_SAFE_AREA_CONTRACT_OK', run_result.stdout)
 
+    def test_phone_hit_targets_have_clearance_at_multiple_window_sizes(self):
+        source = ROOT / 'src/android/app/java/org/snk/the1st'
+        contract = ROOT / 'tests/device/PhoneTouchLayoutContract.java'
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(['javac', '--release', '8', '-d', directory,
+                            str(source / 'MenuSafeArea.java'), str(source / 'PhoneTouchLayout.java'),
+                            str(contract)], check=True)
+            subprocess.run(['java', '-ea', '-cp', directory,
+                            'org.snk.the1st.PhoneTouchLayoutContract'], check=True)
+
     def test_production_touch_pad_calls_shared_contract(self):
         activity = (ROOT / 'src/android/app/java/org/snk/the1st/GameActivity.java').read_text()
         self.assertIn('MenuSafeArea.place(', activity)

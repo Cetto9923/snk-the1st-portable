@@ -1118,3 +1118,11 @@ v44 在荣耀实际启动日志中默认每 32 帧启用一次细粒度 CPU 计�
 v50 保持游戏 1.07、校正主模块、底座模式 1、424 条预热与隔离档。真机触控出城／回城 34.19／36.31 FPS，主街 30.22 FPS、P95 42.30 ms、最长 57.44 ms，同窗口未录屏，只作布局实走验证。新布局的正常和反向横屏两侧在采样区域均有实景像素，旧版右侧对应区域全黑。用右摇杆实际改变镜头。左上菜单在正、反横屏均可点开，能进入独立诊断页并回到原游戏进程。正反横屏交替后回到正常方向，HOME 往返同 PID 继续呈现。最终截图确认肩键在队伍头像上方。14 项主机回归通过。脚本 `.local/t97/sewer-light/run-honor-touch-v2.py FieldBudgetHonorTouchFinal`，原始结果在同目录 `FieldBudgetHonorTouchFinal*`。
 
 v49、v50 测试后各三份隔离存档字节一致，横屏偏好按测试前字节恢复，原窗口亮度修正进程和 22 个包随存档核验通过。新 APK 及校验清单保存在 `.local/t97/baselines/v50-honor-touch/`。稳定 60 FPS、走动轻闪和其它设备仍待验证。性能通道分析继续参考最终幻想共鸣 L-182/L-183，按同热态、实际走势以及资源访问语义判断，深度读写优先取证后再选择 Vulkan 路径。[Android Vulkan 渲染通道设计](https://developer.android.com/ndk/guides/graphics/design-notes) · [Khronos 分块渲染实践](https://docs.vulkan.org/guide/latest/tile_based_rendering_best_practices.html)
+
+### 12 月 2 日 · 手机大按键布局候选
+
+用户反馈旧手机按键偏小，几个按键离得太近。旧版按短边 360dp 计算，ABXY 的可见和命中宽高约 33dp。新版手机窗口在可用宽高达到 540×265dp 时，ABXY 为 54×54dp，四键布局的相邻矩形轴向边缘间隔 18dp，肩键与辅助矩形键高至少 48dp。放大沿用实际输入使用的区域。对摇杆和方向键按实际捕获系数计算与其他按键的净间距。较小窗口按同一比例缩放控件及间隔。手机菜单定位在右侧两组控制之间的上方空隙，反向横屏随控件旋转。600dp 以上仍使用荣耀已验证的紧凑几何和物理左上菜单。历史自定义文件继续按原单位加载，可用编辑页的恢复默认切到新布局。
+
+主机运行 16 项回归，含宽窄横屏、非对称安全区、反向映射和窄窗口下的 15 个控制区域边界与最小净距。使用 `/opt/anaconda3/bin/python3 -m pytest -q tests/device/test_menu_safe_area.py tests/device/test_diagnostic_report.py tests/device/test_profile_environment.py tests/device/test_snk_docked_boot.py tests/device/test_snk_pad_lifecycle.py tests/graphics/test_snk_present_mode_scope.py` 复算。测试中的窗口覆盖是几何契约，手机实机手感待验。[Android 触控区域参考](https://support.google.com/accessibility/android/answer/7101858)
+
+v51 候选 `org.snk.the1st.t97light`、0.3-t97light-phone-touch、版本码 51，APK SHA-256 `96b922e5154fbd87d5f031a2145d897eeff5854d3d655b73387009358f5cdcb8`，原生库、签名与 v50 一致。采用私有基点 `61f7ab5` 及 v50 三份源补丁再加 `source-phone-touch-only.patch`，新补丁 SHA-256 `5306f6c3a9d4bea6d8843e93d7b36a61ff1d5d187b260306cf45d18f286cd019`。构建、DEX 内容、ZIP CRC、哈希和主机回归核验通过。真实手机执行 NOT_RUN。荣耀仍在已验收的 v50 洛连特，此轮设备操作仅为读取状态。候选及校验材料在 `.local/t97/candidates/v51-phone-touch/`。持续帧预算与跨机型验收保持开放。

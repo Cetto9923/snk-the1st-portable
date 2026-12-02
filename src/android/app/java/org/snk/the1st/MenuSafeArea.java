@@ -69,6 +69,11 @@ final class MenuSafeArea {
 
     static Placement place(int width, int height, float density, SafeInsets insets,
                            boolean reverseLandscape) {
+        return place(width, height, density, insets, reverseLandscape, Float.NaN);
+    }
+
+    static Placement place(int width, int height, float density, SafeInsets insets,
+                           boolean reverseLandscape, float preferredX) {
         if (width <= 0 || height <= 0) throw new IllegalArgumentException("viewport");
         if (!(density > 0f)) throw new IllegalArgumentException("density");
 
@@ -93,7 +98,8 @@ final class MenuSafeArea {
         // Keep the launcher near the physical top-left after the app rotates its root.
         // Where the existing letterbox is shallow, the hit area reaches into the corner.
         float offset = CORNER_OFFSET_DP * density;
-        float centerX = reverseLandscape ? Math.max(minX, maxX - offset) : Math.min(maxX, minX + offset);
+        float cornerX = reverseLandscape ? maxX - offset : minX + offset;
+        float centerX = Math.max(minX, Math.min(maxX, Float.isNaN(preferredX) ? cornerX : preferredX));
         float barCenter = reverseLandscape ? (content.bottom + safe.bottom) / 2f
                 : (safe.top + content.top) / 2f;
         float centerY = Math.max(minY, Math.min(maxY, barCenter));
