@@ -64,6 +64,7 @@ uint64_t memo_mod_gen=1;
 unsigned slot_index=0;
 bool xmemo_enabled=true;
 std::unordered_map<int,int> img_cache;
+static void clear_img_cache(){img_cache.clear();}
 ''' + block(source, 'void memo_drain_retired(){') + '\n' + block(source, 'void memo_unpin_all(unsigned si){') + '\n' + block(source, 'void desc_memo_reset(){') + r'''
 struct {
     std::atomic<uint64_t> presents{0},draws{0},dispatches{0},submissions{0};

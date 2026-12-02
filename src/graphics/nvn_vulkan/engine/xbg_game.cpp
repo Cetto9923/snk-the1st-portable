@@ -106,6 +106,7 @@ extern "C" __attribute__((weak)) int xbg_host_command_callback(cmd_t *c,size_t n
 #include <signal.h>
 #if defined(__ANDROID__)
 #include <ucontext.h>
+#include <android/performance_hint.h>
 #endif
 #include <cerrno>
 #include <unistd.h>
@@ -142,6 +143,7 @@ extern "C" __attribute__((weak)) int nvn_memory_pool_range_info(uint64_t address
 static void (*g_ui_rect_fn)(double *y,double *h);
 static double g_ui_moff;static uint64_t g_ui_moff_addr;
 extern "C" void xbg_set_ui_rect_fn(void (*fn)(double *y,double *h)){g_ui_rect_fn=fn;}
+extern "C" int64_t xbg_adpf_target_ns();
 namespace {
 xbg_game_config cfg{};
 std::recursive_mutex mutex;
@@ -541,6 +543,75 @@ void timing_boundary(){
 std::atomic<double> perf_gpu_ms{-1},perf_cpu_ms{-1};
 extern "C" double xbg_recent_gpu_ms(void){return perf_gpu_ms.load();}
 extern "C" double xbg_recent_cpu_ms(void){return perf_cpu_ms.load();}
+namespace performance_hint {
+bool enabled=false;
+#if defined(__ANDROID__)
+void *library=nullptr;
+APerformanceHintManager *(*get_manager)()=nullptr;
+APerformanceHintSession *(*create_session)(APerformanceHintManager *,const int32_t *,size_t,int64_t)=nullptr;
+void (*close_session)(APerformanceHintSession *)=nullptr;
+int (*report_work)(APerformanceHintSession *,int64_t)=nullptr;
+APerformanceHintSession *session=nullptr;
+bool blocked=false;
+int32_t owner=0;
+uint64_t work_start=0,reports=0;
+int64_t current_target_ns=33333333;
+void reset(){
+    if(session)close_session(session);
+    session=nullptr;owner=0;work_start=0;reports=0;blocked=false;
+    if(library)dlclose(library);
+    library=nullptr;get_manager=nullptr;create_session=nullptr;
+    close_session=nullptr;report_work=nullptr;
+}
+void begin_work(){
+    if(!enabled){if(library || blocked)reset();return;}
+    if(blocked || work_start)return;
+    if(!library){
+        library=dlopen("libandroid.so",RTLD_NOW|RTLD_LOCAL);
+        if(library){
+            get_manager=reinterpret_cast<decltype(get_manager)>(dlsym(library,"APerformanceHint_getManager"));
+            create_session=reinterpret_cast<decltype(create_session)>(dlsym(library,"APerformanceHint_createSession"));
+            close_session=reinterpret_cast<decltype(close_session)>(dlsym(library,"APerformanceHint_closeSession"));
+            report_work=reinterpret_cast<decltype(report_work)>(dlsym(library,"APerformanceHint_reportActualWorkDuration"));
+        }
+        if(!get_manager || !create_session || !close_session || !report_work){
+            blocked=true;xbg_logf("NVN ADPF unavailable: native hint API missing");return;
+        }
+    }
+    const int32_t tid=gettid();
+    const int64_t want_ns=xbg_adpf_target_ns();
+    if(session && (owner!=tid || current_target_ns!=want_ns)){close_session(session);session=nullptr;reports=0;}
+    if(!session){
+        auto *manager=get_manager();
+        if(manager)session=create_session(manager,&tid,1,want_ns);
+        if(!session){blocked=true;xbg_logf("NVN ADPF unavailable: hint session rejected tid=%d",tid);return;}
+        owner=tid;current_target_ns=want_ns;
+        xbg_logf("NVN ADPF session tid=%d target_ns=%lld",tid,(long long)current_target_ns);
+    }
+    work_start=timing_clock();
+}
+void finish_work(){
+    if(!enabled){if(library || blocked)reset();return;}
+    if(!session || !work_start)return;
+    const uint64_t now=timing_clock(),start=work_start;
+    work_start=0;
+    if(gettid()!=owner || now<=start || now-start>uint64_t(INT64_MAX))return;
+    const int result=report_work(session,int64_t(now-start));
+    if(result){
+        xbg_logf("NVN ADPF report failed tid=%d result=%d",owner,result);
+        close_session(session);session=nullptr;blocked=true;return;
+    }
+    ++reports;
+    if(reports<=3 || reports%300==0)
+        xbg_logf("NVN ADPF report tid=%d count=%llu work_ns=%llu target_ns=%lld",owner,
+                 (unsigned long long)reports,(unsigned long long)(now-start),(long long)current_target_ns);
+}
+#else
+void reset(){}
+void begin_work(){}
+void finish_work(){}
+#endif
+}
 bool codex_gpu_step=false; // opt-in command/fence diagnosis, no omitted work
 bool honor_pipeline_diagnostics=false;
 // Opt-in flame census (marker gfx-flame-diag): one line per presented frame listing the particle draws the frame
@@ -773,6 +844,7 @@ struct Buffer {
 ArenaChunk take_stream_chunk(VkDeviceSize bytes);
 ArenaChunk take_readback_chunk(VkDeviceSize bytes);
 bool recycle_readback_chunk(const ArenaChunk &chunk);
+void texel_view_forget_buffer(VkBuffer b);
 
 struct Arena {
     Arena()=default;
@@ -835,7 +907,7 @@ struct Arena {
         chunks.swap(keep);current=0;
     }
     void trim(){trim([](VkBuffer){return false;});}
-    static void destroy(ArenaChunk &c){if(c.mapped)vkUnmapMemory(cfg.device,c.memory);if(c.buffer)vkDestroyBuffer(cfg.device,c.buffer,nullptr);if(c.memory)vkFreeMemory(cfg.device,c.memory,nullptr);c=ArenaChunk{};}
+    static void destroy(ArenaChunk &c){if(c.buffer)texel_view_forget_buffer(c.buffer);if(c.mapped)vkUnmapMemory(cfg.device,c.memory);if(c.buffer)vkDestroyBuffer(cfg.device,c.buffer,nullptr);if(c.memory)vkFreeMemory(cfg.device,c.memory,nullptr);c=ArenaChunk{};}
     void release(){for(auto &c:chunks)destroy(c);chunks.clear();current=0;used_total=0;}
 };
 // Small independently owned buffers return only after their final reader lets
@@ -1280,6 +1352,8 @@ struct Slot {
     std::map<std::array<uint64_t,4>,VkBufferView> texel_views; // per-frame texel views (same snapshot -> one view)
     Buffer query_results;size_t query_copied=0; // occlusion results copied by the GPU at the end of the frame
     std::vector<std::pair<uint64_t,uint64_t>> query_refs; // (epoch, absolute index) per used occlusion query, in result order
+    struct SetFront{uint64_t hash=0;std::vector<uint64_t> key;VkDescriptorSet set=VK_NULL_HANDLE;};
+    std::array<std::array<SetFront,4>,128> set_front{};
     std::unordered_map<std::vector<uint64_t>,VkDescriptorSet,SetKeyHash> set_cache; // identical descriptor contents -> one set per frame
     std::unordered_map<VkDescriptorSetLayout,std::vector<VkDescriptorSet>> spare_sets; // batch-allocated, reset with the pools
     struct PassRec {
@@ -1292,6 +1366,87 @@ struct Slot {
     std::vector<struct Descriptors*> desc_used; // pooled per-draw descriptor records, returned after this slot's fence // handed out this frame; recycled into spare_sets after the slot fence (no per-frame pool reset)
 };
 Slot slots[kMaxSlots];unsigned slot_count=16,slot_index=0;
+constexpr unsigned kTexelViewFrontSets=256;
+struct TexelViewFront{uint64_t a=0,b=0,c=0,d=0,epoch=0;VkBufferView view=VK_NULL_HANDLE;};
+bool texel_view_cache_enabled=true;
+std::mutex texel_view_mutex;
+std::atomic<uint64_t> texel_view_epoch{1};
+thread_local TexelViewFront texel_view_front[kTexelViewFrontSets][4];
+thread_local std::map<std::array<uint64_t,4>,VkBufferView> texel_view_local;
+thread_local uint64_t texel_view_local_epoch=0;
+std::map<std::array<uint64_t,4>,VkBufferView> texel_view_cache;
+std::unordered_map<VkBuffer,std::vector<std::array<uint64_t,4>>> texel_view_by_buffer;
+void texel_view_forget_buffer(VkBuffer b){
+    if(!b)return;
+    for(unsigned si=0;si<kMaxSlots;si++){
+        Slot &sl=slots[si];
+        if(sl.texel_views.empty())continue;
+        for(auto it=sl.texel_views.begin();it!=sl.texel_views.end();){
+            if(it->first[0]==uint64_t(b)){vkDestroyBufferView(cfg.device,it->second,nullptr);it=sl.texel_views.erase(it);}else ++it;
+        }
+    }
+    std::vector<VkBufferView> dead;
+    {std::lock_guard<std::mutex> lock(texel_view_mutex);
+     auto it=texel_view_by_buffer.find(b);
+     if(it!=texel_view_by_buffer.end()){
+         for(const auto &k:it->second){
+             auto f=texel_view_cache.find(k);
+             if(f!=texel_view_cache.end()){dead.push_back(f->second);texel_view_cache.erase(f);}
+         }
+         texel_view_by_buffer.erase(it);
+         texel_view_epoch.fetch_add(1,std::memory_order_release);
+     }}
+    for(VkBufferView v:dead)vkDestroyBufferView(cfg.device,v,nullptr);
+}
+void clear_texel_view_cache(){
+    std::vector<VkBufferView> dead;
+    {std::lock_guard<std::mutex> lock(texel_view_mutex);
+     dead.reserve(texel_view_cache.size());
+     for(const auto &kv:texel_view_cache)dead.push_back(kv.second);
+     texel_view_cache.clear();
+     texel_view_by_buffer.clear();
+     texel_view_epoch.fetch_add(1,std::memory_order_release);}
+    for(VkBufferView v:dead)vkDestroyBufferView(cfg.device,v,nullptr);
+}
+Slot &recording_slot();
+inline VkBufferView resolve_texel_view(const VkBufferViewCreateInfo &v,bool slot_local=false){
+    const std::array<uint64_t,4> tkey{uint64_t(v.buffer),v.offset,v.range,uint64_t(v.format)};
+    if(!slot_local && texel_view_cache_enabled && !ab_off("texviewfast")){
+        const uint64_t tv_ep=texel_view_epoch.load(std::memory_order_acquire);
+        const uint64_t h=tkey[0]*0x9E3779B97F4A7C15ull^tkey[1]*0xC2B2AE3D27D4EB4Full^(tkey[2]<<7)^tkey[3];
+        TexelViewFront *bucket=texel_view_front[(h^(h>>29))&(kTexelViewFrontSets-1)];
+        for(int i=0;i<4;i++){
+            const TexelViewFront &f=bucket[i];
+            if(f.epoch==tv_ep && f.a==tkey[0] && f.b==tkey[1] && f.c==tkey[2] && f.d==tkey[3]){
+                if(i>0){TexelViewFront hit=f;for(int j=i;j>0;--j)bucket[j]=bucket[j-1];bucket[0]=hit;}
+                return bucket[0].view;
+            }
+        }
+        if(texel_view_local_epoch!=tv_ep){texel_view_local.clear();texel_view_local_epoch=tv_ep;}
+        auto lf=texel_view_local.find(tkey);
+        if(lf!=texel_view_local.end()){
+            for(int k=3;k>0;--k)bucket[k]=bucket[k-1];
+            bucket[0]={tkey[0],tkey[1],tkey[2],tkey[3],tv_ep,lf->second};
+            return lf->second;
+        }
+        VkBufferView bv=VK_NULL_HANDLE;
+        {std::lock_guard<std::mutex> lock(texel_view_mutex);
+         auto f=texel_view_cache.find(tkey);
+         if(f!=texel_view_cache.end())bv=f->second;
+         else{VK(vkCreateBufferView(cfg.device,&v,nullptr,&bv));texel_view_cache.emplace(tkey,bv);texel_view_by_buffer[v.buffer].push_back(tkey);}}
+        texel_view_local.emplace(tkey,bv);
+        for(int k=3;k>0;--k)bucket[k]=bucket[k-1];
+        bucket[0]={tkey[0],tkey[1],tkey[2],tkey[3],tv_ep,bv};
+        return bv;
+    }
+    auto &cache=recording_slot().texel_views;
+    auto f=cache.find(tkey);
+    if(f!=cache.end())return f->second;
+    VkBufferView bv=VK_NULL_HANDLE;
+    VK(vkCreateBufferView(cfg.device,&v,nullptr,&bv));
+    cache.emplace(tkey,bv);
+    return bv;
+}
 uint64_t indirect_trace_record(const char *kind,const char *shader,uint64_t address,uint64_t bytes,
     const Buffer &buffer,uint64_t parent,uint64_t source,int x,int y,int z){
     if(!indirect_trace_enabled || indirect_trace_consumers>=indirect_trace_limit)return 0;
@@ -1401,7 +1556,8 @@ struct ImageList{Image *v[9];uint32_t n=0;void push_back(Image *i){if(n<9)v[n++]
     size_t size()const{return n;}bool empty()const{return !n;}Image *operator[](size_t i)const{return v[i];}};
 // depth_attached / depth_used (NVN PERF pass_ends depth_idle, NVN GPASS dz=1): a pass that carries a depth attachment no
 // draw tests and no clear touches; a tiler loads and stores that attachment for nothing.
-struct OpenPass {VkRenderPass pass{};VkFramebuffer framebuffer{};VkCommandBuffer cmd{};ImageList images;bool depth_attached=false,depth_used=false,attachment_only=true,depth_may_write=false,depth_writes=false,stencil_writes=false,depth_sample_visible=false;} open_pass;
+struct OpenPass {VkRenderPass pass{};VkFramebuffer framebuffer{};VkCommandBuffer cmd{};ImageList images;bool depth_attached=false,depth_used=false,attachment_only=true,depth_may_write=false,depth_writes=false,stencil_writes=false,depth_sample_visible=false,depth_ro=false,stencil_none=false;} open_pass;
+bool load_store_op_none_supported=false;
 bool attachment_barrier_enabled=false;uint64_t attachment_barriers_deferred=0;
 bool depth_aspect_enabled=false,preparing_draw_descriptors=false;uint64_t depth_aspect_kept=0;
 std::vector<Image*> draw_depth_reads;
@@ -1519,14 +1675,41 @@ void full_barrier(VkCommandBuffer cmd){if(barrier_seq==write_seq && last_finish_
 // consumers need is still declared. The strict form (a full ALL_COMMANDS
 // memory barrier) costs several milliseconds per frame on Mali and stays
 // available through the gfx-full-barrier marker.
-bool full_barrier_strict=false;
+bool full_barrier_strict=false,texel_narrow_barrier_enabled=true,compute_barrier_narrow_enabled=true;
 void compute_barrier(VkCommandBuffer cmd){
     if(full_barrier_strict){full_barrier(cmd);return;}
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_UNIFORM_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&b,0,nullptr,0,nullptr);
+    const VkPipelineStageFlags dst_stage=compute_barrier_narrow_enabled && !ab_off("computebarriernarrow")
+        ?(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT)
+        :(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,dst_stage,0,1,&b,0,nullptr,0,nullptr);
     barrier_seq=++write_seq;last_finish_ops=perf.ops;++barrier_by[cur_op<64?cur_op:63];
+}
+inline void texel_copy_barrier(VkCommandBuffer cmd){
+    if(texel_narrow_barrier_enabled && !ab_off("texelnarrow")){
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_UNIFORM_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&b,0,nullptr,0,nullptr);
+        barrier_seq=++write_seq;last_finish_ops=perf.ops;++barrier_by[cur_op<64?cur_op:63];
+        return;
+    }
+    full_barrier(cmd);
+}
+VkCommandBuffer pending_texel_copy_barrier_cmd=VK_NULL_HANDLE;
+inline void flush_texel_copy_barrier(){
+    if(pending_texel_copy_barrier_cmd!=VK_NULL_HANDLE){
+        VkCommandBuffer c=pending_texel_copy_barrier_cmd;
+        pending_texel_copy_barrier_cmd=VK_NULL_HANDLE;
+        texel_copy_barrier(c);
+    }
+}
+inline void queue_texel_copy_barrier(VkCommandBuffer cmd){
+    if(ab_off("texelcoalesce")){texel_copy_barrier(cmd);return;}
+    if(pending_texel_copy_barrier_cmd!=VK_NULL_HANDLE && pending_texel_copy_barrier_cmd!=cmd)flush_texel_copy_barrier();
+    if(pending_texel_copy_barrier_cmd==VK_NULL_HANDLE)pending_texel_copy_barrier_cmd=cmd;
 }
 void snapshot_reset();void last_pass_reset();
 void release_descriptors(Slot &s);
@@ -1654,7 +1837,7 @@ void retire_slot(Slot &s){
     perf.arena_peak=std::max<uint64_t>(perf.arena_peak,s.stream.peak+s.readback.peak);s.stream.peak=s.readback.peak=0;
     s.stream.reset();s.readback.reset();
     // Every set is fully rewritten before use, so sets are recycled instead of resetting pools (vkAllocateDescriptorSets cost ~15 us/set on Maleoon).
-    for(auto &u:s.used_sets){auto &sp=s.spare_sets[u.first];sp.insert(sp.end(),u.second.begin(),u.second.end());u.second.clear();}s.set_cache.clear();
+    for(auto &u:s.used_sets){auto &sp=s.spare_sets[u.first];sp.insert(sp.end(),u.second.begin(),u.second.end());u.second.clear();}s.set_cache.clear();for(auto &b:s.set_front)for(auto &e:b){e.hash=0;e.set=VK_NULL_HANDLE;}
     cleanup_ns[0]+=c1-c0;cleanup_ns[1]+=c2-c1;cleanup_ns[2]+=c3-c2;cleanup_ns[3]+=c4-c3;cleanup_ns[4]+=timing_clock()-c4;
     s.pending=false;s.xview=false;
     if(!resolving_pending)apply_ready_events();   // after this slot's writebacks; inside resolve_pending its own copy runs first
@@ -1727,6 +1910,7 @@ Slot &recording_slot(){
 void submit_slots(bool wait){
     Slot &s=slots[slot_index];
     if(s.recording){
+        flush_texel_copy_barrier();
         if(open_pass.cmd==s.cmd){unsigned saved=cur_op;cur_op=60;end_open_pass();cur_op=saved;}barrier_seq=0;last_finish_ops=~0ull;
         // All queries have ended above. WAIT makes their copied values final;
         // a later submission fence cannot validate an earlier nonwaiting copy.
@@ -2060,17 +2244,22 @@ void desc_memo_reset();
 // entry of the same key, so an invalidation clears just the front slots of the map entries it erases; bumping the epoch
 // there (A/B target snapinval) emptied the whole front on every in-stream CPU write, overlapping or not.
 struct SnapFront{uint64_t address=0,bytes=0,epoch=0;Buffer buffer;};SnapFront snap_front[2][8192];uint64_t snapshot_epoch=1;
+SnapFront snap_l1[2][32];
 uint64_t snap_front_hits=0,snap_map_hits=0,snap_invalidations=0,snap_invalidated=0;   // perf (NVN PERF snapfront)
 inline SnapFront &snap_front_for(int which,uint64_t a,uint64_t n){uint64_t x=a*0x9E3779B97F4A7C15ull^n*0xC2B2AE3D27D4EB4Full;return snap_front[which][(x^(x>>31))&8191];}
+inline SnapFront &snap_l1_for(int which,uint64_t a,uint64_t n){uint64_t x=a*0x9E3779B97F4A7C15ull^n*0xC2B2AE3D27D4EB4Full;return snap_l1[which][(x^(x>>26))&31];}
+namespace vcache{void invalidate_range(uint64_t base,uint64_t bytes);extern bool enabled;}
 void snapshot_reset(){snapshot_maps_reset();snapshot_maxlen=0;desc_memo_reset();++texel_write_epoch;++snapshot_epoch;last_pass_reset();}   // the guest may write memory between submissions: texel copies are re-verified
 void snapshot_invalidate(uint64_t address,uint64_t bytes){
     ++snap_invalidations;if(ab_off("snapinval"))++snapshot_epoch;
     if(address<texel_hi && address+bytes>texel_lo)texel_touch(address,bytes);
+    for(int which=0;which<2;which++)for(auto &l1:snap_l1[which])if(l1.epoch==snapshot_epoch && address<l1.address+l1.bytes && address+bytes>l1.address)l1.epoch=0;
     uint64_t lo=address>snapshot_maxlen?address-snapshot_maxlen:0;int which=0;
     for(auto *m:{&snapshots,&uniform_snapshots}){
         for(auto it=m->lower_bound({lo,0});it!=m->end() && it->first.first<address+bytes;){uint64_t b=it->first.first,n=it->first.second,e=b+n;
             if(address<e && address+bytes>b){SnapFront &f=snap_front_for(which,b,n);if(f.address==b && f.bytes==n)f.epoch=0;++snap_invalidated;it=m->erase(it);}else ++it;}
         ++which;}
+    if(vcache::enabled)vcache::invalidate_range(address,bytes);
 }
 enum class SnapshotWritebackMatch {None,Partial,Align,OlderFull};
 struct SnapshotWritebackOverlap {
@@ -2145,7 +2334,7 @@ bool pending_view(uint64_t address,uint64_t bytes,VkDeviceSize align,Buffer &out
 // Every 240th use is verified against guest memory in full. Android uses the gfx-wtrack marker to opt in.
 // The legacy xbg_wtrack_use_host_hooks entry point can enable tracking for other hosts.
 namespace wtrack {
-constexpr size_t min_bytes=1u<<20;constexpr unsigned max_regions=8,versions=2;bool enabled=true;int marker=-1;   // marker: gfx-wtrack 1 / 0 (or gfx-no-wtrack), -1 = none
+constexpr size_t min_bytes=1u<<20;constexpr unsigned max_regions=32,versions=2;bool enabled=true;int marker=-1;   // marker: gfx-wtrack 1 / 0 (or gfx-no-wtrack), -1 = none
 struct Region{std::atomic<uintptr_t> begin{0},end{0};std::atomic<uint8_t> *dirty=nullptr;};
 Region regions[max_regions];std::atomic<unsigned> nregions{0};struct sigaction previous{};bool installed=false,host_hooks=false;
 // Re-enable writes to the tracked pages in [a,a+len) and mark them dirty. Signal-safe: atomics and mprotect only.
@@ -2238,7 +2427,7 @@ void release(){
     nregions=0;
     for(auto &t:tracked)for(auto &v:t.second->v){
         if(v.mapped)vkUnmapMemory(cfg.device,v.memory);
-        if(v.buffer)vkDestroyBuffer(cfg.device,v.buffer,nullptr);
+        if(v.buffer){texel_view_forget_buffer(v.buffer);vkDestroyBuffer(cfg.device,v.buffer,nullptr);}
         if(v.memory)vkFreeMemory(cfg.device,v.memory,nullptr);
     }
     tracked.clear();exhausted=false;
@@ -2338,9 +2527,13 @@ bool tex_dirty=false;uint64_t tex_dirty_tracked=0,tex_dirty_checks=0,tex_dirty_c
 // starts over.
 namespace vcache {
 bool enabled=false;uint64_t hits=0,hit_bytes=0,fills=0,fill_bytes=0,refills=0,volatiles=0,untracked=0,flushes=0;
-constexpr size_t min_bytes=256;constexpr VkDeviceSize budget=64ull<<20;constexpr uint64_t volatile_window=8,retry_after=600;
+constexpr size_t min_bytes=256;VkDeviceSize budget=64ull<<20;constexpr uint64_t volatile_window=8,retry_after=600;
 enum State:uint8_t{EMPTY,CACHED,VOLATILE,UNTRACKED};
 struct Entry{Buffer buffer;uint64_t stamp=0,filled=0,retry=0;State state=EMPTY;};
+struct HitFront{uint64_t address=0,bytes=0,epoch=0;Entry *entry=nullptr;};
+HitFront hit_front[2048];
+uint64_t front_epoch=1;
+inline size_t hit_front_idx(uint64_t a,uint64_t b){uint64_t x=a*0x9E3779B97F4A7C15ull^b*0xC2B2AE3D27D4EB4Full;return size_t((x^(x>>29))&2047);}
 struct KeyHash{size_t operator()(const std::pair<uint64_t,uint64_t> &k)const{uint64_t x=k.first*0x9E3779B97F4A7C15ull^k.second*0xC2B2AE3D27D4EB4Full;return size_t(x^(x>>29));}};
 std::unordered_map<std::pair<uint64_t,uint64_t>,Entry,KeyHash> map;Arena arena;
 // Pool destruction needs an address range lookup, while draws keep exact hash
@@ -2356,25 +2549,44 @@ Entry &entry(uint64_t address,size_t bytes){
 size_t live(){return map.size();}
 void release(){
     for(auto &chunk:arena.chunks)Arena::destroy(chunk);
-    arena.chunks.clear();arena.current=0;arena.used_total=0;arena.peak=0;map.clear();ranges.clear();longest_range=0;
+    arena.chunks.clear();arena.current=0;arena.used_total=0;arena.peak=0;map.clear();ranges.clear();longest_range=0;++front_epoch;
 }
 VkDeviceSize arena_bytes(){return arena.used_total;}
 bool overlaps_wtrack(uint64_t a,uint64_t n){unsigned k=wtrack::nregions.load(std::memory_order_acquire);
     for(unsigned i=0;i<k;i++){uint64_t b=wtrack::regions[i].begin.load(std::memory_order_relaxed),e=wtrack::regions[i].end.load(std::memory_order_relaxed);if(a<e && a+n>b)return true;}return false;}
-void flush(){if(arena.chunks.empty() && map.empty())return;std::vector<ArenaChunk> old;old.swap(arena.chunks);arena.current=0;arena.used_total=0;arena.peak=0;map.clear();ranges.clear();longest_range=0;++flushes;
+void flush(){if(arena.chunks.empty() && map.empty())return;std::vector<ArenaChunk> old;old.swap(arena.chunks);arena.current=0;arena.used_total=0;arena.peak=0;map.clear();ranges.clear();longest_range=0;++front_epoch;++flushes;
     retire_handle([old]()mutable{for(auto &c:old)Arena::destroy(c);});}   // after the recording slot retires, no submission reads them
 void drop_pool(uint64_t base,uint64_t bytes){
     auto it=ranges.lower_bound({base>longest_range?base-longest_range:0,0});
+    bool erased=false;
     while(it!=ranges.end() && (it->first<base || it->first-base<bytes)){
         if(xbg_wb_overlaps(base,bytes,it->first,it->second)){
             map.erase(*it);
             it=ranges.erase(it);
+            erased=true;
         }else ++it;
     }
+    if(erased)++front_epoch;
+}
+void invalidate_range(uint64_t base,uint64_t bytes){
+    if(ranges.empty() || !bytes)return;
+    auto it=ranges.lower_bound({base>longest_range?base-longest_range:0,0});
+    bool erased=false;
+    while(it!=ranges.end() && (it->first<base || it->first-base<bytes)){
+        if(xbg_wb_overlaps(base,bytes,it->first,it->second)){
+            map.erase(*it);
+            it=ranges.erase(it);
+            erased=true;
+        }else ++it;
+    }
+    if(erased)++front_epoch;
 }
 bool lookup(uint64_t address,size_t bytes,Buffer &out){
     if(bytes<min_bytes || !nvn_dirty_since || !nvn_dirty_tracked || !nvn_dirty_protect || !nvn_dirty_now)return false;
-    const void *p=reinterpret_cast<const void*>(uintptr_t(address));Entry &e=entry(address,bytes);
+    const void *p=reinterpret_cast<const void*>(uintptr_t(address));
+    HitFront &hf=hit_front[hit_front_idx(address,bytes)];
+    Entry &e=(hf.epoch==front_epoch && hf.address==address && hf.bytes==bytes && hf.entry)?*hf.entry:entry(address,bytes);
+    hf={address,uint64_t(bytes),front_epoch,&e};
     if(e.state==VOLATILE || e.state==UNTRACKED){if(slot_serial<e.retry)return false;e.state=EMPTY;}
     if(e.state==CACHED){
         if(!nvn_dirty_since(p,bytes,e.stamp)){++hits;hit_bytes+=bytes;out=e.buffer;return true;}
@@ -2384,11 +2596,13 @@ bool lookup(uint64_t address,size_t bytes,Buffer &out){
     if(!nvn_dirty_tracked(p,bytes) || overlaps_wtrack(address,bytes)){e.state=UNTRACKED;e.retry=slot_serial+retry_after;++untracked;return false;}
     if(arena.used_total+bytes>budget)flush();
     Entry &f=entry(address,bytes);   // flush() may have cleared the map and range index
+    hit_front[hit_front_idx(address,bytes)]={address,uint64_t(bytes),front_epoch,&f};
     uint64_t stamp=nvn_dirty_now();nvn_dirty_protect(p,bytes);
     Buffer b=arena.alloc(bytes);memcpy(b.mapped,p,bytes);b.flush();
     f.buffer=b;f.stamp=stamp;f.filled=slot_serial;f.state=CACHED;++fills;fill_bytes+=bytes;out=b;return true;
 }
 }
+bool vcache_texel_enabled=true;
 // Read-only storage versions share the host dirty-page tracker used by vcache.
 // A slot retains every returned owner until its fence retires. A changed version
 // can be rewritten only when the cache holds its sole shared reference.
@@ -2681,8 +2895,10 @@ Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align);
 Buffer snapshot(uint64_t address,size_t bytes,VkDeviceSize align=4){CPU_SCOPE(Snapshot);
     const bool resident_candidate=snap_site==3 && resident_storage::enabled() &&
         address==xbg_resident_storage::target_address && bytes==xbg_resident_storage::target_bytes;
-    SnapFront &f=snap_front_for(0,address,bytes);if(!resident_candidate && f.epoch==snapshot_epoch && f.address==address && f.bytes==bytes){++perf.snapshot_hits;++snap_front_hits;return f.buffer;}
-    Buffer b=snapshot_slow(address,bytes,align);f.address=address;f.bytes=bytes;f.epoch=snapshot_epoch;f.buffer=b;return b;
+    SnapFront &l1=snap_l1_for(0,address,bytes);
+    if(!resident_candidate && l1.epoch==snapshot_epoch && l1.address==address && l1.bytes==bytes){++perf.snapshot_hits;++snap_front_hits;return l1.buffer;}
+    SnapFront &f=snap_front_for(0,address,bytes);if(!resident_candidate && f.epoch==snapshot_epoch && f.address==address && f.bytes==bytes){++perf.snapshot_hits;++snap_front_hits;l1=f;return f.buffer;}
+    Buffer b=snapshot_slow(address,bytes,align);f.address=address;f.bytes=bytes;f.epoch=snapshot_epoch;f.buffer=b;l1=f;return b;
 }
 static void record_storage_snapshot_miss(uint64_t address,uint64_t bytes,VkDeviceSize align){
     auto &sr=snap_range_perf;
@@ -2744,7 +2960,7 @@ Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align){
         cpu_access(address,bytes,1);   // publish partial or misaligned writebacks before copying
     if(snap_site==3 && storage_cache::mode){Buffer cached;if(storage_cache::snapshot(address,bytes,cached)){snapshots.emplace(key,cached);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return cached;}}
     if(snap_site==3 && bytes>=wtrack::min_bytes && wtrack::enabled && !ab_off("wtrack")){Buffer t;if(wtrack::snapshot(address,bytes,t)){snapshots.emplace(key,t);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return t;}}
-    if((snap_site==1 || snap_site==2) && vcache::enabled && !ab_off("vcache")){Buffer v;if(vcache::lookup(address,bytes,v)){snapshots.emplace(key,v);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return v;}}
+    if((snap_site==1 || snap_site==2 || (snap_site==4 && vcache_texel_enabled && !ab_off("vcachetexel"))) && vcache::enabled && !ab_off("vcache") && bytes<=4ull*1024*1024){Buffer v;if(vcache::lookup(address,bytes,v)){snapshots.emplace(key,v);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return v;}}
     // Count only the final stream_buffer path (same population as snap_site_bytes[3]).
     // The overlap was captured before cpu_access could retire pending writebacks.
     if(snap_site==3){
@@ -2896,8 +3112,11 @@ struct Image {
     ~Image(){image_bytes_live-=mem_bytes;bc_image_bytes_live-=bc_bytes;bc_data_bytes_live-=bc_data;forget_framebuffers(*this);for(auto &v:views)vkDestroyImageView(cfg.device,v.second,nullptr);if(image)vkDestroyImage(cfg.device,image,nullptr);if(memory)vkFreeMemory(cfg.device,memory,nullptr);}
     void transition(VkCommandBuffer cmd,VkImageLayout next){
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};b.oldLayout=layout;b.newLayout=next;b.image=image;b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        b.subresourceRange={aspects,0,levels,0,layers};b.srcAccessMask=layout==VK_IMAGE_LAYOUT_UNDEFINED?0:VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_MEMORY_READ_BIT;b.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&b);layout=next;
+        constexpr VkPipelineStageFlags src_s=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT;
+        constexpr VkPipelineStageFlags dst_s=VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_VERTEX_INPUT_BIT|VK_PIPELINE_STAGE_VERTEX_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT;
+        constexpr VkAccessFlags all_a=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_UNIFORM_READ_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT;
+        b.subresourceRange={aspects,0,levels,0,layers};b.srcAccessMask=layout==VK_IMAGE_LAYOUT_UNDEFINED?0:all_a;b.dstAccessMask=all_a;
+        vkCmdPipelineBarrier(cmd,layout==VK_IMAGE_LAYOUT_UNDEFINED?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:src_s,dst_s,0,0,nullptr,0,nullptr,1,&b);layout=next;
     }
     VkFormat view_format(const view_t *v,bool sampled=false) const {
         if(rg16_proxy && sampled && (!v || !v->set_format || v->format==source.d.format))return VK_FORMAT_R32G32_SFLOAT;
@@ -3398,26 +3617,39 @@ void forget_framebuffers(Image &im,std::vector<VkFramebuffer> *deferred){
 }
 // Direct-mapped front for images.find (~12k get_image calls per D2R camp frame): erasing from or clearing images bumps
 // images_epoch, so a front entry never outlives its Image.
-struct ImgFront{uint64_t serial=0,epoch=0;Image *im=nullptr;};ImgFront img_front[1024];uint64_t images_epoch=1;
+struct ImgFront{uint64_t serial=0,epoch=0;Image *im=nullptr;};constexpr unsigned kImgFrontSets=2048;ImgFront img_front[kImgFrontSets][4];uint64_t images_epoch=1;
+inline ImgFront *img_front_bucket(uint64_t serial){return img_front[((serial*0x9E3779B97F4A7C15ull)>>53)&(kImgFrontSets-1)];}
 // The Image currently registered for a serial, or null (the same front as get_image).
-Image *find_image(uint64_t serial){ImgFront &f=img_front[(serial*0x9E3779B97F4A7C15ull)>>54];if(f.epoch==images_epoch && f.serial==serial)return f.im;
-    auto it=images.find(serial);if(it==images.end())return nullptr;f.serial=serial;f.epoch=images_epoch;f.im=it->second.get();return f.im;}
+Image *find_image(uint64_t serial){
+    ImgFront *b=img_front_bucket(serial);
+    for(int i=0;i<4;i++)if(b[i].epoch==images_epoch && b[i].serial==serial){
+        if(i>0){ImgFront h=b[i];for(int j=i;j>0;--j)b[j]=b[j-1];b[0]=h;}
+        return b[0].im;
+    }
+    auto it=images.find(serial);if(it==images.end())return nullptr;
+    for(int j=3;j>0;--j)b[j]=b[j-1];b[0]={serial,images_epoch,it->second.get()};return b[0].im;
+}
 Image &get_image_slow(const tex_t *t,bool upload);
 Image &get_image_read(const tex_t *t,bool upload);
-// The common case, about 10k times a D2R camp frame: the image is in the front cache, and either nothing is uploaded or it was
-// checked in this submission already, so none of get_image_slow's checks would run. Inline, without the slow path's large
-// frame and timing scope. Provenance logging takes the slow path.
 inline Image &get_image(const tex_t *t,bool upload){
     if(read_preflight)return get_image_read(t,upload);
     if(img_fast && !lut_canary && t && t->serial && t->magic==MAGIC('T','E','X',0) && !provenance_file){
-        const ImgFront &front=img_front[(t->serial*0x9E3779B97F4A7C15ull)>>54];
-        if(front.epoch==images_epoch && front.serial==t->serial){Image &im=*front.im;
-            if(!upload || (im.checked_submission==stats.submissions && (im.uploaded || im.gpu_written))){im.slot_use=slot_serial;return im;}}}
+        ImgFront *b=img_front_bucket(t->serial);
+        for(int i=0;i<4;i++){
+            if(b[i].epoch==images_epoch && b[i].serial==t->serial){
+                Image &im=*b[i].im;
+                if(i>0){ImgFront h=b[i];for(int j=i;j>0;--j)b[j]=b[j-1];b[0]=h;}
+                if(!upload || (im.checked_submission==stats.submissions && (im.uploaded || im.gpu_written))){im.slot_use=slot_serial;return im;}
+                break;
+            }
+        }
+    }
     return get_image_slow(t,upload);
 }
 Image &get_image_slow(const tex_t *t,bool upload){CPU_SCOPE(Image);
     need(t && t->serial && t->magic==MAGIC('T','E','X',0),"Invalid NVN texture");
-    ImgFront &front=img_front[(t->serial*0x9E3779B97F4A7C15ull)>>54];Image *hit=front.epoch==images_epoch && front.serial==t->serial?front.im:nullptr;
+    ImgFront *b=img_front_bucket(t->serial);Image *hit=nullptr;
+    for(int i=0;i<4;i++)if(b[i].epoch==images_epoch && b[i].serial==t->serial){hit=b[i].im;if(i>0){ImgFront h=b[i];for(int j=i;j>0;--j)b[j]=b[j-1];b[0]=h;}break;}
     auto it=hit?images.end():images.find(t->serial);
     if(!hit){
     if(it==images.end() && t->mem){
@@ -3473,7 +3705,7 @@ Image &get_image_slow(const tex_t *t,bool upload){CPU_SCOPE(Image);
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=r.size;ai.memoryTypeIndex=memory_type(r.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);VK(vkAllocateMemory(cfg.device,&ai,nullptr,&p->memory));VK(vkBindImageMemory(cfg.device,p->image,p->memory,0));
         it=images.emplace(t->serial,std::move(p)).first;image_index_dirty=true;++memo_check_gen;++memo_bump[4];provenance_image("CREATE",t,*it->second);
     }
-    hit=it->second.get();front.serial=t->serial;front.epoch=images_epoch;front.im=hit;}
+    hit=it->second.get();for(int j=3;j>0;--j)b[j]=b[j-1];b[0]={t->serial,images_epoch,hit};}
     Image &im=*hit;
     if(upload && im.rg16_proxy && im.gpu_written && t->mem && im.checked_submission!=stats.submissions){
         need(hash_memory(t->mem,t->L.size)==im.cpu_hash,"CPU backing of GPU-written converted RG16 changed without a verified range merge");
@@ -4796,11 +5028,23 @@ inline void prepare_shader_dispatch_flags(Shader &sh){
 // must stay unchanged while a program uses it: cache resolved shaders by serial
 // instead of re-hashing every control segment on each bind.
 std::map<uint64_t,std::array<Shader*,6>> program_cache;
+struct ProgramFrontSlot{uint64_t serial=0,epoch=0;const std::array<Shader*,6> *shaders=nullptr;};
+ProgramFrontSlot program_front[256];
+uint64_t program_epoch=1;
+inline void clear_program_front(){++program_epoch;}
 const std::array<Shader*,6> &program_shaders(const prog_t *prog){
-    if(prog->serial){auto it=program_cache.find(prog->serial);if(it!=program_cache.end())return it->second;}
+    if(prog->serial){
+        ProgramFrontSlot &f=program_front[(prog->serial*0x9E3779B97F4A7C15ull)>>56];
+        if(f.epoch==program_epoch && f.serial==prog->serial && f.shaders)return *f.shaders;
+        auto it=program_cache.find(prog->serial);
+        if(it!=program_cache.end()){f={prog->serial,program_epoch,&it->second};return it->second;}
+    }
     std::array<Shader*,6> out{};for(unsigned i=0;i<prog->nstage && i<6;i++)out[i]=load_shader(prog->sd[i].control);
     if(!prog->serial){static std::array<Shader*,6> scratch;scratch=out;return scratch;}
-    return program_cache.emplace(prog->serial,out).first->second;
+    const std::array<Shader*,6> &stored=program_cache.emplace(prog->serial,out).first->second;
+    ProgramFrontSlot &f=program_front[(prog->serial*0x9E3779B97F4A7C15ull)>>56];
+    f={prog->serial,program_epoch,&stored};
+    return stored;
 }
 } // namespace
 
@@ -5749,6 +5993,10 @@ struct ImgKey{uint64_t h,sh,tp,to,sp,so,kind;bool operator==(const ImgKey &o)con
 struct ImgKeyHash{size_t operator()(const ImgKey &k)const{uint64_t x=k.h*0x9E3779B97F4A7C15ull^k.sh*0xC2B2AE3D27D4EB4Full^k.tp^(k.to<<17)^(k.sp<<7)^k.so^(k.kind<<40);x^=x>>29;return size_t(x*0xBF58476D1CE4E5B9ull);}};
 struct ImgEntry{const tex_t *tex;Image *im;VkImageView view;VkSampler sampler;const RegisteredTexture *record;uint64_t revision;};
 std::unordered_map<ImgKey,ImgEntry,ImgKeyHash> img_cache;bool img_cache_enabled=true;uint64_t img_cache_hits=0,img_cache_misses=0;
+struct ImgCacheFrontEntry{ImgKey key{};ImgEntry entry{};uint64_t epoch=0;};
+ImgCacheFrontEntry img_cache_front[2048];
+uint64_t img_cache_epoch=1;
+inline void clear_img_cache(){img_cache.clear();++img_cache_epoch;}
 // Recreate an image created without MUTABLE_FORMAT with it, copy every level and layer, and retire the old image and its
 // views (queue order keeps earlier recorded uses on the old one). Cached descriptor sets and the image cache hold the old
 // views: memo_epoch and img_cache drop them. Field counts on Metal: 0 of 17473 textures needed this (nvn_mtl.m).
@@ -5770,7 +6018,7 @@ void upgrade_mutable(Image &im){
     std::vector<VkFramebuffer> old_fbs;forget_framebuffers(im,&old_fbs);
     retire_handle([old_image,old_memory,old_views,old_fbs]{for(auto f:old_fbs)vkDestroyFramebuffer(cfg.device,f,nullptr);for(auto v:old_views)vkDestroyImageView(cfg.device,v,nullptr);vkDestroyImage(cfg.device,old_image,nullptr);vkFreeMemory(cfg.device,old_memory,nullptr);});
     im.image=image;im.memory=memory;im.create=ci;im.mutable_format=true;im.layout=VK_IMAGE_LAYOUT_GENERAL;
-    ++memo_epoch;img_cache.clear();++mutable_upgrades;last_pass_reset();
+    ++memo_epoch;clear_img_cache();++mutable_upgrades;last_pass_reset();
     xbg_logf("NVN mutable upgrade serial=%llu fmt=%d %ux%ux%u levels=%u layers=%u copied=%d total=%llu",(unsigned long long)im.source.serial,int(im.fmt),im.width,im.height,im.depth,im.levels,im.layers,int(copied),(unsigned long long)mutable_upgrades);
 }
 struct DescMemo{
@@ -5863,9 +6111,9 @@ void memo_unpin_all(unsigned si){
     desc_memo_local[si]=0;
     ++memo_mod_gen;
 }
-void memo_check_epoch(){unsigned si=slot_index;if(memo_slot_epoch[si]!=memo_epoch || memo_pinned[si].size()>8192){if(!desc_memo_slot[si].empty())++xmemo_drops;memo_unpin_all(si);memo_slot_epoch[si]=memo_epoch;}}
+void memo_check_epoch(){unsigned si=slot_index;if(memo_slot_epoch[si]!=memo_epoch || memo_pinned[si].size()>8192){if(!desc_memo_slot[si].empty())++xmemo_drops;memo_unpin_all(si);memo_slot_epoch[si]=memo_epoch;clear_img_cache();}}
 // End of a submit for the recording slot: frame-local entries go (their snapshots are per submit); persistent ones stay.
-void desc_memo_reset(){img_cache.clear();
+void desc_memo_reset(){if(!xmemo_enabled || img_cache.size()>8192)clear_img_cache();
     if(!xmemo_enabled){memo_unpin_all(slot_index);return;}
     // Sweep only when the slot holds frame-local entries: walking its ~600-800 persistent entries every submission to find
     // none was ~1% of the D2R camp's render thread on the Redmi K50 Ultra.
@@ -5945,6 +6193,7 @@ void tone_metadata_image(const Shader &shader,const xbg_shader_binding &binding,
         unsigned(image.view_format(view)),unsigned(image.view_format(view,sampled)),(void*)image.image,(void*)actual_image,(void*)actual_view,path);
 }
 void descriptors(Descriptors &out,Commands &commands,bool compute){
+    struct TexelBarrierScope{~TexelBarrierScope(){flush_texel_copy_barrier();}} texel_barrier_scope;
     out.indirect_input.reset();
     out.cull_metadata_patch.reset();
     out.resident_owner.reset();
@@ -6404,17 +6653,23 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                     if(id!=0 && !(state.texture_pool.n>0 && id>=state.texture_pool.n)){
                         uint64_t sh=b.type==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER?(b.sampler_slot!=UINT32_MAX?state.samp[ns][b.sampler_slot]:handle):0;
                         ikey={handle,sh,uint64_t(uintptr_t(state.texture_pool.pool->mem)),uint64_t(state.texture_pool.off),state.sampler_pool.pool?uint64_t(uintptr_t(state.sampler_pool.pool->mem)):0,uint64_t(state.sampler_pool.off),uint64_t(b.type)|(uint64_t((b.flags>>16)&3)<<8)};img_cacheable=true;
-                        auto it=img_cache.find(ikey);
-                        auto live=it==img_cache.end()?images.end():images.find(it->second.tex->serial);
-                        if(it!=img_cache.end() && it->second.record->revision==it->second.revision &&
-                            live!=images.end() && live->second.get()==it->second.im){Image *im=&get_image(it->second.tex,true);
-                            prepare_read(*im,commands.command,true,attachment_barrier_enabled?im->sampled_aspects(it->second.record->has_view?&it->second.record->view:nullptr):0);if(desc_memo_recording)desc_memo_images.push_back({it->second.tex,im,it->second.record,it->second.revision});
-                            VkDescriptorImageInfo ii{};ii.imageView=it->second.view;ii.sampler=b.type==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER?it->second.sampler:VK_NULL_HANDLE;ii.imageLayout=VK_IMAGE_LAYOUT_GENERAL;
-                            if(capture_tone_metadata)tone_metadata_image(shader,b,element,b.slot+element,*it->second.tex,*im,*it->second.record,ii.imageView,"image-cache");
+                        const size_t icf_idx=ImgKeyHash{}(ikey)&2047;
+                        ImgCacheFrontEntry &icf=img_cache_front[icf_idx];
+                        const ImgEntry *ie=nullptr;
+                        if(icf.epoch==img_cache_epoch && icf.key==ikey && icf.entry.record->revision==icf.entry.revision && find_image(icf.entry.tex->serial)==icf.entry.im)ie=&icf.entry;
+                        else{
+                            auto it=img_cache.find(ikey);
+                            if(it!=img_cache.end() && it->second.record->revision==it->second.revision &&
+                                find_image(it->second.tex->serial)==it->second.im){ie=&it->second;icf={ikey,it->second,img_cache_epoch};}
+                            else if(it!=img_cache.end()){img_cache.erase(it);icf.epoch=0;}
+                        }
+                        if(ie){Image *im=&get_image(ie->tex,true);
+                            prepare_read(*im,commands.command,true,attachment_barrier_enabled?im->sampled_aspects(ie->record->has_view?&ie->record->view:nullptr):0);if(desc_memo_recording)desc_memo_images.push_back({ie->tex,im,ie->record,ie->revision});
+                            VkDescriptorImageInfo ii{};ii.imageView=ie->view;ii.sampler=b.type==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER?ie->sampler:VK_NULL_HANDLE;ii.imageLayout=VK_IMAGE_LAYOUT_GENERAL;
+                            if(capture_tone_metadata)tone_metadata_image(shader,b,element,b.slot+element,*ie->tex,*im,*ie->record,ii.imageView,"image-cache");
                             if(use_push)out.push_data[push_idx++].image=ii;
                             else{image_infos.push_back(ii);write.pImageInfo=&image_infos.back();}
                             img_fast=true;++img_cache_hits;}
-                        else if(it!=img_cache.end())img_cache.erase(it);
                     }
                 }
                 if(!img_fast){
@@ -6562,7 +6817,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                                 VkBufferCopy region{view.offset,buf->offset,bytes};
                                 vkCmdCopyBuffer(cmd,view.buffer,buf->buffer,1,&region);
                                 ++write_seq;
-                                full_barrier(cmd);
+                                queue_texel_copy_barrier(cmd);
                             }else{
                                 cpu_access(base,bytes,8);
                                 buf=out.keep(readback_buffer(bytes,texture.mem,bytes));
@@ -6579,7 +6834,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                                 VkBufferCopy region{view.offset,buf->offset,bytes};
                                 vkCmdCopyBuffer(cmd,view.buffer,buf->buffer,1,&region);
                                 ++write_seq;
-                                full_barrier(cmd);
+                                queue_texel_copy_barrier(cmd);
                                 out.storage.push_back({{base,bytes},buf});
                                 static unsigned pv_hits=0;
                                 if(pv_hits++<20 || honor_pipeline_diagnostics)
@@ -6610,7 +6865,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                         if(b.binding==11 && b.type==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER && bytes<=65536 && !(bytes&3) && indirect_cpu_clean(base,bytes)){out.indirect_input->words.resize(size_t(bytes/4));memcpy(out.indirect_input->words.data(),static_cast<const uint8_t*>(buf->mapped)+(buf_offset-buf->offset),size_t(bytes));}
                         if(b.binding==29 && b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER){out.indirect_input->address=base;out.indirect_input->bytes=bytes;}
                     }
-                    VkBufferViewCreateInfo v{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};v.buffer=buf->buffer;v.offset=buf_offset;v.format=tf;v.range=bytes;VkBufferView bv;{auto &cache=recording_slot().texel_views;std::array<uint64_t,4> key{uint64_t(v.buffer),v.offset,v.range,uint64_t(v.format)};auto f=cache.find(key);if(f!=cache.end())bv=f->second;else{VK(vkCreateBufferView(cfg.device,&v,nullptr,&bv));cache.emplace(key,bv);}}if(use_push)out.push_data[push_idx++].view=bv;else{texel_views.push_back(bv);write.pTexelBufferView=&texel_views.back();}if(probe_is_active())capture_log("PROBE_TEXEL_BIND shader=%s stage=%u binding=%u element=%u type=%u scalar=%u serial=%llu nvnFormat=%#x vk=%u guest=%#llx bytes=%llu",shader.key.c_str(),st,b.binding,element,unsigned(b.type),(b.flags>>16)&3,(unsigned long long)texture.serial,texture.d.format,unsigned(v.format),(unsigned long long)base,(unsigned long long)bytes);}}
+                    VkBufferViewCreateInfo v{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};v.buffer=buf->buffer;v.offset=buf_offset;v.format=tf;v.range=bytes;const bool texel_slot_local=(b.type==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)||(!out.storage.empty() && out.storage.back().second==buf);VkBufferView bv=resolve_texel_view(v,texel_slot_local);if(use_push)out.push_data[push_idx++].view=bv;else{texel_views.push_back(bv);write.pTexelBufferView=&texel_views.back();}if(probe_is_active())capture_log("PROBE_TEXEL_BIND shader=%s stage=%u binding=%u element=%u type=%u scalar=%u serial=%llu nvnFormat=%#x vk=%u guest=%#llx bytes=%llu",shader.key.c_str(),st,b.binding,element,unsigned(b.type),(b.flags>>16)&3,(unsigned long long)texture.serial,texture.d.format,unsigned(v.format),(unsigned long long)base,(unsigned long long)bytes);}}
                 else{if(aspect(texture.d.format)!=VK_IMAGE_ASPECT_COLOR_BIT){auto prior=images.find(texture.serial);if(prior==images.end() || (!prior->second->uploaded && !prior->second->gpu_written))xbg_logf("NVN initial depth descriptor shader=%s stage=%u slot=%u id=%d serial=%llu format=%#x",shader.key.c_str(),ns,slot,id,(unsigned long long)texture.serial,texture.d.format);}
                     VkDescriptorImageInfo ii{};
                     Image &im=get_image(&texture,true);provenance_log("BIND shader=%s stage=%u slot=%u id=%d handle=%llu descriptorMem=%p descriptorOff=%lld type=%u",shader.key.c_str(),ns,slot,id,(unsigned long long)handle,state.texture_pool.pool?state.texture_pool.pool->mem:nullptr,(long long)state.texture_pool.off,unsigned(b.type));provenance_image("BIND",&texture,im,registered.has_view?&registered.view:nullptr);DESC_CALL(ImageTransition, prepare_read(im,commands.command,b.type!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,attachment_barrier_enabled && b.type!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE?im.sampled_aspects(registered.has_view?&registered.view:nullptr):0));if(desc_memo_recording)desc_memo_images.push_back({&texture,&im,record,record->revision});
@@ -6655,7 +6910,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
                     probe_bind(im,registered.has_view?&registered.view:nullptr,b.type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,st,b.binding,ii.imageView,shader.key);
                     if(use_push)out.push_data[push_idx++].image=ii;
                     else{image_infos.push_back(ii);write.pImageInfo=&image_infos.back();}
-                    if(img_cacheable){img_cache.emplace(ikey,ImgEntry{&texture,&im,ii.imageView,ii.sampler,record,record->revision});++img_cache_misses;}
+                    if(img_cacheable){ImgEntry ne{&texture,&im,ii.imageView,ii.sampler,record,record->revision};img_cache.emplace(ikey,ne);img_cache_front[ImgKeyHash{}(ikey)&2047]={ikey,ne,img_cache_epoch};++img_cache_misses;}
                 }
                 }
             }
@@ -6682,25 +6937,42 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
         if(w.pBufferInfo){set_key.push_back(uint64_t(w.pBufferInfo->buffer));set_key.push_back(w.pBufferInfo->offset);set_key.push_back(w.pBufferInfo->range);}
         else if(w.pImageInfo){set_key.push_back(uint64_t(w.pImageInfo->sampler));set_key.push_back(uint64_t(w.pImageInfo->imageView));set_key.push_back(w.pImageInfo->imageLayout);}
         else if(w.pTexelBufferView)set_key.push_back(uint64_t(*w.pTexelBufferView));}
-    Slot &slot=recording_slot();bool use_cache=true;auto hit=use_cache?slot.set_cache.find(set_key):slot.set_cache.end();desc_ns[3]+=perf_clock()-tk0;
-    if(hit!=slot.set_cache.end()){out.set=hit->second;++set_cache_hits;return;}
+    Slot &slot=recording_slot();bool use_cache=true;
+    const uint64_t sk_hash=SetKeyHash{}(set_key);
+    auto &sf_bucket=slot.set_front[sk_hash&127];
+    for(int i=0;i<4;i++){
+        if(sf_bucket[i].set!=VK_NULL_HANDLE && sf_bucket[i].hash==sk_hash && sf_bucket[i].key==set_key){
+            out.set=sf_bucket[i].set;++set_cache_hits;desc_ns[3]+=perf_clock()-tk0;
+            if(i>0)std::swap(sf_bucket[0],sf_bucket[i]);
+            return;
+        }
+    }
+    auto hit=use_cache?slot.set_cache.find(set_key):slot.set_cache.end();desc_ns[3]+=perf_clock()-tk0;
+    if(hit!=slot.set_cache.end()){
+        out.set=hit->second;++set_cache_hits;
+        for(int j=3;j>0;--j)sf_bucket[j]=std::move(sf_bucket[j-1]);
+        sf_bucket[0]={sk_hash,set_key,out.set};
+        return;
+    }
     {uint64_t t0=perf_clock();out.set=allocate_set(out.entry->layout);desc_ns[2]+=perf_clock()-t0;}++set_cache_misses;
-    if(!writes.empty()){LayoutEntry &e=*const_cast<LayoutEntry*>(out.entry);static std::vector<uint64_t> sig2;sig2.clear();
-        for(auto &w:writes)sig2.push_back((uint64_t(w.dstBinding)<<40)|(uint64_t(w.dstArrayElement)<<8)|uint64_t(w.descriptorType));
-        if(!e.tmpl){std::vector<VkDescriptorUpdateTemplateEntry> entries;for(size_t i=0;i<writes.size();i++)entries.push_back({writes[i].dstBinding,writes[i].dstArrayElement,1,writes[i].descriptorType,i*sizeof(DescEntry),sizeof(DescEntry)});
+    if(!writes.empty()){LayoutEntry &e=*const_cast<LayoutEntry*>(out.entry);
+        if(!e.tmpl){std::vector<uint64_t> sig2;sig2.reserve(writes.size());std::vector<VkDescriptorUpdateTemplateEntry> entries;entries.reserve(writes.size());
+            for(size_t i=0;i<writes.size();i++){sig2.push_back((uint64_t(writes[i].dstBinding)<<40)|(uint64_t(writes[i].dstArrayElement)<<8)|uint64_t(writes[i].descriptorType));entries.push_back({writes[i].dstBinding,writes[i].dstArrayElement,1,writes[i].descriptorType,i*sizeof(DescEntry),sizeof(DescEntry)});}
             VkDescriptorUpdateTemplateCreateInfo ti{VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO};ti.descriptorUpdateEntryCount=uint32_t(entries.size());ti.pDescriptorUpdateEntries=entries.data();ti.templateType=VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET;ti.descriptorSetLayout=e.layout;
-            if(vkCreateDescriptorUpdateTemplate(cfg.device,&ti,nullptr,&e.tmpl)==VK_SUCCESS)e.tmpl_sig=sig2;else e.tmpl=VK_NULL_HANDLE;}
-        if(e.tmpl && sig2==e.tmpl_sig){static std::vector<DescEntry> data;data.resize(writes.size());
+            if(vkCreateDescriptorUpdateTemplate(cfg.device,&ti,nullptr,&e.tmpl)==VK_SUCCESS)e.tmpl_sig=std::move(sig2);else e.tmpl=VK_NULL_HANDLE;}
+        bool sig_ok=e.tmpl && e.tmpl_sig.size()==writes.size();
+        if(sig_ok)for(size_t i=0;i<writes.size();i++)if(e.tmpl_sig[i]!=((uint64_t(writes[i].dstBinding)<<40)|(uint64_t(writes[i].dstArrayElement)<<8)|uint64_t(writes[i].descriptorType))){sig_ok=false;break;}
+        if(sig_ok){static std::vector<DescEntry> data;data.resize(writes.size());
             for(size_t i=0;i<writes.size();i++){auto &w=writes[i];if(w.pBufferInfo)data[i].buffer=*w.pBufferInfo;else if(w.pImageInfo)data[i].image=*w.pImageInfo;else data[i].view=*w.pTexelBufferView;}
             {uint64_t t0=perf_clock();vkUpdateDescriptorSetWithTemplate(cfg.device,out.set,e.tmpl,data.data());desc_ns[1]+=perf_clock()-t0;}++template_updates;}
         else{for(auto &w:writes)w.dstSet=out.set;vkUpdateDescriptorSets(cfg.device,uint32_t(writes.size()),writes.data(),0,nullptr);++plain_updates;}}
-    if(use_cache)slot.set_cache.emplace(set_key,out.set);
+    if(use_cache){slot.set_cache.emplace(set_key,out.set);for(int j=3;j>0;--j)sf_bucket[j]=std::move(sf_bucket[j-1]);sf_bucket[0]={sk_hash,set_key,out.set};}
 }
 // Render passes are cached by their full definition; framebuffers are cached
 // per frame slot (they reference image views of possibly released images).
 struct Pass {
     const PipelineDefinition *definition=nullptr;
-    VkRenderPass pass{},pass_noload{};VkFramebuffer framebuffer{};uint32_t width{},height{},color_slots{},layers=1;VkSampleCountFlagBits samples=VK_SAMPLE_COUNT_1_BIT;ImageList images;
+    VkRenderPass pass{},pass_noload{};VkFramebuffer framebuffer{};uint32_t width{},height{},color_slots{},layers=1;VkSampleCountFlagBits samples=VK_SAMPLE_COUNT_1_BIT;ImageList images;bool depth_ro=false,stencil_none=false;
 };
 // Draws inside the open pass with unchanged render-target state get the same Pass: non-draw ops end the pass, so nothing
 // else touched its attachments since. Only the attachments' write marks are refreshed (as prepare_attachment does).
@@ -6717,7 +6989,7 @@ std::map<std::vector<uint32_t>,RenderPassEntry> render_pass_cache;
 void clear_render_pass_cache(){for(auto &r:render_pass_cache){vkDestroyRenderPass(cfg.device,r.second.pass,nullptr);if(r.second.noload)vkDestroyRenderPass(cfg.device,r.second.noload,nullptr);}render_pass_cache.clear();pipeline_fast.clear();pipe_memo_valid=false;}
 bool create_pass(Pass &p,Commands &c,int clear_color=-1,bool clear_depth=false,bool soft=false,int fold_clear_slot=-1){CPU_SCOPE(Pass);
     const bool plain_draw=c.draw && clear_color<0 && !clear_depth && !soft && !provenance_file && !capture.active && !ab_off("passfast");
-    if(plain_draw && last_pass.valid && open_pass.cmd==c.command && open_pass.pass==last_pass.pass.pass && open_pass.framebuffer==last_pass.pass.framebuffer && !memcmp(&state.rt,&last_pass.rt,sizeof state.rt)){
+    if(plain_draw && last_pass.valid && open_pass.cmd==c.command && open_pass.pass==last_pass.pass.pass && open_pass.framebuffer==last_pass.pass.framebuffer && !(open_pass.depth_ro && state.ds.dw) && !(open_pass.stencil_none && state.ds.st) && !memcmp(&state.rt,&last_pass.rt,sizeof state.rt)){
         p=last_pass.pass;for(auto *im:p.images){need(!im->rg16_proxy || std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-draw sampled/attachment feedback requires explicit supported subresource semantics");im->last_write=++write_seq;im->gpu_written=true;++im->content_version;}++pass_fast_hits;return true;}
     // 仅显式设置DM_VK_TRACE_ATTACHMENTS=1时输出成功诊断；首次调用读取，错误始终记录。
     // Read once: opt in with DM_VK_TRACE_ATTACHMENTS=1; errors are always logged.
@@ -6763,19 +7035,35 @@ bool create_pass(Pass &p,Commands &c,int clear_color=-1,bool clear_depth=false,b
     need(p.layers<=properties.limits.maxFramebufferLayers,"Framebuffer layer count exceeds device limit");
     static std::vector<VkAttachmentDescription> descriptions;descriptions.clear();static std::vector<VkImageView> views;views.clear();   // not re-entrant: graphics thread
     static std::vector<VkAttachmentReference> colors;colors.assign(size_t(state.rt.n),{VK_ATTACHMENT_UNUSED,VK_IMAGE_LAYOUT_GENERAL});VkAttachmentReference depth{VK_ATTACHMENT_UNUSED,VK_IMAGE_LAYOUT_GENERAL};
+    const bool want_depth_ro=c.draw && fold_clear_slot<0 && !clear_only && load_store_op_none_supported && !state.ds.dw && !ab_off("lsnone");
+    const bool want_depth_load_none=want_depth_ro && !state.ds.dt;
+    const bool want_stencil_none=c.draw && fold_clear_slot<0 && !clear_only && load_store_op_none_supported && !state.ds.st && !ab_off("lsnone");
     for(unsigned slot=0;slot<9;slot++)if(targets[slot]){
         Image &im=get_image(targets[slot],false);const view_t *view=selected[slot];
         need(!c.draw || !im.rg16_proxy || std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),&im)==sampled_rg16_images.end(),"RG16 same-draw sampled/attachment feedback requires explicit supported subresource semantics");
             need((slot==8)==(im.aspects!=VK_IMAGE_ASPECT_COLOR_BIT),"Color/depth attachment role mismatches texture aspects");
-        if(c.draw)prepare_attachment(im,c.command);else im.transition(c.command,VK_IMAGE_LAYOUT_GENERAL);VkAttachmentDescription a{};a.format=im.view_format(view);a.samples=im.samples;a.loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;a.initialLayout=a.finalLayout=VK_IMAGE_LAYOUT_GENERAL;
+        if(c.draw)prepare_attachment(im,c.command);else im.transition(c.command,VK_IMAGE_LAYOUT_GENERAL);VkAttachmentDescription a{};a.format=im.view_format(view);a.samples=im.samples;a.loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        if(slot==8){
+            const bool no_stencil=(a.format==VK_FORMAT_D32_SFLOAT || a.format==VK_FORMAT_D16_UNORM || a.format==VK_FORMAT_X8_D24_UNORM_PACK32);
+            if(no_stencil){a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;}
+            else if(want_stencil_none){a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_NONE_EXT;a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_NONE;}
+            else{a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;}
+            if(want_depth_ro){a.storeOp=VK_ATTACHMENT_STORE_OP_NONE;if(want_depth_load_none)a.loadOp=VK_ATTACHMENT_LOAD_OP_NONE_EXT;}
+        }else{a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;}
+        a.initialLayout=a.finalLayout=VK_IMAGE_LAYOUT_GENERAL;
         uint32_t index=descriptions.size();descriptions.push_back(a);views.push_back(im.view(view,true));p.images.push_back(&im);im.gpu_written=true,provenance_write(im,__LINE__);
         if(slot==8)depth.attachment=index;else colors[slot].attachment=index;
     }
     p.color_slots=colors.size();VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;sub.colorAttachmentCount=colors.size();sub.pColorAttachments=colors.data();sub.pDepthStencilAttachment=depth.attachment!=VK_ATTACHMENT_UNUSED?&depth:nullptr;
-    VkSubpassDependency dep[2]{};dep[0]={VK_SUBPASS_EXTERNAL,0,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,0};dep[1]={0,VK_SUBPASS_EXTERNAL,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,0};
+    const VkPipelineStageFlags ext_stages=VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT;
+    constexpr VkAccessFlags kGpuWriteAccess=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    constexpr VkAccessFlags kGpuAllAccess=kGpuWriteAccess|VK_ACCESS_INDIRECT_COMMAND_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_UNIFORM_READ_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT;
+    VkSubpassDependency dep[2]{};dep[0]={VK_SUBPASS_EXTERNAL,0,ext_stages,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,kGpuWriteAccess,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,0};dep[1]={0,VK_SUBPASS_EXTERNAL,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,ext_stages,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,kGpuAllAccess,0};
     VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};rp.attachmentCount=descriptions.size();rp.pAttachments=descriptions.data();rp.subpassCount=1;rp.pSubpasses=&sub;rp.dependencyCount=2;rp.pDependencies=dep;
     {XbgPipelineKey key;bool valid=xbg_renderpass_key(key,rp);
-        if(valid && key.valid){static std::vector<uint32_t> words;words.assign(key.words,key.words+key.count);auto it=render_pass_cache.find(words);
+        const uint32_t op_flags=targets[8]?((uint32_t(want_depth_ro)<<0)|(uint32_t(want_depth_load_none)<<1)|(uint32_t(want_stencil_none)<<2)):0u;
+        p.depth_ro=targets[8] && want_depth_ro;p.stencil_none=targets[8] && want_stencil_none;
+        if(valid && key.valid){static std::vector<uint32_t> words;words.assign(key.words,key.words+key.count);words.push_back(op_flags);auto it=render_pass_cache.find(words);
             if(it==render_pass_cache.end()){RenderPassEntry e;VK(vkCreateRenderPass(cfg.device,&rp,nullptr,&e.pass));e.definition.assign(key,true);
                 if(noload_enabled && p.samples==VK_SAMPLE_COUNT_1_BIT){std::vector<VkAttachmentDescription> nl(descriptions.begin(),descriptions.end());bool any=false;
                     for(size_t k=0;k<nl.size() && k<p.images.size();k++)if(p.images[k]->aspects==VK_IMAGE_ASPECT_COLOR_BIT){nl[k].loadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;any=true;}
@@ -6873,7 +7161,11 @@ void bind_cache_reset(){bind_cache=BindCache{};}
 uint64_t noload_why[8]={};
 bool first_draw_covers(const Pass &p,int prim,int first,int count,const p_draw_idx *indexed,const std::vector<std::pair<uint32_t,Buffer*>> &vbufs,const Buffer *ib,VkIndexType itype){
     const Shader *vs=state.shader[0],*fs=state.shader[4];
-    if(!vs || !fs || state.shader[1] || state.shader[2] || state.shader[3] || vs->raster.pos_input<0 || vs->raster.pos_input>=16 || fs->discards || fs->raster.sample_mask){++noload_why[0];return false;}
+    if(!vs || !fs || state.shader[1] || state.shader[2] || state.shader[3] || vs->raster.pos_input<0 || vs->raster.pos_input>=16 || fs->discards || fs->raster.sample_mask){
+        ++noload_why[0];
+        static unsigned nl0_log=0;
+        if(nl0_log<12){++nl0_log;xbg_logf("NOLOAD_WHY0 vs=%s fs=%s tcs=%d tes=%d gs=%d pos_in=%d disc=%d smask=%d count=%d prim=%d",vs?vs->key.c_str():"null",fs?fs->key.c_str():"null",int(state.shader[1]!=nullptr),int(state.shader[2]!=nullptr),int(state.shader[3]!=nullptr),vs?vs->raster.pos_input:-9,fs?int(fs->discards):-1,fs?int(fs->raster.sample_mask):-1,count,prim);}
+        return false;}
     for(int i=0;i<state.rt.n;i++)if(state.rt.color[i]){
         if(!(fs->raster.outputs>>i&1) || (state.color.blend_en>>i&1) || ((state.mask.mask>>(4*i))&15)!=15 || state.rt.color[i]->d.target==2){++noload_why[1];return false;}}
     if(state.rt.depth && ((state.ds.dt && state.ds.df!=8) || state.ds.st)){++noload_why[2];return false;}
@@ -6896,6 +7188,7 @@ bool first_draw_covers(const Pass &p,int prim,int first,int count,const p_draw_i
         const uint64_t off=uint64_t(vid)*stride+a.offset;
         if(off+4u*unsigned(nc)>vb->size){++noload_why[6];return false;}
         float v[4]={0,0,0,1};memcpy(v,static_cast<const uint8_t*>(vb->mapped)+off,4*size_t(nc));
+        if(vs->raster.pos_z0)v[2]=0;
         if(vs->raster.pos_w1)v[3]=1;
         memcpy(P[k],v,sizeof v);
     }
@@ -6903,7 +7196,11 @@ bool first_draw_covers(const Pass &p,int prim,int first,int count,const p_draw_i
     const float vp[4]={state.viewport.x,state.viewport.y,state.viewport.width,state.viewport.height};
     // A failure that culling alone causes counts under raster state (3), the rest under geometry (7).
     if(!nvn_cover(P,count,prim,int(state.poly.cull),state.poly.front==1,1,vp,1,sc,long(p.width),long(p.height))){
-        ++noload_why[state.poly.cull && nvn_cover(P,count,prim,NVN_COVER_CULL_NONE,1,1,vp,1,sc,long(p.width),long(p.height))?3:7];return false;}
+        const int why_idx=state.poly.cull && nvn_cover(P,count,prim,NVN_COVER_CULL_NONE,1,1,vp,1,sc,long(p.width),long(p.height))?3:7;
+        ++noload_why[why_idx];
+        static unsigned nl7_log=0;
+        if(why_idx==7 && nl7_log<6){++nl7_log;xbg_logf("NOLOAD_WHY7 vs=%s prim=%d count=%d cull=%u front=%u vp=(%.0f,%.0f,%.0f,%.0f) sc=(%d,%d,%d,%d) wh=(%u,%u) p0=(%.2f,%.2f,%.2f,%.2f) p1=(%.2f,%.2f,%.2f,%.2f) p2=(%.2f,%.2f,%.2f,%.2f) p3=(%.2f,%.2f,%.2f,%.2f)",vs->key.c_str(),prim,count,state.poly.cull,state.poly.front,vp[0],vp[1],vp[2],vp[3],sc[0],sc[1],sc[2],sc[3],p.width,p.height,P[0][0],P[0][1],P[0][2],P[0][3],P[1][0],P[1][1],P[1][2],P[1][3],P[2][0],P[2][1],P[2][2],P[2][3],count>3?P[3][0]:0.f,count>3?P[3][1]:0.f,count>3?P[3][2]:0.f,count>3?P[3][3]:0.f);}
+        return false;}
     return true;
 }
 // gfx-async-pipelines: may this draw be skipped while its pipeline builds? Only when losing it for a few frames loses a
@@ -7768,7 +8065,7 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
         // Proven full overwrite: begin with the color-DONT_CARE twin; open_pass keeps p.pass, so later draws continue this pass.
         if(!gpu_args && p.pass_noload && quad_indices.empty() && !ab_off("noload") && ui_uy==0 && ui_vs==1 && !state.rast_discard && first_draw_covers(p,prim,first,count,indexed,vertex_buffers,ib,index_type)){VkRenderPass keep=p.pass;p.pass=p.pass_noload;begin_pass(p,c);p.pass=keep;++noload_passes;}
         else begin_pass(p,c);
-        open_pass.cmd=c.command;open_pass.pass=p.pass;open_pass.framebuffer=p.framebuffer;open_pass.images=p.images;open_pass.depth_attached=state.rt.depth!=nullptr;++perf.passes;}
+        open_pass.cmd=c.command;open_pass.pass=p.pass;open_pass.framebuffer=p.framebuffer;open_pass.images=p.images;open_pass.depth_attached=state.rt.depth!=nullptr;open_pass.depth_ro=p.depth_ro;open_pass.stencil_none=p.stencil_none;++perf.passes;}
     if(state.ds.dt || state.ds.st || state.bounds.enable)open_pass.depth_used=true;
     if(new_run){end_occlusion_query();begin_occlusion_query(c.command,occlusion,occlusion_index);}
     BindCache &bc=bind_cache;if(!bind_cache_enabled || bc.cmd!=c.command || pipeline.transient){bc=BindCache{};bc.cmd=c.command;}
@@ -8317,7 +8614,7 @@ void clear_attachment(const p_clear_color *color,const p_clear_ds *depth,int sca
         if(!preserve || target_image.gpu_written || target_image.uploaded){
             Commands c(true);Pass p;
             if(create_pass(p,c,-1,false,true,color?color->index:8)){
-                if(open_pass.cmd!=c.command || open_pass.pass!=p.pass || open_pass.framebuffer!=p.framebuffer){end_open_pass();begin_pass(p,c);open_pass.cmd=c.command;open_pass.pass=p.pass;open_pass.framebuffer=p.framebuffer;open_pass.images=p.images;open_pass.depth_attached=state.rt.depth!=nullptr;++perf.passes;}
+                if(open_pass.cmd!=c.command || open_pass.pass!=p.pass || open_pass.framebuffer!=p.framebuffer){end_open_pass();if(color && p.pass_noload && p.color_slots==1 && !ab_off("noload")){VkRenderPass keep=p.pass;p.pass=p.pass_noload;begin_pass(p,c);p.pass=keep;++noload_passes;}else begin_pass(p,c);open_pass.cmd=c.command;open_pass.pass=p.pass;open_pass.framebuffer=p.framebuffer;open_pass.images=p.images;open_pass.depth_attached=state.rt.depth!=nullptr;open_pass.depth_ro=false;open_pass.stencil_none=false;++perf.passes;}
                 if(depth){open_pass.depth_used=true;open_pass.depth_may_write=true;open_pass.depth_writes|=(a.aspectMask&VK_IMAGE_ASPECT_DEPTH_BIT)!=0;open_pass.stencil_writes|=(a.aspectMask&VK_IMAGE_ASPECT_STENCIL_BIT)!=0;}
                 VkClearRect r{scissor(p),0,p.layers};if(r.rect.extent.width && r.rect.extent.height)vkCmdClearAttachments(c.command,1,&a,1,&r);
                 ++perf.folded_clears;return;
@@ -9423,6 +9720,7 @@ void destroy_slots(){
     desc_memo_spare.clear();
     for(auto &retired:desc_memo_retired)retired.clear();
     poolreset::drain();for(auto &s:active_slots())s.reset_queued=false;
+    clear_texel_view_cache();
     for(unsigned i=0;i<kMaxSlots;i++) texel_evict(i,true);
     for(auto &s:active_slots()){s.retire.run();release_descriptors(s);for(auto &v:s.texel_views)vkDestroyBufferView(cfg.device,v.second,nullptr);s.texel_views.clear();for(auto &f:s.framebuffers)vkDestroyFramebuffer(cfg.device,f.second,nullptr);s.framebuffers.clear();for(auto p:s.pools)vkDestroyDescriptorPool(cfg.device,p,nullptr);s.pools.clear();s.pool_next=0;s.stream.release();s.readback.release();s.viewed.clear();s.guard.clear();s.pro_ops.clear();s.pro=VK_NULL_HANDLE;if(s.fence)vkDestroyFence(cfg.device,s.fence,nullptr);if(s.timestamps)vkDestroyQueryPool(cfg.device,s.timestamps,nullptr);if(s.prof_pool)vkDestroyQueryPool(cfg.device,s.prof_pool,nullptr);for(auto q:s.occlusion_pools)vkDestroyQueryPool(cfg.device,q,nullptr);for(auto q:s.timestamp_pools)vkDestroyQueryPool(cfg.device,q,nullptr);if(s.pool)vkDestroyCommandPool(cfg.device,s.pool,nullptr);s=Slot{};}
     for(unsigned i=0;i<kMaxSlots;i++){if(submit_semaphores[i]){vkDestroySemaphore(cfg.device,submit_semaphores[i],nullptr);submit_semaphores[i]=VK_NULL_HANDLE;}}
@@ -9744,7 +10042,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      // legacy_wait 从 51.9 ms/帧降到约 0 ms，场景从 7.7 FPS 提到 30 FPS（30 帧目标）与 59.6-59.9 FPS（60 帧目标）。完成通知路径（completion_wait）只在旧路径关闭时才可达，
      // 旧路径按构造同时禁用了它。marker 仍然优先，掌机与任何显式覆写行为不变；只有平板档改变。
      const char *tablet_profile = getenv("FFRS_PROFILE_TABLET");
-     if (tablet_profile && tablet_profile[0]=='1' && !m) legacy_waitall=false;
+     if (!m) legacy_waitall=false;
      xbg_logf("NVN legacy_waitall=%d (tablet profile=%d, marker gfx-legacy-waitall overrides)", int(legacy_waitall), (tablet_profile && tablet_profile[0]=='1')?1:0);}
     {std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-full-barrier").c_str(),"rb");full_barrier_strict=m&&fgetc(m)=='1';if(m)fclose(m);xbg_logf("NVN full barrier strict=%d (marker gfx-full-barrier, 0=compute scoped)",int(full_barrier_strict));}
     cfg=*c;
@@ -9757,11 +10055,16 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     const bool honor_docked=honor_gt_pro_driver(readback_model, properties) &&
         operation_mode && std::strcmp(operation_mode,"1")==0 &&
         tablet_profile && std::strcmp(tablet_profile,"1")==0;
+    const char *rg_pre_env=getenv("FFRS_PROFILE_RG477M");
+    const bool rg_pre=properties.vendorID==0x13b5 && rg_pre_env && !strcmp(rg_pre_env,"1");
+    const bool docked_sched=honor_docked || (!rg_pre && operation_mode && std::strcmp(operation_mode,"1")==0 &&
+        (properties.vendorID==0x5143 || (tablet_profile && std::strcmp(tablet_profile,"1")==0)));
 #else
     constexpr bool honor_docked=false;
+    constexpr bool docked_sched=false;
 #endif
-    stream_chunk_pool_mode=honor_docked?2:0;
-    stream_chunk_split_enabled=honor_docked;
+    stream_chunk_pool_mode=docked_sched?2:0;
+    stream_chunk_split_enabled=docked_sched;
     stream_keep_chunks=3;
 #ifdef __ANDROID__
     {
@@ -9795,6 +10098,10 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
     resident_storage::exact_device=readback_chunk_pool_enabled;
     resident_storage::mode=resident_storage::exact_device?1:0;
+    if(!readback_chunk_pool_enabled && properties.vendorID!=0x8086){
+        const auto rb_ram=xbg_memory_pressure::read_snapshot();
+        if(!xbg_memory_pressure::general_compact_memory(rb_ram.total))readback_chunk_pool_enabled=true;
+    }
     {
         const std::string shader_dir=c->shader_directory?c->shader_directory:"";
         const size_t slash=shader_dir.find_last_of('/');
@@ -9807,8 +10114,8 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     xbg_logf("RESIDENT_STORAGE mode=%d model=%s vendor=%#x device=%#x driver=%#x",
         resident_storage::mode,readback_model,properties.vendorID,
         properties.deviceID,properties.driverVersion);
-    if(readback_chunk_pool_enabled){
-        const std::string shader_dir=c->shader_directory;
+    {
+        const std::string shader_dir=c->shader_directory?c->shader_directory:"";
         const size_t slash=shader_dir.find_last_of('/');
         const std::string files=slash==std::string::npos?shader_dir:shader_dir.substr(0,slash);
         if(FILE *mode=fopen((files+"/gfx-readback-chunk-pool").c_str(),"rb")){
@@ -9929,14 +10236,14 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((parent+"/gfx-codex-frame-metrics").c_str(),"rb");bool enabled=false;if(m){enabled=fgetc(m)=='1';fclose(m);}if(enabled){std::string path=parent+"/codex-frame-"+std::to_string(getpid())+".csv";int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0644);if(fd>=0){frame_trace.file=fdopen(fd,"wb");if(!frame_trace.file)close(fd);else{setvbuf(frame_trace.file,nullptr,_IOFBF,65536);fputs("frame,monotonic_ns,texture_serial,image_writer,draws,dispatches,submissions,present_result\n",frame_trace.file);xbg_logf("CODEX_FRAME metrics path=%s maxRows=120000 flushEvery=60",path.c_str());}}}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-codex-gpu-step";FILE *m=fopen(marker.c_str(),"rb");codex_gpu_step=false;if(m){codex_gpu_step=fgetc(m)=='1';fclose(m);}xbg_logf("CODEX_GPU step diagnosis=%d",int(codex_gpu_step));}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-mode";FILE *m=fopen(marker.c_str(),"rb");sync_mode=false;if(m){sync_mode=fgetc(m)=='1';fclose(m);}}
-     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=rg_profile?2:int(honor_docked);if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *rb=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-readback-retire").c_str(),"rb");readback_retire_targeted=true;if(rb){readback_retire_targeted=fgetc(rb)!='0';fclose(rb);}xbg_logf("NVN readback retirement targeted=%d (marker gfx-readback-retire)",int(readback_retire_targeted));}{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=rg_profile;if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since && nvn_dirty_tracked && nvn_dirty_protect && nvn_dirty_now));}
-     {FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-tex-dirty").c_str(),"rb");tex_dirty=rg_profile;if(v){tex_dirty=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_TEX_DIRTY"))tex_dirty=atoi(e)!=0;
+     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=rg_profile?2:int(docked_sched);if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *rb=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-readback-retire").c_str(),"rb");readback_retire_targeted=true;if(rb){readback_retire_targeted=fgetc(rb)!='0';fclose(rb);}xbg_logf("NVN readback retirement targeted=%d (marker gfx-readback-retire)",int(readback_retire_targeted));}{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=rg_profile || (!low_ram_compact && properties.vendorID!=0x8086);if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since && nvn_dirty_tracked && nvn_dirty_protect && nvn_dirty_now));}
+     {FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-tex-dirty").c_str(),"rb");tex_dirty=rg_profile || (!low_ram_compact && properties.vendorID!=0x8086);if(v){tex_dirty=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_TEX_DIRTY"))tex_dirty=atoi(e)!=0;
       xbg_logf("NVN texture checks through the dirty tracker=%d (marker gfx-tex-dirty)",int(tex_dirty));}{const bool is_adreno=properties.vendorID==0x5143 || strstr(properties.deviceName,"Adreno")!=nullptr;FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-native-bc").c_str(),"rb");native_bc=false;if(b){native_bc=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NATIVE_BC")){native_bc=is_adreno && atoi(e)!=0;}else if(is_adreno){const VkFormatFeatureFlags need_bc=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;VkFormatProperties bcp{};vkGetPhysicalDeviceFormatProperties(cfg.physical,VK_FORMAT_BC7_UNORM_BLOCK,&bcp);native_bc=(bcp.optimalTilingFeatures&need_bc)==need_bc;}xbg_logf("NVN native BC textures=%d (marker gfx-native-bc)",int(native_bc));}
-     {FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-noload").c_str(),"rb");noload_enabled=false;if(b){noload_enabled=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NOLOAD"))noload_enabled=atoi(e)!=0;xbg_logf("NVN proven full-overwrite first draws skip the color load=%d (marker gfx-noload; A/B target noload)",int(noload_enabled));}{FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-bright").c_str(),"rb");bright::enabled=true;if(q){bright::enabled=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_BRIGHT"))bright::enabled=atoi(e)!=0;xbg_logf("NVN 3D brightening=%d (marker gfx-bright; A/B target bright)",int(bright::enabled));}{FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-perf-sample").c_str(),"rb");perf_sample=rg_profile?0:32;if(m){if(fscanf(m,"%u",&perf_sample)!=1)perf_sample=32;fclose(m);}else if(const char *e=getenv("DM_GFX_PERF_SAMPLE"))perf_sample=unsigned(atoi(e));perf_frame_timed=perf_sample!=0;perf_timed_frames=0;xbg_logf("NVN perf timing every %u frames (marker gfx-perf-sample; 0 = off)",perf_sample);}}
+     {FILE *b=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-noload").c_str(),"rb");noload_enabled=true;if(b){noload_enabled=fgetc(b)!='0';fclose(b);}else if(const char *e=getenv("DM_GFX_NOLOAD"))noload_enabled=atoi(e)!=0;xbg_logf("NVN proven full-overwrite first draws skip the color load=%d (marker gfx-noload; A/B target noload)",int(noload_enabled));}{FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-bright").c_str(),"rb");bright::enabled=true;if(q){bright::enabled=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv("DM_GFX_BRIGHT"))bright::enabled=atoi(e)!=0;xbg_logf("NVN 3D brightening=%d (marker gfx-bright; A/B target bright)",int(bright::enabled));}{FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-perf-sample").c_str(),"rb");perf_sample=rg_profile?0:32;if(m){if(fscanf(m,"%u",&perf_sample)!=1)perf_sample=32;fclose(m);}else if(const char *e=getenv("DM_GFX_PERF_SAMPLE"))perf_sample=unsigned(atoi(e));perf_frame_timed=perf_sample!=0;perf_timed_frames=0;xbg_logf("NVN perf timing every %u frames (marker gfx-perf-sample; 0 = off)",perf_sample);}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
      std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
      FILE *m=fopen((base+"/gfx-codex-early-flush-ms").c_str(),"rb");
-     early_flush_ns=honor_docked?6000000:0;
+     early_flush_ns=docked_sched?6000000:0;
      early_flush_frame=UINT64_MAX;
      if(m){
          unsigned ms=0;
@@ -9944,9 +10251,15 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
          fclose(m);
      }
      xbg_logf("NVN early flush ns=%llu",(unsigned long long)early_flush_ns);}
-    if(honor_docked)
-        xbg_logf("NVN Honor docked defaults: events=%d early_flush_ns=%llu stream_pool=%u stream_split=%d",
-                 defer_events,(unsigned long long)early_flush_ns,stream_chunk_pool_mode,int(stream_chunk_split_enabled));
+    vcache::budget=(!low_ram_compact && !rg_profile)?(256ull<<20):(64ull<<20);
+    {std::string dir=cfg.shader_directory?cfg.shader_directory:"";size_t cut=dir.find_last_of('/');
+     FILE *af=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-adpf").c_str(),"rb");
+     performance_hint::enabled=af?(fgetc(af)!='0'):true;if(af)fclose(af);
+     xbg_logf("NVN ADPF enabled=%d vcache_budget_mib=%llu texel_view_cache=%d",
+              int(performance_hint::enabled),(unsigned long long)(vcache::budget>>20),int(texel_view_cache_enabled));}
+    if(docked_sched)
+        xbg_logf("NVN Docked defaults: honor=%d events=%d early_flush_ns=%llu stream_pool=%u stream_split=%d",
+                 int(honor_docked),defer_events,(unsigned long long)early_flush_ns,stream_chunk_pool_mode,int(stream_chunk_split_enabled));
     draw_base_instance=0;for(auto &row:driver_cache)for(auto &cache:row)cache.key={};
     for(auto &sl:slots)sl=Slot{};slot_index=0;pass_prof_enabled=false;pass_prof_grass_only=false;pass_prof_next=300;pass_prof_period=600;pass_prof_until=UINT64_MAX;pass_prof_frame=UINT64_MAX;pass_prof_draws=0;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;perf=Perf{};for(auto &c:perf_timing_before)c=XbgCpuTiming::Counter{};static_arena.cached=false;support_static.clear();format_property_cache.clear();format_property3_cache.clear();for(auto &k:format_flat_known)k=false;for(auto &k:format_flat3_known)k=false;
     VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
@@ -9957,6 +10270,11 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     if(cfg.enabled_shader_draw_parameters && !draw_parameters.shaderDrawParameters){if(error&&bytes)snprintf(error,bytes,"shaderDrawParameters unsupported");return -1;}
     if((cfg.enabled_shader_output_layer || cfg.enabled_shader_output_viewport_index) && (!output_api || (cfg.enabled_shader_output_layer && !outputs.shaderOutputLayer) || (cfg.enabled_shader_output_viewport_index && !outputs.shaderOutputViewportIndex))){if(error&&bytes)snprintf(error,bytes,"Configured Vulkan12 shader outputs unsupported by effective API/device");return -1;}
     xbg_logf("NVN core shader outputs instanceAPI=%u.%u physicalAPI=%u.%u enabledLayer=%u enabledViewport=%u legacyLayerEXT=0",VK_VERSION_MAJOR(cfg.instance_api_version),VK_VERSION_MINOR(cfg.instance_api_version),VK_VERSION_MAJOR(properties.apiVersion),VK_VERSION_MINOR(properties.apiVersion),cfg.enabled_shader_output_layer,cfg.enabled_shader_output_viewport_index);
+    {load_store_op_none_supported=false;uint32_t ext_n=0;if(vkEnumerateDeviceExtensionProperties(cfg.physical,nullptr,&ext_n,nullptr)==VK_SUCCESS && ext_n){std::vector<VkExtensionProperties> exts(ext_n);if(vkEnumerateDeviceExtensionProperties(cfg.physical,nullptr,&ext_n,exts.data())==VK_SUCCESS)for(const auto &e:exts)if(!strcmp(e.extensionName,"VK_EXT_load_store_op_none")){load_store_op_none_supported=true;break;}}
+     std::string dir=cfg.shader_directory?cfg.shader_directory:"";size_t cut=dir.find_last_of('/');
+     FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-load-store-none").c_str(),"rb");
+     if(m){if(fgetc(m)=='0')load_store_op_none_supported=false;fclose(m);}
+     xbg_logf("NVN VK_EXT_load_store_op_none=%d",int(load_store_op_none_supported));}
     VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};cp.queueFamilyIndex=cfg.queue_family;cp.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;VkResult r=vkCreateCommandPool(cfg.device,&cp,nullptr,&command_pool);if(r!=VK_SUCCESS){if(error&&bytes)snprintf(error,bytes,"vkCreateCommandPool=%d",r);return r;}
     VkPipelineCacheCreateInfo cache{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};std::vector<uint8_t> cache_data=load_pipeline_cache();cache.initialDataSize=cache_data.size();cache.pInitialData=cache_data.empty()?nullptr:cache_data.data();r=create_pipeline_cache_with_retry(cfg.device,cache,&pipeline_cache);if(r!=VK_SUCCESS){vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(error&&bytes)snprintf(error,bytes,"vkCreatePipelineCache=%d",r);return r;}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *q=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-narrow-subgroups").c_str(),"rb");narrow_subgroups=false;
@@ -10034,12 +10352,12 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      xbg_wtrack_run_probe(probe.base);
 #endif
      {FILE *storage_marker=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-storage-cache").c_str(),"rb");
-      storage_cache::mode=rg_profile?1:0;
+      storage_cache::mode=(rg_profile || (!low_ram_compact && properties.vendorID!=0x8086))?1:0;
       if(storage_marker){const int request=fgetc(storage_marker);if(properties.vendorID==0x13b5 || properties.vendorID==0x5143)storage_cache::mode=request=='1'?1:request=='2'?2:0;fclose(storage_marker);}
       xbg_logf("NVN storage cache mode=%d",storage_cache::mode);}
-    xbg_dirty_enable((properties.vendorID==0x13b5 || properties.vendorID==0x5143) &&
+    xbg_dirty_enable((properties.vendorID!=0x8086) &&
                      (vcache::enabled || storage_cache::mode || resident_storage::enabled()));
-     xbg_logf("NVN host geometry tracker=%d",int((properties.vendorID==0x13b5 || properties.vendorID==0x5143) && vcache::enabled));
+     xbg_logf("NVN host geometry tracker=%d",int(properties.vendorID!=0x8086 && vcache::enabled));
      /* Android: no guest memory remapping probe. */
      {FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pipe-stats").c_str(),"rb");if(m){fclose(m);pstat_props=reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(cfg.device,"vkGetPipelineExecutablePropertiesKHR"));
        pstat_stats=reinterpret_cast<PFN_vkGetPipelineExecutableStatisticsKHR>(vkGetDeviceProcAddr(cfg.device,"vkGetPipelineExecutableStatisticsKHR"));pipe_stats=pstat_props && pstat_stats;}xbg_logf("NVN pipeline statistics=%d (marker gfx-pipe-stats)",int(pipe_stats));}
@@ -10215,7 +10533,7 @@ extern "C" void xbg_request_memory_trim(unsigned level){
     unsigned previous=memory_trim_requested.load();
     while(previous<level && !memory_trim_requested.compare_exchange_weak(previous,level)){}
 }
-extern "C" int xbg_game_shutdown(){gfx_drain();gfx_async_stop();std::lock_guard<std::recursive_mutex> lock(mutex);if(!initialized)return 0;timing_report("shutdown-partial");provenance_close("SHUTDOWN");resolve_pending();submit_slots(true);state_gfx_variant_mask=0;state_comp_variant_mask=0;save_pipeline_cache();pending_writebacks.clear();recent_indirect_batches.clear();pending_reports.clear();pending_events.clear();recording_events.clear();epochs.clear();VkResult r=vkQueueWaitIdle(cfg.queue);if(r!=VK_SUCCESS)return r;resident_storage::release("shutdown");xbg_dirty_enable(0);vcache::release();storage_cache::release();wtrack::release();destroy_slots();owned_pool_enabled=false;owned_pool_release();clear_pipeline_objects();cache_save_join();warm::shutdown();bright::shutdown();shutdown_rg16_proxy();clear_descriptor_caches();clear_render_pass_cache();images.clear();++images_epoch;for(auto &f:persistent_framebuffers)vkDestroyFramebuffer(cfg.device,f.second,nullptr);persistent_framebuffers.clear();image_index.clear();image_index_dirty=true;program_cache.clear();shaders.clear();textures.clear();texture_pool_cache=nullptr;samplers.clear();null_textures.clear();texture_pool_cache=nullptr;pools.clear();host_segments.clear();host_ranges.clear();host_bytes=0;cmd_range_lo=0;cmd_range_bytes=0;vkDestroyPipelineCache(cfg.device,pipeline_cache,nullptr);pipeline_cache=VK_NULL_HANDLE;vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(submit_sem_inited && cfg.device){for(unsigned i=0;i<kMaxSlots;i++){if(submit_semaphores[i]!=VK_NULL_HANDLE)vkDestroySemaphore(cfg.device,submit_semaphores[i],nullptr);submit_semaphores[i]=VK_NULL_HANDLE;submit_sem_signaled[i]=false;}submit_sem_inited=false;last_signal_sem=VK_NULL_HANDLE;last_signal_slot=-1;}push_descriptor_supported=false;max_push_descriptors=0;pfn_vkCmdPushDescriptorSetWithTemplateKHR=nullptr;initialized=false;return 0;}
+extern "C" int xbg_game_shutdown(){gfx_drain();gfx_async_stop();std::lock_guard<std::recursive_mutex> lock(mutex);performance_hint::reset();if(!initialized)return 0;timing_report("shutdown-partial");provenance_close("SHUTDOWN");resolve_pending();submit_slots(true);pending_texel_copy_barrier_cmd=VK_NULL_HANDLE;state_gfx_variant_mask=0;state_comp_variant_mask=0;save_pipeline_cache();pending_writebacks.clear();recent_indirect_batches.clear();pending_reports.clear();pending_events.clear();recording_events.clear();epochs.clear();VkResult r=vkQueueWaitIdle(cfg.queue);if(r!=VK_SUCCESS)return r;resident_storage::release("shutdown");xbg_dirty_enable(0);vcache::release();storage_cache::release();wtrack::release();destroy_slots();owned_pool_enabled=false;owned_pool_release();clear_pipeline_objects();cache_save_join();warm::shutdown();bright::shutdown();shutdown_rg16_proxy();clear_descriptor_caches();clear_render_pass_cache();images.clear();++images_epoch;for(auto &f:persistent_framebuffers)vkDestroyFramebuffer(cfg.device,f.second,nullptr);persistent_framebuffers.clear();image_index.clear();image_index_dirty=true;program_cache.clear();clear_program_front();shaders.clear();textures.clear();texture_pool_cache=nullptr;samplers.clear();null_textures.clear();texture_pool_cache=nullptr;pools.clear();host_segments.clear();host_ranges.clear();host_bytes=0;cmd_range_lo=0;cmd_range_bytes=0;vkDestroyPipelineCache(cfg.device,pipeline_cache,nullptr);pipeline_cache=VK_NULL_HANDLE;vkDestroyCommandPool(cfg.device,command_pool,nullptr);command_pool=VK_NULL_HANDLE;if(submit_sem_inited && cfg.device){for(unsigned i=0;i<kMaxSlots;i++){if(submit_semaphores[i]!=VK_NULL_HANDLE)vkDestroySemaphore(cfg.device,submit_semaphores[i],nullptr);submit_semaphores[i]=VK_NULL_HANDLE;submit_sem_signaled[i]=false;}submit_sem_inited=false;last_signal_sem=VK_NULL_HANDLE;last_signal_slot=-1;}push_descriptor_supported=false;max_push_descriptors=0;pfn_vkCmdPushDescriptorSetWithTemplateKHR=nullptr;initialized=false;return 0;}
 extern "C" void xbg_game_get_stats(xbg_game_stats *out){if(out)*out={stats.submissions.load(),stats.draws.load(),stats.dispatches.load(),stats.presents.load(),stats.shader_loads.load()};}
 extern "C" void xbg_game_frame_counters(xbg_frame_counters *out){if(out)*out={hud::pipelines.load(),hud::pipeline_ns.load(),hud::shaders.load(),hud::shader_ns.load(),hud::uploads.load(),hud::reuploads.load(),hud::upload_bytes.load(),hud::upload_ns.load()};}
 extern "C" void xbg_game_set_frame(uint64_t frame){hud::frame.store(frame,std::memory_order_relaxed);}
@@ -10271,6 +10589,7 @@ extern "C" void xbg_copy_commands(cmd_t *command,int count,const uint64_t *handl
 extern "C" void xbg_invoke_command_callback(cmd_t *c,size_t n){if(xbg_host_command_callback && xbg_host_command_callback(c,n))return;uint64_t args[]={uint64_t(c),NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY,n,uint64_t(c->cb_data)};if(cfg.invoke_guest)cfg.invoke_guest(cfg.userdata,reinterpret_cast<void*>(c->cb),args,4);else c->cb(reinterpret_cast<NVNcommandBuffer*>(c),NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY,n,c->cb_data);}
 static void xbg_submit_now(int n,const uint64_t *handles){std::lock_guard<std::recursive_mutex> lock(mutex);
     maintain_memory_pressure();
+    performance_hint::begin_work();
     fire_trace_tick();
     // Diagnostic: marker files/gfx-live-off holds space separated tokens; polled every 30 presents. Only ever switches things OFF
     // (never back on) so cached state stays consistent. tokens: bindcache imgcache descmemo dynpartial xmemo texelmemo wtrack
@@ -10691,6 +11010,15 @@ void scene_rt_dump_read(){
     if(wrote)++scene_rt_dumped;
 }
 
+extern "C" int64_t xbg_adpf_target_ns() {
+    int fps = s_selected_frame_rate.load();
+    if (fps == 0 && s_logged_target_fps >= 0) fps = s_logged_target_fps;
+    if (fps == 30) return 33333333;
+    if (fps == 40) return 25000000;
+    if (fps == 60) return 16666667;
+    return s_target_frame_ns ? int64_t(s_target_frame_ns) : 16666667;
+}
+
 static void xbg_present_texture_now(const win_t *window,const tex_t *texture){gfx_worker_cpu_update();std::lock_guard<std::recursive_mutex> lock(mutex);preflight_cpu_reads();{SiteScope site(SITE_PRESENT);cur_op=61;TimingRoot timing_root;CPU_SCOPE(Other);need(initialized&&cfg.present,"Game presentation callback not installed");uint64_t present_begin=timing_clock();Image &im=get_image(texture,false);need(im.gpu_written,"Game tried to present a texture never rendered");probe_present(im);
     if (honor_pipeline_diagnostics && !s_dump_done) {
         if (s_do_dump) {
@@ -10720,6 +11048,7 @@ static void xbg_present_texture_now(const win_t *window,const tex_t *texture){gf
         s_last_pres_log = stats.presents.load();
         xbg_logf("[snk-present] fr=%llu im=%p mem=%p %ux%u fmt=%d", (unsigned long long)s_last_pres_log, &im, texture->mem, im.width, im.height, (int)im.fmt);
     }Commands c;im.transition(c.command,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);fire_trace_present(im,c.command);c.finish();if(flame_diag_enabled)flame_diag_roi_record(im);scene_rt_dump_record();submit_slots(false);if(flame_diag_enabled||scene_rt_dump_enabled)gpu_sync(perf.sync_readback);if(flame_diag_enabled)flame_diag_roi_read();scene_rt_dump_read();
+    performance_hint::finish_work();
     memo_drain_retired();
     uint64_t pace_ns=xbg_frame_pace();int r;{CPU_SCOPE(Present);r=cfg.present(cfg.userdata,window->native,im.image,im.fmt,im.width,im.height,window->crop,window->interval);}if(r){static unsigned err_n=0;if(err_n++<10)xbg_logf("Game presentation dropped/warning: %d",r);}++stats.presents;if(flame_diag_enabled){fdiag_present=texture->serial;fdiag_present_mem=uint64_t(uintptr_t(texture->mem));
         uint64_t other_draw=0,other_inst=0,other_bind=0,other_zero=0;for(int i=2;i<flame_diag_keys;i++){other_draw+=fdiag_draws[i];other_inst+=fdiag_inst[i];other_bind+=fdiag_binds[i];other_zero+=fdiag_zero[i];}

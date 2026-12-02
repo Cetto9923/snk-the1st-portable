@@ -19,6 +19,7 @@ static inline int nvn_cover(const float (*v)[4], int n, int prim, int cull, int 
         if (v[k][3] != 1.0f || !(v[k][2] >= 0.0f && v[k][2] <= 1.0f) || !isfinite(v[k][0]) || !isfinite(v[k][1])) return 0;
     static const double C[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
     int ntri = prim == NVN_COVER_TRIANGLES ? n / 3 : n - 2;
+    unsigned seen_masks = 0;
     for (int k = 0; k < ntri; k++) {
         int i0 = prim == NVN_COVER_TRIANGLES ? 3 * k : k, i1 = i0 + 1, i2 = i0 + 2;
         if (prim == NVN_COVER_TRIANGLE_STRIP && (k & 1)) { int x = i1; i1 = i2; i2 = x; }
@@ -27,15 +28,19 @@ static inline int nvn_cover(const float (*v)[4], int n, int prim, int cull, int 
         if (d == 0) continue;
         int front = front_ccw ? d > 0 : d < 0;
         if ((cull == NVN_COVER_CULL_BACK && !front) || (cull == NVN_COVER_CULL_FRONT && front)) continue;
-        int in = 1;
-        for (int c = 0; c < 4 && in; c++) {
+        unsigned cmask = 0;
+        for (int c = 0; c < 4; c++) {
             const double *p = C[c];
             double e0 = (B[0] - A[0]) * (p[1] - A[1]) - (B[1] - A[1]) * (p[0] - A[0]);
             double e1 = (D[0] - B[0]) * (p[1] - B[1]) - (D[1] - B[1]) * (p[0] - B[0]);
             double e2 = (A[0] - D[0]) * (p[1] - D[1]) - (A[1] - D[1]) * (p[0] - D[0]);
-            in = d > 0 ? (e0 >= 0 && e1 >= 0 && e2 >= 0) : (e0 <= 0 && e1 <= 0 && e2 <= 0);
+            int in = d > 0 ? (e0 >= 0 && e1 >= 0 && e2 >= 0) : (e0 <= 0 && e1 <= 0 && e2 <= 0);
+            if (in) cmask |= (1u << c);
         }
-        if (in) return 1;
+        if (cmask == 15u) return 1;
+        seen_masks |= (1u << cmask);
+        if (((seen_masks & (1u << 7)) && (seen_masks & (1u << 14))) ||
+            ((seen_masks & (1u << 11)) && (seen_masks & (1u << 13)))) return 1;
     }
     return 0;
 }

@@ -12,6 +12,8 @@ struct XbgRasterFacts {
     int pos_input=-1;
     // Vertex: gl_Position.w ends as the constant 1.0 (otherwise it is component 3 of the same input).
     bool pos_w1=false;
+    // Vertex: gl_Position.z ends as the constant 0.0 (otherwise it is component 2 of the same input).
+    bool pos_z0=false;
     // Fragment: bit L set when an Output variable has Location L.
     uint32_t outputs=0;
     // Fragment: an Output variable is BuiltIn SampleMask.

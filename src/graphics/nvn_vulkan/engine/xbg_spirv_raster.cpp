@@ -17,10 +17,10 @@ enum : uint32_t {
     OpStore = 62, OpCopyMemory = 63, OpCopyMemorySized = 64, OpAccessChain = 65, OpInBoundsAccessChain = 66, OpDecorate = 71,
     OpMemberDecorate = 72, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCopyObject = 83, OpLabel = 248,
     DecBuiltIn = 11, DecLocation = 30, BuiltInPosition = 0, BuiltInClipDistance = 3, BuiltInCullDistance = 4,
-    BuiltInSampleMask = 20, StorageInput = 1, StorageOutput = 3,
+    BuiltInSampleMask = 20, StorageInput = 1, StorageOutput = 3, StorageFunction = 7,
 };
 // A value as the proof sees it: kind 1 = component comp of the input at location loc, 2 = the float constant 1.0,
-// 3 = the whole input vector at loc, 0 = anything else.
+// 3 = the whole input vector at loc, 4 = the float constant 0.0, 0 = anything else.
 struct Src { int kind = 0, loc = -1, comp = -1; };
 }
 
@@ -31,7 +31,7 @@ XbgRasterFacts xbg_spirv_raster_facts(const uint32_t *in, size_t n, uint32_t sta
     std::vector<int> loc(bound, -1), builtin(bound, -1), var_sc(bound, -1), var_type(bound, 0), ptr_pointee(bound, 0);
     std::vector<int> pos_member(bound, -1), clip_member(bound, 0);
     std::vector<int64_t> konst(bound, -1);
-    std::vector<uint8_t> one(bound, 0);
+    std::vector<uint8_t> one(bound, 0), zero(bound, 0);
     size_t first_func = 0, functions = 0;
     for (size_t i = 5; i < n;) {
         uint32_t wc = in[i] >> 16, op = in[i] & 0xffff;
@@ -43,7 +43,7 @@ XbgRasterFacts xbg_spirv_raster_facts(const uint32_t *in, size_t n, uint32_t sta
             if ((a[3] == BuiltInClipDistance || a[3] == BuiltInCullDistance) && a[1] < 32) clip_member[a[0]] |= 1 << a[1];
         }
         if (op == OpTypePointer && wc == 4 && a[0] < bound) ptr_pointee[a[0]] = int(a[2]);
-        if (op == OpConstant && wc == 4 && a[1] < bound) { konst[a[1]] = a[2]; if (a[2] == 0x3f800000u) one[a[1]] = 1; }
+        if (op == OpConstant && wc == 4 && a[1] < bound) { konst[a[1]] = a[2]; if (a[2] == 0x3f800000u) one[a[1]] = 1; if (a[2] == 0u || a[2] == 0x80000000u) zero[a[1]] = 1; }
         if (op == OpVariable && wc >= 4 && a[1] < bound && a[0] < bound) { var_sc[a[1]] = int(a[2]); var_type[a[1]] = ptr_pointee[a[0]]; }
         if (op == OpFunction) { ++functions; if (!first_func) first_func = i; }
         i += wc;
@@ -64,25 +64,28 @@ XbgRasterFacts xbg_spirv_raster_facts(const uint32_t *in, size_t n, uint32_t sta
         if (t && t < bound && pos_member[t] >= 0) { if (pvar >= 0) return f; pvar = int(v); pmem = pos_member[t]; cmask = clip_member[t]; }
     }
     if (pvar < 0 || functions != 1) return f;
-    std::vector<Src> src(bound);
+    std::vector<Src> src(bound), func_val(bound);
+    std::vector<uint8_t> func_var(bound, 0);
     std::vector<uint32_t> chain_base(bound, 0); std::vector<std::vector<uint32_t>> chain_idx(bound);
     std::vector<std::vector<uint32_t>> parts(bound);
-    auto value = [&](uint32_t id) { Src s; if (id < bound) { s = src[id]; if (one[id]) s.kind = 2; } return s; };
+    auto value = [&](uint32_t id) { Src s; if (id < bound) { s = src[id]; if (one[id]) s.kind = 2; else if (zero[id]) s.kind = 4; } return s; };
     Src comp[4];
     size_t labels = 0;
     for (size_t i = first_func; i < n;) {
         uint32_t wc = in[i] >> 16, op = in[i] & 0xffff; const uint32_t *a = in + i + 1;
         if (op == OpLabel && ++labels > 1) return f;
         if (op == OpFunctionCall || op == OpCopyMemory || op == OpCopyMemorySized) return f;
+        if (op == OpVariable && wc >= 4 && a[1] < bound && a[2] == StorageFunction) func_var[a[1]] = 1;
         if ((op == OpAccessChain || op == OpInBoundsAccessChain) && wc >= 4 && a[1] < bound) {
             uint32_t base = a[2]; std::vector<uint32_t> idx(a + 3, a + wc - 1);
             if (base < bound && chain_base[base]) { std::vector<uint32_t> pre = chain_idx[base]; pre.insert(pre.end(), idx.begin(), idx.end()); idx.swap(pre); base = chain_base[base]; }
             chain_base[a[1]] = base; chain_idx[a[1]] = idx;
         }
-        if (op == OpCopyObject && wc == 4 && a[1] < bound && a[2] < bound) { src[a[1]] = src[a[2]]; one[a[1]] = one[a[2]]; chain_base[a[1]] = chain_base[a[2]]; chain_idx[a[1]] = chain_idx[a[2]]; parts[a[1]] = parts[a[2]]; }
+        if (op == OpCopyObject && wc == 4 && a[1] < bound && a[2] < bound) { src[a[1]] = src[a[2]]; one[a[1]] = one[a[2]]; zero[a[1]] = zero[a[2]]; chain_base[a[1]] = chain_base[a[2]]; chain_idx[a[1]] = chain_idx[a[2]]; parts[a[1]] = parts[a[2]]; }
         if (op == OpLoad && wc >= 4 && a[1] < bound && a[2] < bound) {
             uint32_t p = a[2], base = chain_base[p] ? chain_base[p] : p;
-            if (base < bound && var_sc[base] == int(StorageInput) && loc[base] >= 0) {
+            if (func_var[p]) src[a[1]] = func_val[p];
+            else if (base < bound && var_sc[base] == int(StorageInput) && loc[base] >= 0) {
                 if (!chain_base[p]) src[a[1]] = Src{3, loc[base], -1};
                 else if (chain_idx[p].size() == 1 && chain_idx[p][0] < bound && konst[chain_idx[p][0]] >= 0 && konst[chain_idx[p][0]] < 4) src[a[1]] = Src{1, loc[base], int(konst[chain_idx[p][0]])};
             }
@@ -91,6 +94,7 @@ XbgRasterFacts xbg_spirv_raster_facts(const uint32_t *in, size_t n, uint32_t sta
         if (op == OpCompositeConstruct && wc >= 4 && a[1] < bound) parts[a[1]].assign(a + 2, a + wc - 1);
         if (op == OpStore && wc >= 3) {
             uint32_t p = a[0], v = a[1];
+            if (p < bound && func_var[p]) { func_val[p] = value(v); i += wc; continue; }
             uint32_t base = p < bound && chain_base[p] ? chain_base[p] : p;
             if (base < bound && clipvar[base]) return f;
             if (int(base) == pvar) {
@@ -116,7 +120,9 @@ XbgRasterFacts xbg_spirv_raster_facts(const uint32_t *in, size_t n, uint32_t sta
         i += wc;
     }
     int L = comp[0].loc;
-    for (int c = 0; c < 3; ++c) if (comp[c].kind != 1 || comp[c].loc != L || comp[c].comp != c) return f;
+    for (int c = 0; c < 2; ++c) if (comp[c].kind != 1 || comp[c].loc != L || comp[c].comp != c) return f;
+    if (comp[2].kind == 4) f.pos_z0 = true;
+    else if (!(comp[2].kind == 1 && comp[2].loc == L && comp[2].comp == 2)) return f;
     if (comp[3].kind == 2) f.pos_w1 = true;
     else if (!(comp[3].kind == 1 && comp[3].loc == L && comp[3].comp == 3)) return f;
     f.pos_input = L;

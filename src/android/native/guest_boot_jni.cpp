@@ -140,6 +140,8 @@ void* GuestThreadMain(void* opaque) {
     setenv("DM_GFX_QUAD_DERIVATIVES", "1", 1);
     setenv("DM_GFX_NAN_MINMAX", "1", 1);
     setenv("DM_GFX_NATIVE_BC", "1", 1);
+    setenv("DM_GFX_VCACHE", "1", 0);
+    setenv("DM_GFX_TEX_DIRTY", "1", 0);
     RedirectOutput(request->log_path);
     {
         std::string path = request->log_path;

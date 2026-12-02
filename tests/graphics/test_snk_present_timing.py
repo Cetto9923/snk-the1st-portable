@@ -158,7 +158,7 @@ int main(int argc, char **argv) {
 
     def test_actual_device_extension_negotiation_and_failure_fallback(self):
         source = SOURCE.read_text()
-        begin = source.index('    const char *device_extensions[5];')
+        begin = source.index('    const char *device_extensions[8];')
         end = source.index('    /* vkCreateDevice succeeded', begin)
         program = r'''
 #include <assert.h>

@@ -427,11 +427,12 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
     }
     if (core12_route) requested12.samplerMirrorClampToEdge=supported12.samplerMirrorClampToEdge;
     /* Extension names remain alive through vkCreateDevice. */
-    const char *device_extensions[5];
+    const char *device_extensions[8];
     VkBool32 mirror_extension_supported = VK_FALSE, mirror_extension_enabled = VK_FALSE;
     VkBool32 push_desc_supported = VK_FALSE, push_desc_enabled = VK_FALSE;
     VkBool32 display_timing_supported = VK_FALSE;
     VkBool32 fault_extension_supported = VK_FALSE;
+    VkBool32 load_store_op_none_supported = VK_FALSE;
     VkPhysicalDeviceFaultFeaturesEXT fault_features = {0};
     fault_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
     uint32_t extension_count = 0;
@@ -449,6 +450,7 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
                 if (!strcmp(available[e].extensionName,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) push_desc_supported=VK_TRUE;
                 if (!strcmp(available[e].extensionName,VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) fault_extension_supported=VK_TRUE;
                 if (!strcmp(available[e].extensionName,VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) display_timing_supported=VK_TRUE;
+                if (!strcmp(available[e].extensionName,"VK_EXT_load_store_op_none")) load_store_op_none_supported=VK_TRUE;
             }
 #ifdef FFRS_HAVE_SWAPPY
             if ((extension_result == VK_SUCCESS || extension_result == VK_INCOMPLETE)
@@ -467,6 +469,9 @@ static int nvn_vulkan_create(nvn_device_state *device, const void *builder) {
     if (push_desc_supported && physical_vendor != 0x13b5u) {
         device_extensions[device_info.enabledExtensionCount++]=VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
         push_desc_enabled=VK_TRUE;
+    }
+    if (load_store_op_none_supported) {
+        device_extensions[device_info.enabledExtensionCount++]="VK_EXT_load_store_op_none";
     }
     if (fault_extension_supported) {
         VkPhysicalDeviceFeatures2 fault_supported = {0};
