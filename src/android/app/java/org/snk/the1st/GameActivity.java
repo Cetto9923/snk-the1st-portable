@@ -60,7 +60,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
@@ -70,6 +69,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Scanner;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Game window form only.
@@ -973,9 +974,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             else if (i == 9) owner.toggleFpsOverlay();
             else if (i == 10) owner.rotateScreen();
             else if (i == 11) owner.openDisplaySettings();
-            else if (i == 12) owner.quickSlotSave();
-            else if (i == 13) owner.quickSlotLoad();
-            else editVisibility();
+            else if (i == 12) editVisibility();
+            else if (i == 13) owner.quickSlotSave();
+            else if (i == 14) owner.quickSlotLoad();
         }
 
         void activateSelectedMenuItem() {
@@ -2271,42 +2272,30 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         return q;
     }
 
+    private static final ExecutorService SAVE_TASKS = Executors.newSingleThreadExecutor();
+
     void quickSave() {
-        File root = guestSaveExportRoot;
-        File[] files = root == null ? null : root.listFiles();
-        if (files == null || files.length == 0) {
-            showFlowMessage("备份未完成", "还没有可备份的存档。请先在游戏内保存进度。");
+        final File root = guestSaveExportRoot;
+        if (root == null) {
+            showFlowMessage("备份未完成", "请先在游戏内保存进度。");
             return;
         }
-        File dest = nextSnapshotDir();
-        if (dest == null) {
-            showFlowMessage("备份未完成", "无法创建备份目录，请检查可用存储空间后重试。");
-            return;
-        }
-        int count = 0;
-        long bytes = 0, savedAt = 0;
-        try {
-            for (File f : files) {
-                if (!f.isFile()) continue;
-                if (f.getName().endsWith(".tmp") || f.getName().endsWith(".bak")) continue;
-                copyFile(f, new File(dest, f.getName()));
-                bytes += f.length();
-                savedAt = Math.max(savedAt, f.lastModified());
-                count++;
-            }
-            if (count == 0) throw new IOException("没有找到存档文件");
-            writeText(new File(dest, "meta.txt"), snapshotNote(dest));
-            File completed = new File(dest.getParentFile(), dest.getName().substring(".saving-".length()));
-            if (!dest.renameTo(completed)) throw new IOException("无法完成备份目录写入");
-            captureThumbnail(new File(completed, "thumb.png"));
-            showFlowMessage("存档已备份", "备份时间：" + timeStamp(completed.lastModified())
-                    + "\n最近存档写入：" + timeStamp(savedAt)
-                    + "\n共 " + count + " 个文件。\n\n需要恢复时，打开菜单中的“恢复备份”。");
-            Log.i(TAG, "quick save: " + completed.getName() + " " + count + " files " + bytes + " bytes");
-        } catch (Exception e) {
-            Log.w(TAG, "quick save failed: " + e.getMessage());
-            showFlowMessage("备份未完成", "本次备份未完成，请检查存储空间后重试。\n" + e.getMessage());
-        }
+        toast("正在备份存档…");
+        SAVE_TASKS.execute(() -> {
+            File dest = nextSnapshotDir();
+            SaveRestorer.Result result = SaveRestorer.snapshotFiles(root, dest);
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!result.ok()) {
+                    showFlowMessage("备份未完成", result.error);
+                    return;
+                }
+                captureThumbnail(new File(dest, "thumb.png"));
+                showFlowMessage("存档已备份", "备份时间：" + timeStamp(dest.lastModified())
+                        + "\n共 " + result.fileCount + " 个文件。\n\n需要恢复时，打开菜单中的“恢复备份”。");
+                Log.i(TAG, "quick save: " + dest.getName() + " " + result.fileCount + " files");
+            });
+        });
     }
 
     private File nextSnapshotDir() {
@@ -2321,12 +2310,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 catch (NumberFormatException ignored) { }
             }
         }
-        File target = new File(dir, String.format(Locale.ROOT, ".saving-save-%03d", n));
-        while (target.exists()) {
-            n++;
-            target = new File(dir, String.format(Locale.ROOT, ".saving-save-%03d", n));
-        }
-        return target.mkdirs() ? target : null;
+        return new File(dir, String.format(Locale.ROOT, "save-%03d", n));
     }
 
     private List<File> snapshots() {
@@ -2359,7 +2343,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private String quickSlotDescription(int slot) {
         File note = quickSlotMeta(slot);
-        if (note == null || !note.isFile()) return "（空）";
+        File dir = quickSlotDir(slot);
+        if (!SaveRestorer.hasRecoverableSnapshot(dir)) return "（空）";
+        if (note == null || !note.isFile()) return timeStamp(dir.lastModified());
         try (BufferedReader r = new BufferedReader(new InputStreamReader(
                 new FileInputStream(note), StandardCharsets.UTF_8))) {
             String first = r.readLine();
@@ -2378,21 +2364,21 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 .setNegativeButton("取消", null));
     }
 
-    /** 列表里除槽位外还带回滚点；末项始终是空的「回滚点」区。 */
+    /** 列表末项显示最近的可用回滚点。 */
     private String undoDescription() {
         File f = undoSlotDir(0);
-        if (f == null || !f.isDirectory()) return "（空）";
+        if (!SaveRestorer.hasRecoverableSnapshot(f)) return "（空）";
         return timeStamp(f.lastModified()) + "  读档/覆盖前自动保存";
     }
 
     void quickSlotLoad() {
-        boolean hasUndo = undoSlotDir(0) != null && undoSlotDir(0).isDirectory();
+        boolean hasUndo = SaveRestorer.hasRecoverableSnapshot(undoSlotDir(0));
         String[] names = new String[QUICK_SLOTS + (hasUndo ? 1 : 0)];
         boolean any = hasUndo;
         for (int i = 0; i < QUICK_SLOTS; i++) {
             names[i] = "存档槽 " + (i + 1) + "  " + quickSlotDescription(i);
             File dir = quickSlotDir(i);
-            any |= dir != null && dir.isDirectory();
+            any |= SaveRestorer.hasRecoverableSnapshot(dir);
         }
         if (hasUndo) names[QUICK_SLOTS] = "回滚点  " + undoDescription();
         if (!any) {
@@ -2416,43 +2402,19 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         return base == null ? null : new File(base, "undo-" + n);
     }
 
-    /** 把当前存档目录整份复制成下一个撤销点；失败只记日志，不阻止读档。 */
-    private void saveUndoSlot() {
-        File root = guestSaveExportRoot;
-        File base = quickSaveDir();
-        if (root == null || base == null || !root.isDirectory()) return;
-        File[] list = root.listFiles();
-        if (list == null || list.length == 0) return;
-        File target = undoSlotDir(0);
-        if (target == null) return;
-        try {
-            // 轮转：新内容要落到 undo-0，所以先把 0..18 依次挪到 1..19 腾出位置。
-            // Rotate upward so undo-0 is free for the new copy; undo-N is the Nth-most recent.
-            for (int n = UNDO_SLOTS - 1; n > 0; n--) {
-                File dst = undoSlotDir(n);
-                if (dst != null && dst.exists()) deleteTree(dst);
-                File src = undoSlotDir(n - 1);
-                if (src != null && src.exists()) src.renameTo(dst);
+    /** 保留最新回滚点，直到新副本校验完成并原子就位。 */
+    private void saveUndoSlot(File root) throws IOException {
+        if (!SaveRestorer.hasSnapshotData(root)) return;
+        for (int n = UNDO_SLOTS - 1; n > 0; n--) {
+            File source = undoSlotDir(n - 1);
+            if (source != null) SaveRestorer.recoverInterrupted(source);
+            if (source != null && source.isDirectory()) {
+                QuickSlot.requireSnapshot(source, undoSlotDir(n));
             }
-            File staging = new File(base, "undo-0.saving");
-            if (staging.exists()) deleteTree(staging);
-            if (!staging.mkdirs()) return;
-            int copied = 0;
-            for (File f : list) {
-                if (!f.isFile()) continue;
-                if (f.getName().endsWith(".tmp") || f.getName().endsWith(".bak")) continue;
-                copyFile(f, new File(staging, f.getName()));
-                copied++;
-            }
-            if (copied == 0) { deleteTree(staging); return; }
-            writeText(new File(staging, "meta.txt"), "读档前自动保存 " + timeStamp(System.currentTimeMillis()));
-            if (target.exists()) deleteTree(target);
-            if (!staging.renameTo(target)) Log.w(TAG, "undo slot staged but not moved");
-            else Log.i(TAG, "undo slot saved " + copied + " files");
-        } catch (Exception e) {
-            Log.w(TAG, "undo slot failed: " + e.getMessage());
         }
+        QuickSlot.requireSnapshot(root, undoSlotDir(0));
     }
+
     /** 槽位的存/读放在独立线程；任何失败只提示，不抛出。 */
     static final class QuickSlot {
         private QuickSlot() { }
@@ -2461,16 +2423,24 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
         static void restore(GameActivity owner, int slot) { run(owner, slot, false); }
 
+        static int requireSnapshot(File source, File target) throws IOException {
+            SaveRestorer.Result result = SaveRestorer.snapshotFiles(source, target);
+            if (!result.ok()) throw new IOException(result.error);
+            return result.fileCount;
+        }
+
         /** 把 undo-0 放回游戏存档位置。 */
         static void restoreUndo(GameActivity owner) {
             File dir = owner.undoSlotDir(0);
             File root = owner.guestSaveExportRootForSlot();
             owner.toast("正在恢复回滚点…");
-            new Thread(() -> {
+            SAVE_TASKS.execute(() -> {
                 String failure = null;
                 int files = 0;
                 try {
-                    if (dir == null || !dir.isDirectory()) throw new IOException("还没有回滚点");
+                    if (dir == null) throw new IOException("还没有回滚点");
+                    SaveRestorer.recoverInterrupted(dir);
+                    if (!dir.isDirectory()) throw new IOException("还没有回滚点");
                     if (root == null) throw new IOException("找不到存档目录");
                     SaveRestorer.Result result = SaveRestorer.restoreSnapshot(owner, dir, root);
                     if (result == null || !result.ok())
@@ -2482,16 +2452,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 final String problem = failure;
                 final int restored = files;
                 new Handler(Looper.getMainLooper()).post(() -> {
+                    if (owner.isFinishing() || owner.isDestroyed()) return;
                     if (problem != null) owner.showFlowMessage("回滚未完成", problem);
                     else owner.showFlowMessage("已回到读档前",
                             "已放回 " + restored + " 个文件。\n\n" + RELOAD_STEPS);
                 });
-            }, "snk-quick-undo").start();
+            });
         }
 
         private static void run(GameActivity owner, int slot, boolean saving) {
             owner.toast(saving ? "正在写入即时存档…" : "正在恢复即时存档…");
-            new Thread(() -> {
+            SAVE_TASKS.execute(() -> {
                 String failure = null;
                 int files = 0;
                 try {
@@ -2500,44 +2471,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     File meta = owner.quickSlotMeta(slot);
                     if (root == null || dir == null || meta == null)
                         throw new IOException("找不到存档目录");
+                    SaveRestorer.recoverInterrupted(dir);
                     if (saving) {
-                        File[] list = root.listFiles();
-                        if (list == null || list.length == 0)
-                            throw new IOException("还没有可记录的存档，请先在游戏内保存");
-                        owner.saveUndoSlot();
-                        File staging = new File(dir.getParentFile(), dir.getName() + ".saving");
-                        if (staging.exists()) deleteTree(staging);
-                        if (!staging.mkdirs()) throw new IOException("无法创建存档目录");
-                        for (File f : list) {
-                            if (!f.isFile()) continue;
-                            if (f.getName().endsWith(".tmp") || f.getName().endsWith(".bak")) continue;
-                            copyFile(f, new File(staging, f.getName()));
-                            files++;
-                        }
-                        if (files == 0) throw new IOException("没有找到存档文件");
-                        writeText(new File(staging, "meta.txt"),
-                                "即时存档 槽 " + (slot + 1) + " " + timeStamp(System.currentTimeMillis()));
-                        // 先换到旁边，新的就位后才删除旧内容；任何一步失败都把旧的放回去。
-                        // Never destroy the slot before the replacement is in place; keep rollback.
-                        File previous = new File(dir.getParentFile(), dir.getName() + ".previous");
-                        if (previous.exists()) deleteTree(previous);
-                        if (dir.exists()) {
-                            if (!dir.renameTo(previous)) {
-                                deleteTree(staging);
-                                throw new IOException("无法移动旧槽，原内容保留");
-                            }
-                        }
-                        if (!staging.renameTo(dir)) {
-                            if (previous.exists()) previous.renameTo(dir);
-                            throw new IOException("无法完成槽位写入，原内容已恢复");
-                        }
-                        if (previous.exists()) deleteTree(previous);
+                        if (dir.isDirectory()) owner.saveUndoSlot(root);
+                        files = requireSnapshot(root, dir);
                         writeText(meta, timeStamp(dir.lastModified()) + "  " + files + " 个文件");
                     } else {
                         if (!dir.isDirectory()) throw new IOException("这个槽位还没有即时存档");
-                        // 读档前把当前内容存成撤销点，否则多槽位实际就是覆盖原档。
-                        // Snapshot what is about to be replaced, so a restore is still reversible.
-                        owner.saveUndoSlot();
+                        owner.saveUndoSlot(root);
                         SaveRestorer.Result result =
                                 SaveRestorer.restoreSnapshot(owner, dir, root);
                         if (result == null || !result.ok())
@@ -2550,6 +2491,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 final String problem = failure;
                 final int restored = files;
                 new Handler(Looper.getMainLooper()).post(() -> {
+                    if (owner.isFinishing() || owner.isDestroyed()) return;
                     if (problem != null) {
                         Log.w(TAG, "quick slot " + (slot + 1) + (saving ? " save" : " load") + " failed: " + problem);
                         owner.showFlowMessage("即时存档未完成", problem);
@@ -2562,17 +2504,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                                 "已放回 " + restored + " 个存档文件。\n\n" + RELOAD_STEPS);
                     }
                 });
-            }, "snk-quick-slot").start();
-        }
-
-        /** 槽位目录与普通快照目录共用的删除。 */
-        private static void deleteTree(File dir) {
-            File[] kids = dir.listFiles();
-            if (kids != null) for (File f : kids) deleteTree(f);
-            dir.delete();
+            });
         }
     }
-
 
     void openSaveCards() {
         final List<File> snaps = snapshots();
@@ -2656,7 +2590,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return;
         }
         toast("正在恢复存档备份…");
-        new Thread(() -> {
+        SAVE_TASKS.execute(() -> {
             final SaveRestorer.Result result =
                     SaveRestorer.restoreSnapshot(GameActivity.this, snap, root);
             new Handler(Looper.getMainLooper()).post(() -> {
@@ -2671,7 +2605,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                             "旧存档未被替换。请检查存储空间和备份后重试。\n" + result.error);
                 }
             });
-        }, "snk-snapshot-restore").start();
+        });
     }
 
     private static final class SaveCardClick implements View.OnClickListener {
@@ -2691,25 +2625,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    private static void copyFile(File from, File to) throws IOException {
-        long size = from.length(), modified = from.lastModified();
-        File stage = File.createTempFile(".snk-copy-", ".tmp", to.getParentFile());
-        try {
-            try (InputStream in = new FileInputStream(from); FileOutputStream out = new FileOutputStream(stage)) {
-                byte[] buffer = new byte[65536];
-                int n;
-                while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
-                out.getFD().sync();
-            }
-            if (stage.length() != size || from.length() != size || from.lastModified() != modified)
-                throw new IOException("存档正在更新，请在游戏内保存完成后重试");
-            stage.setLastModified(modified);
-            if (!stage.renameTo(to)) throw new IOException("无法写入目标存档");
-        } finally {
-            if (stage.exists()) stage.delete();
-        }
-    }
-
     private static void deleteTree(File dir) {
         File[] kids = dir.listFiles();
         if (kids != null) for (File f : kids) deleteTree(f);
@@ -2724,10 +2639,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private static String timeStamp(long when) {
         return new SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(new Date(when));
-    }
-
-    private String snapshotNote(File dest) {
-        return "SNK the 1st snapshot " + dest.getName() + " " + timeStamp(dest.lastModified());
     }
 
     private static final String RELOAD_STEPS = "请在游戏系统菜单返回标题画面，然后选择读取存档即可生效。";

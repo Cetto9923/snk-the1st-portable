@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 final class SaveRestorer {
     private static final String TAG = "SNK-SaveRestore";
     private static final LinkOption NO_LINKS = LinkOption.NOFOLLOW_LINKS;
+    private enum Source { EXPORT, SNAPSHOT, LIVE }
 
     static final class Result {
         final File directory;
@@ -54,11 +55,28 @@ final class SaveRestorer {
     private SaveRestorer() {}
 
     static Result restoreFiles(File backupDir, File targetDir) {
-        return restoreFiles(backupDir, targetDir, false);
+        return restoreFiles(backupDir, targetDir, Source.EXPORT);
     }
 
     static Result restoreSnapshotFiles(File backupDir, File targetDir) {
-        return restoreFiles(backupDir, targetDir, true);
+        return restoreFiles(backupDir, targetDir, Source.SNAPSHOT);
+    }
+
+    static Result snapshotFiles(File saveRoot, File targetDir) {
+        return restoreFiles(saveRoot, targetDir, Source.LIVE);
+    }
+
+    static boolean hasSnapshotData(File saveRoot) throws IOException {
+        if (!Files.isDirectory(saveRoot.toPath(), NO_LINKS)) return false;
+        Map<String, Path> files = new TreeMap<>();
+        collect(saveRoot.toPath(), saveRoot.toPath(), files, Source.LIVE);
+        return !files.isEmpty();
+    }
+
+    static boolean hasRecoverableSnapshot(File directory) {
+        if (directory == null) return false;
+        Path target = directory.toPath();
+        return Files.isDirectory(target, NO_LINKS) || Files.isDirectory(previousPath(target), NO_LINKS);
     }
 
     static List<File> listBackupDirectories() {
@@ -111,7 +129,7 @@ final class SaveRestorer {
     }
 
     private static synchronized Result restoreFiles(File backupDir, File targetDir,
-                                       boolean skipSnapshotMetadata) {
+                                       Source kind) {
         if (backupDir == null || !backupDir.isDirectory())
             return new Result(backupDir, 0, 0, "备份目录不存在：" + backupDir);
         if (targetDir == null)
@@ -133,12 +151,11 @@ final class SaveRestorer {
 
             recoverInterrupted(target.toFile());
             staging = Files.createTempDirectory(parentPath, ".snk-restore-");
-            Map<String, byte[]> expected = collectAndVerify(
-                    source, staging, skipSnapshotMetadata);
+            Map<String, byte[]> expected = collectAndVerify(source, staging, kind);
             if (expected.isEmpty()) throw new IOException("备份目录中未发现可还原的文件");
 
             Map<String, Path> restored = new TreeMap<>();
-            collect(staging, staging, restored);
+            collect(staging, staging, restored, Source.EXPORT);
             if (!expected.keySet().equals(restored.keySet())) {
                 throw new IOException("临时恢复目录的文件列表与备份不一致");
             }
@@ -207,11 +224,10 @@ final class SaveRestorer {
     }
 
     private static Map<String, byte[]> collectAndVerify(Path source, Path staging,
-                                                        boolean skipSnapshotMetadata)
+                                                        Source kind)
             throws IOException, NoSuchAlgorithmException {
         Map<String, Path> files = new TreeMap<>();
-        collect(source, source, files, skipSnapshotMetadata);
-        if (files.containsKey("README.txt")) files.remove("README.txt");
+        collect(source, source, files, kind);
         Map<String, byte[]> expected = new TreeMap<>();
         for (Map.Entry<String, Path> entry : files.entrySet()) {
             Path copy = staging.resolve(entry.getKey());
@@ -220,7 +236,17 @@ final class SaveRestorer {
             expected.put(entry.getKey(), sha256(entry.getValue()));
         }
         Path manifest = source.resolve("README.txt");
-        if (!skipSnapshotMetadata && Files.isRegularFile(manifest, NO_LINKS)) {
+        if (kind == Source.LIVE) {
+            Map<String, Path> current = new TreeMap<>();
+            collect(source, source, current, kind);
+            if (!expected.keySet().equals(current.keySet()))
+                throw new IOException("存档列表正在更新，请保存完成后重试");
+            for (Map.Entry<String, Path> entry : current.entrySet()) {
+                if (!Arrays.equals(expected.get(entry.getKey()), sha256(entry.getValue())))
+                    throw new IOException("存档正在更新，请保存完成后重试");
+            }
+        }
+        if (kind == Source.EXPORT && Files.isRegularFile(manifest, NO_LINKS)) {
             List<String> lines = Files.readAllLines(manifest, StandardCharsets.UTF_8);
             if (lines.size() >= 2 && lines.get(0).equals("SNK the 1st save export")
                     && lines.get(1).equals("SHA-256")) {
@@ -241,16 +267,16 @@ final class SaveRestorer {
     }
 
     private static void collect(Path root, Path dir, Map<String, Path> files,
-                                boolean skipSnapshotMetadata) throws IOException {
+                                Source kind) throws IOException {
         try (java.nio.file.DirectoryStream<Path> children = Files.newDirectoryStream(dir)) {
             for (Path path : children) {
                 String name = path.getFileName().toString();
                 if (name.equals("README.txt")) continue;
-                if (skipSnapshotMetadata && (name.equals("meta.txt") || name.equals("thumb.png"))) {
-                    continue;
-                }
+                if (kind != Source.EXPORT && path.getParent().equals(root)
+                        && (name.equals("meta.txt") || name.equals("thumb.png"))) continue;
+                if (kind == Source.LIVE && (name.endsWith(".tmp") || name.endsWith(".bak"))) continue;
                 if (Files.isDirectory(path, NO_LINKS)) {
-                    collect(root, path, files, skipSnapshotMetadata);
+                    collect(root, path, files, kind);
                 }
                 else if (Files.isRegularFile(path, NO_LINKS)) {
                     files.put(root.relativize(path).toString(), path);
@@ -259,10 +285,6 @@ final class SaveRestorer {
                 }
             }
         }
-    }
-
-    private static void collect(Path root, Path dir, Map<String, Path> files) throws IOException {
-        collect(root, dir, files, false);
     }
 
     private static byte[] sha256(Path file) throws IOException, NoSuchAlgorithmException {

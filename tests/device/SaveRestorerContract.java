@@ -54,6 +54,22 @@ public final class SaveRestorerContract {
             expect(snapshot.error, null, "snapshot restore failed: " + snapshot.error);
             expect(read(target, "nested/save001.dat"), "replacement", "snapshot bytes");
 
+            File live = new File(temp, "codex-local-save");
+            File quickSlot = new File(temp, "slot-00");
+            write(live, "savedata/save000/data.dat", "first");
+            write(live, "savedata/save000/data.dat.tmp", "in-flight");
+            write(live, "savedata/save000/data.dat.bak", "previous");
+            SaveRestorer.Result captured = SaveRestorer.snapshotFiles(live, quickSlot);
+            expect(captured.error, null, "capture nested snapshot");
+            if (captured.fileCount != 1) throw new AssertionError("transient files captured");
+            expect(read(quickSlot, "savedata/save000/data.dat"), "first", "nested snapshot");
+            write(live, "savedata/save000/data.dat", "second");
+            expect(SaveRestorer.snapshotFiles(live, quickSlot).error, null, "overwrite snapshot");
+            expect(read(quickSlot, "savedata/save000/data.dat"), "second", "overwritten bytes");
+            expect(SaveRestorer.snapshotFiles(new File(temp, "missing"), quickSlot).ok() ? "ok" : null,
+                    null, "missing source accepted");
+            expect(read(quickSlot, "savedata/save000/data.dat"), "second", "failed snapshot lost slot");
+
             File rollback = new File(temp, ".snk-previous-" + target.getName());
             Files.move(target.toPath(), rollback.toPath());
             SaveRestorer.recoverInterrupted(target);

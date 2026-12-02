@@ -58,9 +58,12 @@ class InstantSaveContractTests(unittest.TestCase):
         self.assertEqual(len(fixed), 15, fixed)
         self.assertEqual(fixed.index("即时存档"), fixed.index("按键显示设置") + 1)
         self.assertEqual(fixed.index("即时读档"), fixed.index("即时存档") + 1)
-        for name, call in (("即时存档", "owner.quickSlotSave();"),
+        dispatch = self.text.split("private void activateMenuItem(int i) {", 1)[1].split(
+            "void activateSelectedMenuItem()", 1)[0]
+        for name, call in (("按键显示设置", "editVisibility();"),
+                           ("即时存档", "owner.quickSlotSave();"),
                            ("即时读档", "owner.quickSlotLoad();")):
-            self.assertIn(call, self.text, name)
+            self.assertIn(f"if (i == {fixed.index(name)}) {call}", dispatch, name)
 
     def test_restore_goes_through_the_proven_restorer(self):
         start = self.text.index("static final class QuickSlot")
