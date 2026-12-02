@@ -60,13 +60,19 @@ final class DeviceProfile {
         String id = override == null ? "" : override.trim().toLowerCase(Locale.ROOT);
         String device = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
         boolean honorGtPro = device.contains("rod2-w69");
+        // 2025 年常见的 1.5K / 2K 手机面板：Honor 90 Pro 2700x1224、小米 15 3200x1440、
+        // Pixel 9 Pro 2856x1280、三星 S25 2320x1080。游戏在长手机上的 16:9 内容区只有约 600-660dp 高，
+        // 与 1080p 平板相差一档，因此长屏手机默认按中等画质（720）而不是锁 30 帧的 540。
+        // 2025 panels are tall (Honor 90 Pro 2700x1224 ... Galaxy S25 2320x1080), so the 16:9 content is
+        // only ~600-660dp of the short edge either way; picking by density avoids guessing by pixel count.
+        boolean tallPhoneDisplay = displayShortEdge > 0 && displayShortEdge < 900;
         if (id.equals("rg477m")) return new DeviceProfile(id, 450, 30);
         if (id.equals("handheld_mid")) return new DeviceProfile(id, 540, 30);
         if (id.equals("tablet_sd8s"))
             return new DeviceProfile(id, honorGtPro ? 1080 : 900, 60, honorGtPro);
         if (id.equals("tablet_elite")) return new DeviceProfile(id, 900, 60);
         if (id.equals("odin_elite")) return new DeviceProfile(id, 900, 30);
-        if (id.equals("phone_mali")) return new DeviceProfile(id, 720, 30);
+        if (id.equals("phone_mali")) return new DeviceProfile(id, 720, tallPhoneDisplay ? 60 : 30);
         if (id.equals("phone_adreno") || id.equals("phone_sd8g3") || id.equals("phone_mali_high"))
             return new DeviceProfile(id, 900, 60);
 
@@ -94,7 +100,7 @@ final class DeviceProfile {
             return new DeviceProfile("phone_adreno", phoneHeight, 60);
         if (socMatchesFamily(chip, "sm8475") || socMatchesFamily(chip, "sm8450")
                 || socMatchesFamily(chip, "sm7675") || socMatchesFamily(chip, "sm7475"))
-            return new DeviceProfile("phone_adreno", 720, 30);
+            return new DeviceProfile("phone_adreno", 720, tallPhoneDisplay ? 60 : 30);
 
         if (chip.matches(".*\\bmt69[0-9]{2}([^0-9].*)?")
                 || chip.matches(".*\\bdimensity\\s*9[0-9]{3}([^0-9].*)?"))
@@ -102,7 +108,7 @@ final class DeviceProfile {
         if (chip.startsWith("mt68") || chip.startsWith("mt69") || chip.startsWith("dimensity")
                 || chip.startsWith("kirin"))
             return new DeviceProfile("phone_mali", 720, 30);
-        return new DeviceProfile("handheld_mid", 720, 30);
+        return new DeviceProfile("handheld_mid", 720, tallPhoneDisplay ? 60 : 30);
     }
 
     private static boolean socMatchesFamily(String chip, String family) {

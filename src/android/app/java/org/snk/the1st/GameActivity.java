@@ -564,7 +564,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private final RectF menuBtn = new RectF(), menuHitTarget = new RectF();
         private final RectF btnReset = new RectF(), btnDone = new RectF(), btnVisibility = new RectF(), btnSelectedVisibility = new RectF();
         private final RectF menuPanel = new RectF();
-        private final RectF[] menuItems = new RectF[13];
+        private final RectF[] menuItems = new RectF[15];
         private int lsId = -1, rsId = -1, menuId = -1;
         private int r3Id = -1, l3Id = -1;
         private float u, controlUnit, menuUnit, vw, vh, lsKx, lsKy, rsKx, rsKy;
@@ -973,6 +973,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             else if (i == 9) owner.toggleFpsOverlay();
             else if (i == 10) owner.rotateScreen();
             else if (i == 11) owner.openDisplaySettings();
+            else if (i == 12) owner.quickSlotSave();
+            else if (i == 13) owner.quickSlotLoad();
             else editVisibility();
         }
 
@@ -1203,7 +1205,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     owner.fpsVisible ? "关闭帧率显示" : "开启帧率显示",
                     "旋转屏幕180°",
                     "画质与帧率",
-                    "按键显示设置"
+                    "按键显示设置",
+                    "即时存档",
+                    "即时读档"
             };
             float baseStroke = line.getStrokeWidth();
             for (int i = 0; i < menuItems.length; i++) {
@@ -2337,7 +2341,138 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         return out;
     }
 
+    private File guestSaveExportRootForSlot() { return guestSaveExportRoot; }
+
     void quickLoad() { openSaveCards(); }
+
+    static final int QUICK_SLOTS = 5;
+
+    private File quickSlotDir(int slot) {
+        File base = quickSaveDir();
+        return base == null ? null : new File(base, String.format(Locale.ROOT, "slot-%02d", slot));
+    }
+
+    private File quickSlotMeta(int slot) {
+        File base = quickSaveDir();
+        return base == null ? null : new File(base, String.format(Locale.ROOT, "slot-%02d.meta", slot));
+    }
+
+    private String quickSlotDescription(int slot) {
+        File note = quickSlotMeta(slot);
+        if (note == null || !note.isFile()) return "（空）";
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                new FileInputStream(note), StandardCharsets.UTF_8))) {
+            String first = r.readLine();
+            if (first != null && !first.trim().isEmpty()) return first.trim();
+        } catch (Exception ignored) { }
+        return "（时间未知）";
+    }
+
+    void quickSlotSave() {
+        String[] names = new String[QUICK_SLOTS];
+        for (int i = 0; i < QUICK_SLOTS; i++)
+            names[i] = "存档槽 " + (i + 1) + "  " + quickSlotDescription(i);
+        new AlertDialog.Builder(this)
+                .setTitle("即时存档到")
+                .setItems(names, (dialog, which) -> QuickSlot.save(this, which))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    void quickSlotLoad() {
+        String[] names = new String[QUICK_SLOTS];
+        boolean any = false;
+        for (int i = 0; i < QUICK_SLOTS; i++) {
+            names[i] = "存档槽 " + (i + 1) + "  " + quickSlotDescription(i);
+            File dir = quickSlotDir(i);
+            any |= dir != null && dir.isDirectory();
+        }
+        if (!any) {
+            showFlowMessage("还没有即时存档", "请先在游戏内保存进度，再用菜单里的“即时存档”记下一个槽位。");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("从即时存档读档")
+                .setItems(names, (dialog, which) -> QuickSlot.restore(this, which))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 槽位的存/读放在独立线程；任何失败只提示，不抛出。 */
+    static final class QuickSlot {
+        private QuickSlot() { }
+
+        static void save(GameActivity owner, int slot) { run(owner, slot, true); }
+
+        static void restore(GameActivity owner, int slot) { run(owner, slot, false); }
+
+        private static void run(GameActivity owner, int slot, boolean saving) {
+            owner.toast(saving ? "正在写入即时存档…" : "正在恢复即时存档…");
+            new Thread(() -> {
+                String failure = null;
+                int files = 0;
+                try {
+                    File root = owner.guestSaveExportRootForSlot();
+                    File dir = owner.quickSlotDir(slot);
+                    File meta = owner.quickSlotMeta(slot);
+                    if (root == null || dir == null || meta == null)
+                        throw new IOException("找不到存档目录");
+                    if (saving) {
+                        File[] list = root.listFiles();
+                        if (list == null || list.length == 0)
+                            throw new IOException("还没有可记录的存档，请先在游戏内保存");
+                        File staging = new File(dir.getParentFile(), dir.getName() + ".saving");
+                        if (staging.exists()) deleteTree(staging);
+                        if (!staging.mkdirs()) throw new IOException("无法创建存档目录");
+                        for (File f : list) {
+                            if (!f.isFile()) continue;
+                            if (f.getName().endsWith(".tmp") || f.getName().endsWith(".bak")) continue;
+                            copyFile(f, new File(staging, f.getName()));
+                            files++;
+                        }
+                        if (files == 0) throw new IOException("没有找到存档文件");
+                        writeText(new File(staging, "meta.txt"),
+                                "即时存档 槽 " + (slot + 1) + " " + timeStamp(System.currentTimeMillis()));
+                        if (dir.exists()) deleteTree(dir);
+                        if (!staging.renameTo(dir)) throw new IOException("无法完成槽位写入");
+                        writeText(meta, timeStamp(dir.lastModified()) + "  " + files + " 个文件");
+                    } else {
+                        if (!dir.isDirectory()) throw new IOException("这个槽位还没有即时存档");
+                        SaveRestorer.Result result =
+                                SaveRestorer.restoreSnapshot(owner, dir, root);
+                        if (result == null || !result.ok())
+                            throw new IOException(result == null ? "无法恢复" : String.valueOf(result.error));
+                        files = result.fileCount;
+                    }
+                } catch (Exception e) {
+                    failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                }
+                final String problem = failure;
+                final int restored = files;
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    if (problem != null) {
+                        Log.w(TAG, "quick slot " + (slot + 1) + (saving ? " save" : " load") + " failed: " + problem);
+                        owner.showFlowMessage("即时存档未完成", problem);
+                    } else if (saving) {
+                        Log.i(TAG, "quick slot " + (slot + 1) + " saved " + restored + " files");
+                        owner.toast("已写入即时存档 槽 " + (slot + 1) + "（" + restored + " 个文件）");
+                    } else {
+                        Log.i(TAG, "quick slot " + (slot + 1) + " restored " + restored + " files");
+                        owner.showFlowMessage("即时存档已恢复",
+                                "已放回 " + restored + " 个存档文件。\n\n" + RELOAD_STEPS);
+                    }
+                });
+            }, "snk-quick-slot").start();
+        }
+
+        /** 槽位目录与普通快照目录共用的删除。 */
+        private static void deleteTree(File dir) {
+            File[] kids = dir.listFiles();
+            if (kids != null) for (File f : kids) deleteTree(f);
+            dir.delete();
+        }
+    }
+
 
     void openSaveCards() {
         final List<File> snaps = snapshots();
