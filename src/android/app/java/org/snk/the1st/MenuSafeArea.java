@@ -1,17 +1,12 @@
 package org.snk.the1st;
 
-/**
- * Pure geometry for the touch-pad launcher.
- *
- * The game view is 16:9. A narrow right-hand rail is reserved when the
- * letterbox is too short for the full 48dp hit target.
- */
+/** Centers the game independently of the overlay and places the menu inside system insets. */
 final class MenuSafeArea {
     static final float TOUCH_DP = 48f;
-    static final float VISIBLE_WIDTH_DP = 22f;
-    static final float VISIBLE_HEIGHT_DP = 32f;
-    static final float GAP_DP = 6f;
-    static final float MIN_RAIL_DP = 60f;
+    private static final float VISIBLE_WIDTH_DP = 32f;
+    private static final float VISIBLE_HEIGHT_DP = 28f;
+    private static final float GAP_DP = 6f;
+    private static final float CORNER_OFFSET_DP = 90f;
 
     private MenuSafeArea() {}
 
@@ -37,16 +32,13 @@ final class MenuSafeArea {
         final Rect visible;
         final Rect touch;
         final boolean menuVisible;
-        final boolean sideRail;
 
-        Placement(Rect content, Rect safeArea, Rect visible, Rect touch,
-                  boolean menuVisible, boolean sideRail) {
+        Placement(Rect content, Rect safeArea, Rect visible, Rect touch, boolean menuVisible) {
             this.content = content;
             this.safeArea = safeArea;
             this.visible = visible;
             this.touch = touch;
             this.menuVisible = menuVisible;
-            this.sideRail = sideRail;
         }
     }
 
@@ -61,101 +53,56 @@ final class MenuSafeArea {
         }
     }
 
-    static SafeInsets mapInsets(int left, int top, int right, int bottom,
-                                boolean reverseLandscape) {
+    static SafeInsets mapInsets(int left, int top, int right, int bottom, boolean reverseLandscape) {
         return reverseLandscape
                 ? new SafeInsets(right, bottom, left, top)
                 : new SafeInsets(left, top, right, bottom);
     }
 
-    static int requiredRailPx(float density, int mappedRightInset) {
-        if (!(density > 0f)) throw new IllegalArgumentException("density");
-        int rail = Math.round(Math.max(MIN_RAIL_DP * density,
-                mappedRightInset + TOUCH_DP * density + 2f * GAP_DP * density));
-        return Math.max(0, rail);
+    static int fitWidth(int width, int height) {
+        return (int)Math.min(width, (long)height * 16 / 9);
     }
 
-    static Placement place(int width, int height, float density, int railPx,
-                           int safeLeft, int safeTop, int safeRight, int safeBottom,
+    static int fitHeight(int fittedWidth) {
+        return (int)((long)fittedWidth * 9 / 16);
+    }
+
+    static Placement place(int width, int height, float density, SafeInsets insets,
                            boolean reverseLandscape) {
         if (width <= 0 || height <= 0) throw new IllegalArgumentException("viewport");
         if (!(density > 0f)) throw new IllegalArgumentException("density");
 
-        float touch = TOUCH_DP * density;
-        float visibleWidth = VISIBLE_WIDTH_DP * density;
-        float visibleHeight = VISIBLE_HEIGHT_DP * density;
-        float gap = GAP_DP * density;
-        int safeRail = Math.max(0, railPx);
-        float availableWidth = Math.max(0f, width - safeRail);
-        float contentWidth = Math.min(availableWidth, height * 16f / 9f);
-        float contentHeight = contentWidth * 9f / 16f;
-        float contentTop = (height - contentHeight) / 2f;
-        Rect content = new Rect(0f, contentTop, contentWidth, contentTop + contentHeight);
-        Rect safeArea = new Rect(Math.max(0, safeLeft), Math.max(0, safeTop),
-                width - Math.max(0, safeRight), height - Math.max(0, safeBottom));
+        int contentWidth = fitWidth(width, height);
+        int contentHeight = fitHeight(contentWidth);
+        int contentLeft = (width - contentWidth) / 2;
+        int contentTop = (height - contentHeight) / 2;
+        Rect content = new Rect(contentLeft, contentTop,
+                contentLeft + contentWidth, contentTop + contentHeight);
+        Rect safe = new Rect(Math.max(0, insets.left), Math.max(0, insets.top),
+                width - Math.max(0, insets.right), height - Math.max(0, insets.bottom));
 
-        float safeTopEdge = Math.max(0, safeTop) + gap;
-        float safeBottomEdge = height - Math.max(0, safeBottom) - gap;
-        boolean enoughVerticalSpace = safeBottomEdge - safeTopEdge >= touch;
-        float bottomBar = height - content.bottom;
-        boolean sideFits = safeRail >= touch + 2f * gap
-                && safeRail <= width / 6f;
-        // Prefer the bottom bar when the complete 48dp target and gaps fit.
-        // If the rail was already reserved from an earlier inset, the target
-        // may still use the bar provided it does not touch game content.
-        boolean bottomFits = safeRail == 0
-                && bottomBar >= touch + 2f * gap
-                && safeBottomEdge - touch >= content.bottom + gap;
-        if (!enoughVerticalSpace || (!sideFits && !bottomFits)) {
-            Rect hidden = new Rect(0f, 0f, 0f, 0f);
-            return new Placement(content, safeArea, hidden, hidden, false, false);
+        float halfTouch = TOUCH_DP * density / 2f;
+        float edge = GAP_DP * density + halfTouch;
+        float minX = safe.left + edge, maxX = safe.right - edge;
+        float minY = safe.top + edge, maxY = safe.bottom - edge;
+        if (minX > maxX || minY > maxY) {
+            Rect empty = new Rect(0f, 0f, 0f, 0f);
+            return new Placement(content, safe, empty, empty, false);
         }
 
-        float centerX;
-        float centerY;
-        if (bottomFits) {
-            // The system split control occupies the physical bottom-right
-            // corner. Place the logical bottom bar on the opposite edge.
-            centerX = reverseLandscape
-                    ? width - Math.max(0, safeRight) - gap - touch / 2f
-                    : Math.max(0, safeLeft) + gap + touch / 2f;
-            centerY = height - Math.max(0, safeBottom) - gap - touch / 2f;
-        } else {
-            centerX = width - Math.max(0, safeRight) - gap - touch / 2f;
-            centerY = height * 0.38f;
-        }
-        float minCenterY = safeTopEdge + touch / 2f;
-        float maxCenterY = safeBottomEdge - touch / 2f;
-        centerY = Math.max(minCenterY, Math.min(maxCenterY, centerY));
-
-        Rect touchRect = new Rect(centerX - touch / 2f, centerY - touch / 2f,
-                centerX + touch / 2f, centerY + touch / 2f);
-        Rect visibleRect = new Rect(centerX - visibleWidth / 2f,
-                centerY - visibleHeight / 2f,
-                centerX + visibleWidth / 2f,
-                centerY + visibleHeight / 2f);
-        boolean visible = touchRect.left >= Math.max(0, safeLeft) + gap
-                && touchRect.right <= width - Math.max(0, safeRight) - gap
-                && touchRect.top >= safeTopEdge
-                && touchRect.bottom <= safeBottomEdge;
-        if (touchRect.intersects(content) || visibleRect.intersects(content)
-                || !contains(safeArea, touchRect) || !contains(safeArea, visibleRect)) {
-            visible = false;
-        }
-        return new Placement(content, safeArea, visibleRect, touchRect, visible, !bottomFits);
+        // Keep the launcher near the physical top-left after the app rotates its root.
+        // Where the existing letterbox is shallow, the hit area reaches into the corner.
+        float offset = CORNER_OFFSET_DP * density;
+        float centerX = reverseLandscape ? Math.max(minX, maxX - offset) : Math.min(maxX, minX + offset);
+        float barCenter = reverseLandscape ? (content.bottom + safe.bottom) / 2f
+                : (safe.top + content.top) / 2f;
+        float centerY = Math.max(minY, Math.min(maxY, barCenter));
+        Rect visible = centered(centerX, centerY, VISIBLE_WIDTH_DP * density / 2f,
+                VISIBLE_HEIGHT_DP * density / 2f);
+        return new Placement(content, safe, visible, centered(centerX, centerY, halfTouch, halfTouch), true);
     }
 
-    static void requireClear(Rect content, Rect safeArea, Rect visible, Rect touch) {
-        if (visible.intersects(content) || touch.intersects(content)) {
-            throw new AssertionError("menu overlaps 16:9 game content");
-        }
-        if (!contains(safeArea, visible) || !contains(safeArea, touch)) {
-            throw new AssertionError("menu overlaps a system safe area");
-        }
-    }
-
-    private static boolean contains(Rect outer, Rect inner) {
-        return inner.left >= outer.left && inner.top >= outer.top
-                && inner.right <= outer.right && inner.bottom <= outer.bottom;
+    private static Rect centered(float x, float y, float halfWidth, float halfHeight) {
+        return new Rect(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight);
     }
 }

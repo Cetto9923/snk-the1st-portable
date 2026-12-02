@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class MenuSafeAreaTests(unittest.TestCase):
-    def test_target_and_visible_button_stay_outside_169_content(self):
+    def test_centered_game_and_safe_menu_across_viewports(self):
         source = ROOT / 'src/android/app/java/org/snk/the1st/MenuSafeArea.java'
         contract = ROOT / 'tests/device/MenuSafeAreaContract.java'
         with tempfile.TemporaryDirectory() as directory:
@@ -26,12 +26,10 @@ class MenuSafeAreaTests(unittest.TestCase):
     def test_production_touch_pad_calls_shared_contract(self):
         activity = (ROOT / 'src/android/app/java/org/snk/the1st/GameActivity.java').read_text()
         self.assertIn('MenuSafeArea.place(', activity)
-        self.assertIn('MenuSafeArea.requireClear(', activity)
-        self.assertIn('placement.content, placement.safeArea', activity)
-        self.assertIn('surfaceParams.rightMargin = menuRailPx;', activity)
-        self.assertIn('Gravity.START | Gravity.CENTER_VERTICAL', activity)
-        self.assertIn('int desiredRail = 0;', activity)
-        self.assertIn('desiredRail = fallbackRail;', activity)
+        self.assertIn('MenuSafeArea.fitWidth(availableWidth, availableHeight)', activity)
+        self.assertIn('Gravity.CENTER);', activity)
+        self.assertNotIn('surfaceParams.rightMargin', activity)
+        self.assertNotIn('updateMenuRail', activity)
 
 
 if __name__ == '__main__':

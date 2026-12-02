@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T09:06:13+08:00",
+  "updated_at": "2026-12-02T09:20:14+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "荣耀同机 USB 恢复校验用 /opt/anaconda3/bin/python3 .local/t97/sewer-light/verify-budget-original.py restore 45。424 条预热下 CPU/GPU 与每 32 帧计时复算用同目录 analyze-city-budget.py、analyze-city-perf-sampling.py。继续验证当前写回数据代际和复制范围，采 0c677b08882045e1 实际源纹理、采样器、视口及通道依赖。实体屏轻闪、连续原速和跨机型仍需验收。",
-      "checkpoint": "7812c5a v45 已固定 APK。v47 双诊断入口真机生成 ZIP 并进入荣耀分享页，原生库与 v45 同字节，主街实走 30.33 FPS。12 项主机回归与 22 包、存档、原前台核验通过。先按用户反馈去右栏与优化触控，之后继续帧预算及跨设备。"
+      "recovery": "荣耀同机 USB 的 v50 布局复测用 .local/t97/sewer-light/run-honor-touch-v2.py FieldBudgetHonorTouchFinal，恢复验证用同目录 verify-budget-original.py restore 50，基线 .local/t97/baselines/v50-honor-touch/。下一轮取证 v48 的绘制资源和持续 CPU 复制，分析用 analyze-city-targets.py FieldBudgetTargetsV2 和 analyze-city-budget.py。轻闪、原速长测和跨设备仍待验。",
+      "checkpoint": "26c06ec 一键 ZIP 两个真机入口通过。v50 荣耀去右栏、菜单左上、紧凑触控；实走出入城、主街、相机、180 度横屏、诊断入口和后台恢复通过。实际主街 30.22 FPS，14 项主机回归、22 包和档位核验通过。稳定 60 FPS、轻闪和跨设备待验。"
     }
   ],
   "blockers": [

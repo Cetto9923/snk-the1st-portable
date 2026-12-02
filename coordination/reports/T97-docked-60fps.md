@@ -1108,3 +1108,13 @@ v44 在荣耀实际启动日志中默认每 32 帧启用一次细粒度 CPU 计�
 荣耀 USB 真机以相同游戏 1.07、校正主模块、底座模式和 424 条清单实走。成功轮出城／回城 34.07／34.04 FPS，主街 30.33 FPS，P95 43.31 ms，最长 61.53 ms。较早一次主街 32.24 FPS，两个窗口未与 v45 做同热态回切，只用于路线冒烟。较早轮取不到 HONOR 日志中的菜单坐标，后续改为从实拍菜单定位，未改 APK。
 
 在游戏进程未启动时打开独立诊断页，以及实走后由游戏菜单打开诊断页，两个入口都只需点一次即生成 ZIP 并打开荣耀系统分享页。两份 ZIP 通过完整解包、CRC、条目、装机版本、设备信息和 Adreno 运行日志核查，分别 656,215／657,080 字节，各 6 个条目，无存档、游戏模块或密钥文件条目。未授权的 shell 访问 URI 被拒绝。取消分享后回到诊断页，从游戏菜单进入的测试以同一进程回到主街。系统文件选择器可打开与取消。未选择接收应用或发送。回归记录 `.local/t97/sewer-light/{FieldBudgetReportRetry-run.log,report-ui-cold,report-ui-menu}`。22 个包、档位和前台呈现已核验，原窗口亮度修正版继续前台。v47 保存在 `.local/t97/baselines/v47-city-report/`，后续仅隔离试验。稳定 60 FPS、轻闪与其它设备仍待验。
+
+### 12 月 2 日 · 荣耀全宽画面与紧凑触控
+
+荣耀 ROD2-W69 的 3000×1920 横屏原先为菜单预留右栏，旧画面约 2812×1581 且靠左。移除预留后以 3000×1687 居中等比呈现。实际 Vulkan 呈现仍记录 1920×1080。菜单用左上图标和 48dp 点击区，面板缩为居中的紧凑尺寸。平板默认采用按屏幕密度限幅的双摇杆及四键布局，兼顾系统手势和可见系统栏。历史自定义布局沿用其尺寸单位。紧凑默认以新格式保存后可在重启和尺寸变化时重新读取。
+
+首轮 v49 证明全宽、走动、右摇杆转镜、菜单、诊断入口、正反横屏以及同进程后台恢复。实拍同时看到右肩键与队伍头像相叠，最终 v50 将左右肩键上移。v50 隔离 APK `org.snk.the1st.t97light`，0.3-t97light-honor-touch-v2 / 50，荣耀装机 SHA-256 `cc0320301b5da569d3df21277246689d136b63fc5093f8164fafd2ba83eb659b`。v45、v47、v49、v50 的原生库逐字节一致，Build ID `99467331944509d4190f319fc57303b66d020913`。精确私有基点为 `61f7ab5`，依次应用 `source-city-nosampling.patch`、`source-city-report-only.patch` 和 `source-honor-touch-v2-only.patch`，最后补丁 SHA-256 `52b7d273ae88fbb8dd83a8a739883c130cceec24fa074c752ea52d9b36e8824f`。装机同签名保留数据。
+
+v50 保持游戏 1.07、校正主模块、底座模式 1、424 条预热与隔离档。真机触控出城／回城 34.19／36.31 FPS，主街 30.22 FPS、P95 42.30 ms、最长 57.44 ms，同窗口未录屏，只作布局实走验证。新布局的正常和反向横屏两侧在采样区域均有实景像素，旧版右侧对应区域全黑。用右摇杆实际改变镜头。左上菜单在正、反横屏均可点开，能进入独立诊断页并回到原游戏进程。正反横屏交替后回到正常方向，HOME 往返同 PID 继续呈现。最终截图确认肩键在队伍头像上方。14 项主机回归通过。脚本 `.local/t97/sewer-light/run-honor-touch-v2.py FieldBudgetHonorTouchFinal`，原始结果在同目录 `FieldBudgetHonorTouchFinal*`。
+
+v49、v50 测试后各三份隔离存档字节一致，横屏偏好按测试前字节恢复，原窗口亮度修正进程和 22 个包随存档核验通过。新 APK 及校验清单保存在 `.local/t97/baselines/v50-honor-touch/`。稳定 60 FPS、走动轻闪和其它设备仍待验证。性能通道分析继续参考最终幻想共鸣 L-182/L-183，按同热态、实际走势以及资源访问语义判断，深度读写优先取证后再选择 Vulkan 路径。[Android Vulkan 渲染通道设计](https://developer.android.com/ndk/guides/graphics/design-notes) · [Khronos 分块渲染实践](https://docs.vulkan.org/guide/latest/tile_based_rendering_best_practices.html)
