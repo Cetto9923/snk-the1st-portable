@@ -94,6 +94,36 @@
 - 同步安装说明、manifest、SHA256SUMS和交付索引中的实际路径及哈希。当前交付字段指向当前包，历史ZIP与历史验证记录单独标识。
 - 发布目录承担用户可安装文件与归档的交付，详细构建日志、调试截图、测试数据和源码快照归入项目 `.local/`，在接力记录中索引。
 
+## 常用命令与分领域规则
+
+本节是入口索引。细则在 `.cursor/rules/`，按文件路径自动生效；与本文件冲突时以本文件为准。
+
+```bash
+# 主机回归（提交前必跑）
+python3 -m unittest discover -s tests/graphics -q
+python3 -m unittest tests.device.test_profile_environment tests.device.test_snk_docked_boot \
+  tests.device.test_diagnostic_report tests.device.test_target_fps_marker \
+  tests.device.test_menu_safe_area tests.device.test_instant_save_contract -q
+
+# 隔离测试包（不覆盖正式包）
+python3 scripts/android/build_isolated_apk.py --package org.snk.the1st.t98goal \
+  --version-name 0.3-t98rNN --version-code NN --apk-name snk-the1st-0.3-t98rNN.apk \
+  --out .local/android-apk/t98rNN --shared-game-data
+
+# 正式包
+FFRS_APK_NAME=snk-the1st-<版本>-arm64.apk bash scripts/android/build_game_window_apk.sh
+```
+
+| 规则文件 | 适用路径 | 要点 |
+|---|---|---|
+| `.cursor/rules/compat-layer-failure.mdc` | `src/graphics/**` `src/runtime/**` | 设备能力缺失必须降级不能退出；丢像素的优化要有几何证明且默认关闭 |
+| `.cursor/rules/android-shell.mdc` | `src/android/**` | 用户数据先写新再删旧；机型选择用真实参数测；菜单三处同步 |
+| `.cursor/rules/testing-evidence.mdc` | `tests/**` | 测试要跑真实逻辑、要能失败，不靠源码字符串匹配 |
+
+真机测量前确认：设备已解锁、荣耀桌面/PC 模式已关闭（`settings get global is_hn_desktop_mode` 为 `0`）。桌面模式会把 `submit_cpu_ms` 从约 14 ms 推高到 90–150 ms，此前多轮帧率结论因此失真。
+
+> 已知结构问题：主仓 `AGENTS.md`（35 行，FC 工作区经软链接读取的就是它）与 T98 分支上的本文件（含上面的 RULES）已分叉，从 FC 打开项目的代理看不到 RULES 一节。集成 T98 时需由总控合并为一份。
+
 ## 经验记录
 
 本节保存已发生的事实及其验证范围。后续规则变更以新证据和用户指令更新，案例中的设备、地址及通过项均按当时条件理解。

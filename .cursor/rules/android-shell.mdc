@@ -1,0 +1,46 @@
+---
+description: Android 壳层的用户数据安全、线程与机型选择规则
+globs: src/android/**
+alwaysApply: false
+---
+
+# 用户数据：先写新的，再删旧的
+
+存档、备份、即时存档槽、`touch-pad.cfg` 都是用户数据。替换时任何一步失败，旧数据必须还在。
+`File.renameTo` 在 Android 上可能静默失败，不能当作原子操作。
+
+```java
+// ❌ 先删后换：改名失败就两头空
+if (dir.exists()) deleteTree(dir);
+if (!staging.renameTo(dir)) throw new IOException(...);
+
+// ✅ 旧的先挪开，新的就位后才删旧的；失败就把旧的挪回来
+Files.move(dir, old, ATOMIC_MOVE);
+try { Files.move(staging, dir, ATOMIC_MOVE); }
+catch (IOException e) { Files.move(old, dir, ATOMIC_MOVE); throw e; }
+deleteTree(old);
+```
+
+- 优先复用 `SaveRestorer` / `SaveExporter`：它们已经有中断恢复（`recoverInterrupted`）和逐文件 SHA-256 校验。
+- 复制存档前要确认游戏没在写档；`copyFile` 会检测大小/修改时间变化，但多文件之间不保证一致。
+- 配置格式变更要带版本号（如 `cfg-version`），旧文件不可迁移时保留新默认，不要崩。
+
+# 线程与生命周期
+
+- 文件 IO 放后台线程；UI 更新回主线程。
+- 后台线程不要长期持有 `GameActivity`；回调前检查 `isFinishing()` / `isDestroyed()`。
+- 同一类操作（如同一个存档槽）要串行化，连点不能并发写同一个临时目录。
+- 对话框统一用 `CheatMenu.showDialog(builder)`，否则手柄无法操作。
+
+# 机型/档位选择
+
+- `DeviceProfile.select` 的每条分支改动，都要在 `tests/device/DeviceProfileContract.java` 里用**真实参数**加一条断言：
+  `soc`、`Build.MODEL`、`smallestWidthDp`、`displayShortEdge`（物理短边像素）。
+- 注意单位：`displayShortEdge` 是**物理像素**。主流手机短边 1080–1440，平板 1600+；
+  用 `< 900` 判断"手机"会把几乎所有手机排除。按屏幕形态判断请用 dp。
+- 改默认帧率/分辨率前，在合同测试里写出目标机型预期结果，让测试先失败再修实现。
+
+# 菜单
+
+新增菜单项要同步三处：`labels` 数组、`menuItems` 尺寸、`activateMenuItem` 的分支。
+测试要验证"第 i 条文案调用第 i 个动作"，而不只是文案存在。

@@ -1,0 +1,37 @@
+---
+description: 测试与改动的可信度底线：契约测试怎么写才算数
+globs: tests/**
+alwaysApply: false
+---
+
+# 测试要验证行为，不是验证字符串存在
+
+源码字符串匹配（`assertIn("xxx", source)`）只能证明"代码里写了这几个字"。
+能跑的逻辑要真的跑：纯函数用 `c++`/`javac` 编译后执行，参考 `test_snk_subarea.py`、`test_menu_safe_area.py`。
+
+```python
+# ❌ 只证明写了这个表达式，不证明它对真实手机生效
+self.assertIn("tallPhoneDisplay ? 60 : 30", source)
+
+# ✅ 用真实机型参数跑一遍，断言结果
+DeviceProfile p = DeviceProfile.select("SM8475", "REP-AN00", 408, 1224, "");
+check(p.targetFps == 60, "Honor 90 Pro should default to 60");
+```
+
+# 断言要能失败
+
+- 写完新测试，先把实现改坏一次，确认测试会红。一直绿的测试没有证据力。
+- 测试失败时修实现，不要放宽断言。必须放宽时，在提交说明里写清为什么原断言是错的。
+- 不要用 `body or self.text` 这类兜底：切片找不到就退化成搜整个文件，断言永远成立。
+- 涉及边界的逻辑（尺寸、矩形、档位）要同时覆盖放行和拒绝路径。
+
+# 提交前必跑
+
+```bash
+python3 -m unittest discover -s tests/graphics -q
+python3 -m unittest tests.device.test_profile_environment tests.device.test_snk_docked_boot \
+  tests.device.test_diagnostic_report tests.device.test_target_fps_marker \
+  tests.device.test_menu_safe_area tests.device.test_instant_save_contract -q
+```
+
+`discover -s tests/device` 会报 4 个需要 `--classes`/`--elf` 参数的脚本错误，属于已知问题，不要当作新回归。

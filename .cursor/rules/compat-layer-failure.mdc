@@ -1,0 +1,41 @@
+---
+description: 兼容层的失败处理与设备能力差异（NVN→Vulkan / HLE）
+globs: src/graphics/**,src/runtime/**
+alwaysApply: false
+---
+
+# 能力差异不是程序错误
+
+`xbg_fatalf` / `need()` 只用于**不变式被破坏**（本项目自己的逻辑错、guest 给了非法参数）。
+宿主 GPU/驱动缺少某个能力（格式特性、扩展、尺寸上限）必须降级，不能退出。
+
+实例：Adreno 730 不支持 `R32G32_SFLOAT` 线性过滤，旧代码 `xbg_fatalf` → 退出码 70 → 用户看到闪退。
+
+```cpp
+// ❌ 能力缺失当致命错误
+if(!(fp.optimalTilingFeatures&LINEAR_BIT)) xbg_fatalf("linear filtering unsupported ...");
+
+// ✅ 先用等价路径，再降级；只记前 N 次日志
+if(!(fp.optimalTilingFeatures&LINEAR_BIT)){
+    static uint64_t n=0; if(n++<8) xbg_logf("... nearest fallback ...");
+    s.minFilter=s.magFilter=VK_FILTER_NEAREST;
+}
+```
+
+降级顺序：等价实现（着色器改写等）→ 保留原行为 → 画质降级。每一级都要有日志计数，且进诊断 ZIP。
+
+# 优化必须有证明，不能靠"这款游戏刚好如此"
+
+任何丢弃像素、跳过 LOAD、收缩 `renderArea` 的优化，必须由**几何证明**支撑（参考 `nvn_cover.h`）。
+只看 viewport/scissor 不够——内置绘制（如 `MaskedClear::encode` 用整张视口）会画到子矩形外。
+
+- 新优化默认关闭，用 `gfx-<名字>=1` 标记打开；真机 A/B 证明有收益且画面一致后才能默认开启。
+- 测不出收益的优化不默认开（它只带来风险）。
+- 每个绕过路径都要检查：普通 draw、折叠 clear、masked clear、独立 clear pass、`last_pass` 快路径。
+
+# 日志与错误文案
+
+- 改 `need()`/`xbg_fatalf` 的文案时，确认语义仍是"什么出了错"。
+  反例：`"Precise samples-passed query disabled"` 被改成 `"... supported"`，崩溃时会告诉用户相反的意思。
+- 高频路径的日志必须限次（`static` 计数），统计进 `NVN PERF`。
+- 不留死字段：声明了就要有写入和读取。
