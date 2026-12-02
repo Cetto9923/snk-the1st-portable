@@ -196,6 +196,8 @@ template<class F> void for_images_overlapping(uint64_t,uint64_t,F callback){
     if(image_alias){Image image;callback(image);}
 }
 void invalidate_cpu_range(uint64_t,uint64_t bytes,bool=true){invalidated=bytes;}
+namespace wbcopy { void copy(uint64_t dst,const void *src,size_t n){memcpy(reinterpret_cast<void*>(dst),src,n);} }
+namespace wbprepare { void prepare(uint64_t,size_t) {} }
 int nvn_dirty_since(const void *,size_t,uint64_t){return 0;}
 namespace xbg_resident_storage {
 constexpr uint64_t target_address=0x1000;

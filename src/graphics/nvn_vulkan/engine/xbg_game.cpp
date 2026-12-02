@@ -80,6 +80,9 @@ __attribute__((weak)) void nvn_bridge_get_stats(uint64_t *objects,uint64_t *rege
 __attribute__((weak)) int nvn_dirty_tracked(const void *addr,size_t len);
 __attribute__((weak)) void xbg_dirty_add(const void *addr,size_t len);
 __attribute__((weak)) void xbg_dirty_remove(const void *addr);
+__attribute__((weak)) int xbg_dirty_write_begin(void *addr,size_t len);
+__attribute__((weak)) void xbg_dirty_write_end(int lease);
+__attribute__((weak)) void xbg_wtrack_prepare(void *addr,size_t len);
 __attribute__((weak)) void nvn_dirty_protect(const void *addr,size_t len);
 __attribute__((weak)) uint64_t nvn_dirty_now(void);
 __attribute__((weak)) int nvn_dirty_since(const void *addr,size_t len,uint64_t stamp);
@@ -3394,6 +3397,26 @@ bool writeback_superseded(size_t i){
         [](uint64_t address,uint64_t bytes){return nvn_pool_flags(reinterpret_cast<const void*>(uintptr_t(address)),size_t(bytes));},
         [](uint64_t address,uint64_t bytes){bool image=false;for_images_overlapping(address,bytes,[&](Image &){image=true;});return image;});
 }
+// T100b: declare the writeback destination range to the page trackers before
+// copying. The destination guest pages are often write-protected by the
+// vertex/index cache, the storage cache or wtrack, so the original memcpy
+// faults once per page (SIGSEGV through ART's SignalChain) before the tracker
+// releases it. An explicit write lease marks the same pages dirty and writable
+// in one pass without the signal round-trip; the bytes, order and timing are
+// unchanged. Exact-device gated and marker opt-in (gfx-wb-prepare=1), default
+// off; any missing tracker simply keeps the original faulting copy.
+namespace wbprepare {
+bool enabled=false;
+void prepare(uint64_t address,size_t bytes){
+    if(!enabled || !address || !bytes)return;
+    void *p=reinterpret_cast<void*>(uintptr_t(address));
+    if(xbg_wtrack_prepare)xbg_wtrack_prepare(p,bytes);
+    if(xbg_dirty_write_begin && xbg_dirty_write_end){
+        int lease=xbg_dirty_write_begin(p,bytes);
+        xbg_dirty_write_end(lease);
+    }
+}
+}
 // Keep the full GPU view for descriptor reuse. Only the audited modified
 // prefix needs copying to the CPU once its producer has completed.
 void apply_writeback(PendingWriteback &write){
@@ -3419,6 +3442,7 @@ void apply_writeback(PendingWriteback &write){
             write.buffer.invalidate();
             resident_storage::release_if_owner(write.resident_owner,"resident_superseded");
             invalidate_cpu_range(write.addr,write.bytes,false);
+            wbprepare::prepare(write.addr,size_t(write.bytes));
             memcpy(reinterpret_cast<void*>(write.addr),write.buffer.mapped,size_t(write.bytes));
             writeback_bytes+=write.bytes;
             if(!resident_storage::publish(write))
@@ -3438,6 +3462,7 @@ void apply_writeback(PendingWriteback &write){
     read_range.size=size_t(bytes);
     read_range.invalidate();
     invalidate_cpu_range(write.addr,bytes,!write.resident_owner);
+    wbprepare::prepare(write.addr,size_t(bytes));
     memcpy(reinterpret_cast<void*>(write.addr),write.buffer.mapped,size_t(bytes));
     writeback_bytes+=bytes;
 }
@@ -10182,11 +10207,24 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     readback_chunk_pool_enabled=false;
     resident_storage::mode=0;
     resident_storage::exact_device=false;
+    wbprepare::enabled=false;
 #ifdef __ANDROID__
     readback_chunk_pool_enabled=std::strcmp(readback_model,"ROD2-W69")==0 &&
         properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
     resident_storage::exact_device=readback_chunk_pool_enabled;
     resident_storage::mode=resident_storage::exact_device?1:0;
+    // T100b cross-device gate: only the exact audited device identity may use the
+    // explicit writeback write lease, and only with an explicit marker.
+    wbprepare::enabled=false;
+    {
+        const std::string shader_dir=c->shader_directory?c->shader_directory:"";
+        const size_t slash=shader_dir.find_last_of('/');
+        const std::string files=slash==std::string::npos?shader_dir:shader_dir.substr(0,slash);
+        FILE *mode=fopen((files+"/gfx-wb-prepare").c_str(),"rb");
+        wbprepare::enabled=readback_chunk_pool_enabled && mode && fgetc(mode)=='1';
+        if(mode)fclose(mode);
+    }
+    xbg_logf("NVN writeback prepare=%d (exact device + marker gfx-wb-prepare=1)",int(wbprepare::enabled));
     if(!readback_chunk_pool_enabled && properties.vendorID!=0x8086){
         const auto rb_ram=xbg_memory_pressure::read_snapshot();
         if(!xbg_memory_pressure::general_compact_memory(rb_ram.total))readback_chunk_pool_enabled=true;

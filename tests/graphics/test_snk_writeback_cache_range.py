@@ -76,6 +76,8 @@ template<class F>static void for_images_overlapping(uint64_t,uint64_t,F callback
 static void invalidate_cpu_range(uint64_t address,uint64_t bytes,bool=true) {
     cpu_dirty_address=address;cpu_dirty_bytes=bytes;
 }
+namespace wbcopy { static void copy(uint64_t dst,const void *src,size_t n){memcpy(reinterpret_cast<void*>(dst),src,n);} }
+namespace wbprepare { static void prepare(uint64_t,size_t) {} }
 static int nvn_dirty_since(const void *,size_t,uint64_t) { return 0; }
 namespace xbg_resident_storage {
 static constexpr uint64_t target_address=0x1000;

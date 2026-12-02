@@ -65,6 +65,8 @@ template<class Callback>
 static void for_images_overlapping(uint64_t, uint64_t, Callback) {}
 struct Image {};
 static void invalidate_cpu_range(uint64_t, uint64_t, bool=true) {}
+namespace wbcopy { static void copy(uint64_t dst,const void *src,size_t n){memcpy(reinterpret_cast<void*>(dst),src,n);} }
+namespace wbprepare { static void prepare(uint64_t,size_t) {} }
 static bool writeback_superseded(size_t) { return false; }
 static void gpu_sync(int &) { assert(resolving_pending); fenced = true; }
 static void write_report(const PendingReport &) { assert(fenced); }
