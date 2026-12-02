@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "v59 恢复 .local/t97/sewer-light/cull-early-from-v50/restore.json，复算同目录 analyze-cull-early.py。下一轮用已有 Perfetto 时序及设备只读 gpubusy 重测同场景真实帧关键路径，能力在 honor-frame-timeline-capabilities.log。发布根目录 /Users/yuyan9923/GitHub/游戏发布包。60 FPS、实屏闪烁、原速长测和其他机型待验。",
-      "checkpoint": "a2c7f92 v58 跳过约 50 次/帧且呈现无收益。v59 荣耀真实三段各八帧，主街 2433 个驻留绘制仅 1 个零实例在准备前就绪，未开启产品路径。荣耀已恢复发布 v50、原档与机位。"
+      "recovery": "荣耀 v50 同路线采样 .local/t97/sewer-light/V50AlignedRepeatTrace/analysis.json 和 restore.json。复算 python3 .local/t97/sewer-light/analyze-timeline-v50.py V50AlignedRepeat。下一轮按相同缓存初态及带帧号的创建时间诊断城门尖峰，主街核对命令包、槽位和几何／照明带宽。发布根目录 /Users/yuyan9923/GitHub/游戏发布包。60 FPS、实屏闪烁、原速长测和其他机型待验。",
+      "checkpoint": "b6526d1 主剔除提前提交仅有 1 个主街零实例提前就绪。发布 v50 荣耀复跑主街实际呈现 29.40 FPS，图形线程每帧 CPU 运行中位 32.01 ms，Vulkan GPU 块 23.58–27.05 ms。两轮分别验证城门尖峰与持续吞吐，结束恢复原机位及三个档。未改 APK。"
     }
   ],
   "blockers": [
