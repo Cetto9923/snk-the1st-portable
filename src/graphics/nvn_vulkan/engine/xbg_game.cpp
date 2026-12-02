@@ -4947,15 +4947,20 @@ Shader *linear_sample_variant(Shader &base) {
         if (!id || record == table.end()) continue;
         Image &image = get_image(&record->second.texture, false);
         const view_t *view = record->second.has_view ? &record->second.view : nullptr;
+        // 宿主驱动可能不支持 32 位浮点格式的线性过滤（例如 Adreno 730 对 R32G32_SFLOAT）。
+        // 对这些格式，采样在着色器里被改写成手工双线性，采样器本身用最近点。
+        // A host driver may lack linear filtering for a 32-bit float format (Adreno 730 on R32G32_SFLOAT).
+        // For those, the sample is rewritten to manual bilinear in the shader and the sampler is nearest.
+        const VkFormat sampled_format = image.view_format(view, true);
         if (image.samples != VK_SAMPLE_COUNT_1_BIT ||
-            image.view_format(view, true) != VK_FORMAT_R32_SFLOAT ||
-            (format_properties(VK_FORMAT_R32_SFLOAT).optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+            (sampled_format != VK_FORMAT_R32_SFLOAT && sampled_format != VK_FORMAT_R32G32_SFLOAT) ||
+            (format_properties(sampled_format).optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
             continue;
         const samp_par parameters = sampler_parameters(binding, ns, handle);
         if (parameters.minf > 5 || !(parameters.minf & 1) || parameters.magf != 1 ||
             parameters.cmp_mode || parameters.aniso != 1 || !(parameters.lod_min <= 0) || !(parameters.lod_max >= 0))
             continue;
-        formats.push_back({binding.binding, VK_FORMAT_R32_SFLOAT});
+        formats.push_back({binding.binding, sampled_format});
     }
     if (formats.empty()) return &base;
     std::sort(formats.begin(), formats.end());
@@ -4965,13 +4970,21 @@ Shader *linear_sample_variant(Shader &base) {
     std::vector<uint32_t> bindings;
     for (const auto &entry : formats) {
         if (identity.back() != ':') identity += ',';
-        identity += std::to_string(entry.first) + "_100";
+        identity += std::to_string(entry.first) + "_" + std::to_string(uint32_t(entry.second));
         bindings.push_back(entry.first);
     }
     need(identity.size() <= 256, "Float32 linear sampling identity exceeds recipe limit");
     std::vector<uint32_t> words = base.module_words;
     if (words.empty()) need(base.linear_sample_source.unpack(words), "Cannot restore float32 sampling source");
-    need(xbg_spirv_linear_sample(words, bindings), "Float32 linear sampling source changed shape");
+    // 改写不成立时退回原着色器（采样器随后降级为最近点），不让兼容性差异变成崩溃。
+    // When the rewrite does not hold, keep the original shader (its sampler then degrades to nearest);
+    // a driver difference must not become a crash.
+    if (!xbg_spirv_linear_sample(words, bindings)) {
+        static unsigned rewrite_failures = 0;
+        if (rewrite_failures++ < 8)
+            xbg_logf("NVN float32 linear sample rewrite declined identity=%s bindings=%zu", base.identity.c_str(), bindings.size());
+        return &base;
+    }
     auto variant = std::make_unique<Shader>();
     variant->key = base.key; variant->identity = identity; variant->stage = base.stage;
     variant->bindings = base.bindings; variant->inputs = base.inputs; variant->input_classes = base.input_classes;
@@ -5951,7 +5964,20 @@ VkSampler sampler_slow(const samp_par &p,Image &im,VkFormat viewed,bool integer_
     VkSamplerCreateInfo s{};int result=xbg_sampler_from_nvn(&input,&limits,&s);
     if(result)xbg_fatalf("NVN sampler %s result=%d min=%u mag=%u wrap=%u/%u/%u lod=%g/%g bias=%g aniso=%g compare=%u/%u border=%g,%g,%g,%g texture=%llu format=%#x vk=%u mirrorEnabled=%u",xbg_sampler_error(result),result,p.minf,p.magf,p.ws,p.wt,p.wr,p.lod_min,p.lod_max,p.lod_bias,p.aniso,p.cmp_mode,p.cmp_func,p.border[0],p.border[1],p.border[2],p.border[3],(unsigned long long)im.source.serial,im.source.d.format,unsigned(viewed),sampler_mirror_clamp_enabled);
     const VkFormatProperties &fp=format_properties(viewed);
-    if((s.minFilter==VK_FILTER_LINEAR || s.magFilter==VK_FILTER_LINEAR) && !(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))xbg_fatalf("NVN sampler linear filtering unsupported min=%u mag=%u compare=%u/%u format=%#x vk=%u optimalFeatures=%#x texture=%llu",p.minf,p.magf,p.cmp_mode,p.cmp_func,im.source.d.format,unsigned(viewed),fp.optimalTilingFeatures,(unsigned long long)im.source.serial);
+    // 某些驱动不支持特定 32 位浮点格式的线性过滤（Adreno 730 的 R32G32_SFLOAT 就是一例）。
+    // 优先由线性的着色器改写（linear_sample_variant，filter_independent）承担；走到这里说明改写没能
+    // 覆盖这次采样，此时降级为最近点而不是中止进程——画质略降好过闪退。
+    // Some drivers lack linear filtering for a 32-bit float format (Adreno 730 on R32G32_SFLOAT).
+    // The shader rewrite (linear_sample_variant via filter_independent) normally covers it; reaching
+    // here means it did not, so fall back to nearest rather than aborting: a slightly harder edge beats a crash.
+    if((s.minFilter==VK_FILTER_LINEAR || s.magFilter==VK_FILTER_LINEAR) && !(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)){
+        static uint64_t no_linear_samples=0;
+        if(no_linear_samples++<8)
+            xbg_logf("NVN sampler linear filtering missing: nearest fallback min=%u mag=%u compare=%u/%u format=%#x vk=%u optimalFeatures=%#x texture=%llu",
+                p.minf,p.magf,p.cmp_mode,p.cmp_func,im.source.d.format,unsigned(viewed),fp.optimalTilingFeatures,(unsigned long long)im.source.serial);
+        s.minFilter=VK_FILTER_NEAREST;s.magFilter=VK_FILTER_NEAREST;s.anisotropyEnable=VK_FALSE;s.maxAnisotropy=1;
+        if(s.mipmapMode==VK_SAMPLER_MIPMAP_MODE_LINEAR)s.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    }
     need(s.pNext==nullptr,"Unexpected sampler extension chain");
     auto bits=[](float f){uint32_t u;memcpy(&u,&f,4);return u;};
     std::array<uint32_t,16> key{s.flags,uint32_t(s.magFilter),uint32_t(s.minFilter),uint32_t(s.mipmapMode),uint32_t(s.addressModeU),uint32_t(s.addressModeV),uint32_t(s.addressModeW),bits(s.mipLodBias),s.anisotropyEnable,bits(s.maxAnisotropy),s.compareEnable,uint32_t(s.compareOp),bits(s.minLod),bits(s.maxLod),uint32_t(s.borderColor),s.unnormalizedCoordinates};
