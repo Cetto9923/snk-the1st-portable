@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T08:10:52+08:00",
+  "updated_at": "2026-12-02T08:51:05+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 的 v43 主街数据用 /opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-city-generation.py FieldLateOff FieldLateOn FieldLateReturn 复算。v44 诊断复算同目录 analyze-city-pipelines.py，恢复隔离版本核对用 restore-city-generation.py 44。424 只作隔离新参照。继续实际 CPU 排他热点和 GPU 通道复采，优先确认全屏链及高片元材质的真正毫秒成本，再核对 11 MiB 与更大数据的多消费者寿命。实体屏轻闪、连续运动和跨机型仍需验收。",
-      "checkpoint": "8234b13 后验证 v43 的 422／424／422；主街35.15／35.68／35.44 FPS，最长61.19／44.60／59.92 ms。v44 精确证明两条驱动创建12.96／20.39 ms移至预热，荣耀无宿主指针导入。五轮存档和缓存、原前台及22包恢复通过。424保持隔离，稳定60 FPS、轻闪和跨设备待验。"
+      "recovery": "荣耀同机 USB 恢复校验用 /opt/anaconda3/bin/python3 .local/t97/sewer-light/verify-budget-original.py restore 45。424 条预热下 CPU/GPU 与每 32 帧计时复算用同目录 analyze-city-budget.py、analyze-city-perf-sampling.py。继续验证当前写回数据代际和复制范围，采 0c677b08882045e1 实际源纹理、采样器、视口及通道依赖。实体屏轻闪、连续原速和跨机型仍需验收。",
+      "checkpoint": "78c225b 后，荣耀确认每 32 帧诊断计时增加约 1.9 ms；v45 Android 默认关闭，仍可显式启用。底座主街实走 35.27 FPS、P95 32.57 ms，配对残差 +0.07 ms。基准 CPU 提交 26.07 ms、GPU 19.85 ms，10 项主机回归、原前台及 22 包存档恢复校验通过。稳定 60 FPS、轻闪和跨设备待验。"
     }
   ],
   "blockers": [

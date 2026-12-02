@@ -10,6 +10,34 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ProfileEnvironment(unittest.TestCase):
+    def test_renderer_scope_sampling_preserves_explicit_opt_in(self):
+        source = (ROOT / 'src/android/native/guest_boot_jni.cpp').read_text()
+        start = source.index('    setenv("DM_GFX_COMPLETION_WAIT"')
+        end = source.index('    RedirectOutput(request->log_path);', start)
+        fixture = r'''
+#include <cassert>
+#include <cstdlib>
+#include <cstring>
+static void apply_boot_defaults() {
+''' + source[start:end] + r'''
+}
+int main() {
+    unsetenv("DM_GFX_PERF_SAMPLE");
+    apply_boot_defaults();
+    const char *value = getenv("DM_GFX_PERF_SAMPLE");
+    assert(value && strcmp(value, "0") == 0);
+    setenv("DM_GFX_PERF_SAMPLE", "32", 1);
+    apply_boot_defaults();
+    assert(strcmp(getenv("DM_GFX_PERF_SAMPLE"), "32") == 0);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'sampling.cpp').write_text(fixture)
+            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                            str(path / 'sampling.cpp'), '-o', str(path / 'sampling')], check=True)
+            subprocess.run([str(path / 'sampling')], check=True)
+
     def test_honor_1080p_presentation_preserves_guest_resolution(self):
         source = ROOT / 'src/android/app/java/org/snk/the1st/DeviceProfile.java'
         fixture = '''

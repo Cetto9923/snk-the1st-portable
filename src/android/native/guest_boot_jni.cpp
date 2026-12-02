@@ -134,6 +134,8 @@ void* GuestThreadMain(void* opaque) {
     setenv("DM_GFX_NOLOAD", "1", 1);
     setenv("DM_GFX_PIPE_MEMO", "1", 1);
     setenv("DM_GFX_CLEAR_OVERWRITE", "1", 1);
+    // Keep renderer scope timing opt-in through the existing environment or marker.
+    setenv("DM_GFX_PERF_SAMPLE", "0", 0);
     setenv("DM_GFX_WARP32", "1", 1);
     setenv("DM_GFX_QUAD_DERIVATIVES", "1", 1);
     setenv("DM_GFX_NAN_MINMAX", "1", 1);
