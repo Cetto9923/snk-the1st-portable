@@ -1161,3 +1161,28 @@ v52 隔离审计以 v51 的 Java 布局和私有生产原生基点为基础。AP
 首战使用备份的隔离剧情档，按虚拟按键进入、接近敌人、击打并实景核对战后对白。前两次自动导航在标题画面因模板错配退出，均恢复 v50、原机位、三个隔离档、活动缓存及 22 个安装包。第三次改用荣耀实拍的 Continue 标题菜单模板，完成战斗，运行与复算退出 0。首战窗口尚未观察到这个确切着色器的非零启用标志。
 
 复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-particle-spv.py` 及同目录 `analyze-particle-input.py FieldParticleInputAudit SewerParticleInputThird`。真实路由记录 `FieldParticleInputAudit-run.log` 和 `SewerParticleInputThird-run.log`，最终 v53 对照的恢复凭据位于 `particle-battle-third-from-v50/restore.json`。发布 v50 对应的原进程机位和三个档位已逐项校验。本轮未执行实体屏轻闪验收。
+
+### 12 月 2 日 · 粒子空派发同包开关回切
+
+隔离 v54 在 v53 私有源码上加 `particle-idle-v54.diff`，补丁 SHA-256 `03f77f2f0b19a94164cc69946cfc93b0db1c2e1cb807dcfac68a61ac7da3ff95`，APK SHA-256 `670bf529557f482df5750dcf0eebd1558fe09870a2de7432d43e85d25e707d5e`，原生 Build ID `72c38dbc132661fdac4b982eace7daa9abb118fd`。默认关闭。启用时仅对原模块指纹一致、直接派发、布局与长度一致、CPU 读取可用且每个实际行启用字均为零的输入跳过描述符与派发。保持通道关闭和相邻工作顺序。任一启用字非零、存在重叠的待完成 GPU 写入、形状不同、间接派发或诊断进行时走原计算路径。主机直接抽取试验函数测试 64 种单行非零及其它回退条件，14 项相关原有图形与设备检查通过。战斗 v53 测试覆盖首战实景，v54 自然出现非零标志的战斗帧及其它设备未测。
+
+同一个 v54 APK 在荣耀 USB 以关闭／开启／回切各独立冷启动，同校正 1.07、底座模式 1、424 条预热和 8 秒出城、8 秒回城、12 秒主街固定输入，无录屏。在开启轮原生日志中确认至少 2,520 次空派发跳过，其中主街按 120 帧滚动打印匹配。测试后回装 v50，逐项校对原前台机位、三个隔离档、两个活动缓存的恢复以及 22 个装机包。真机脚本与最终复算退出 0。
+
+| 主街 | 关闭 | 开启 | 回切 |
+| --- | ---: | ---: | ---: |
+| 游戏独立工作帧 FPS | 30.49 | 31.06 | 30.83 |
+| 游戏帧间隔 P95／最长（ms） | 41.90／60.28 | 43.32／53.88 | 41.30／55.02 |
+| SurfaceFlinger 呈现 FPS／P95（ms） | 30.48／49.89 | 31.04／49.89 | 30.82／49.89 |
+| 完整块退休写回中位（MiB/帧） | 30.85 | 27.10 | 30.80 |
+| 完整块退休写回处理中位（ms/帧） | 2.52 | 2.51 | 2.57 |
+| 完整块 CPU 提交／GPU（ms） | 28.16／27.72 | 28.37／26.81 | 28.22／27.65 |
+| 主街起止温控 | 2→3 | 2→2 | 2→2 |
+| 最低内部渲染尺寸 | 1472×828 | 1376×774 | 1440×810 |
+
+开启轮 SurfaceFlinger 采样头报告 8.33 和 16.67 ms 两种周期。复算统一使用去重的实际呈现时间戳，三轮均覆盖超过 92% 的实测窗。主街写回减少约 3.7 MiB/帧，实际呈现 P95 无改善，开启轮内部视口也降得更深。现有窗口无法确认稳定整帧收益，v54 留作隔离候选，v50 作为用户可复测基线。复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-particle-idle-ab.py`。测试输出 `FieldParticleIdleAB-run.log`、`FieldParticleIdleAB-results.json`、`particle-idle-ab-from-v50/restore.json`。
+
+#### 后续持续帧预算
+
+关闭轮主街工作窗内的原始计数从 frame 2885 的 328,800 次增长到 frame 3251 的 504,000 次，现有 `drawCount=1` 驻留索引间接路径约 479 次实际提交/帧。v50 恢复后用只读 NDK 探针在同台 Adreno 735 确认核心 `multiDrawIndirect=1`、`drawIndirectFirstInstance=1` 和 `maxDrawIndirectCount=4294967295`，探针未创建逻辑设备和绘制。构建、设备二进制哈希与退出 0 保存在同目录 `probe-indirect-draw.*`。
+
+Khronos 官方样例依赖相同的绑定状态及设备驻留的参数缓冲。项目下一步先统计相邻真实绘制中管线、描述符、顶点／索引、附件、顺序与间接参数连续性完全一致的批次，并排除依赖 DrawIndex 的着色器，再决定是否能合并。继续采用最终幻想共鸣 L-182/L-183 的同温、同输入、独立工作帧与实际呈现验收。持续 GPU 时间仍高于 16.67 ms，几何与光照也须单独继续归因。底座稳定 60 FPS、实屏轻闪及其他机型尚待验收。[Khronos GPU Rendering and Multi-Draw Indirect](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html)

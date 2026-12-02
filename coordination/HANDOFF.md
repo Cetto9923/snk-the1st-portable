@@ -2039,3 +2039,5 @@ T97 荣耀洛连特完成 v48 深度通道与 v52 粒子缓冲两轮真机取证
 T97 荣耀实测 v50 已按实际 versionName 与兼容版本码归档到游戏发布目录的 `历史版本与独立补丁包/旧版安装包/0.3-t97light-honor-touch-v2-v50/`。安装说明和散列可直接从游戏发布主目录查到。发布件、源基线、荣耀装机字节与签名核验通过，v51 仍在项目内等待手机实测。[基线发布记录](reports/T97-docked-60fps.md)
 
 T97 精确真机模块已证明绑定 11 的启用字在任何外部写入之前被检查，主街六帧和地下水道首战十六帧每次 64 个启用字全零，对应 4 MiB 逐字节无变化。主街 30.51 FPS，首战 47.80 FPS。首次两次标题识别退回后已经同档完成战斗，三次均验证恢复 v50、档位和原机位。复算 `.local/t97/sewer-light/analyze-particle-input.py FieldParticleInputAudit SewerParticleInputThird`。完整优先对照路径留在 `.local/t97/sewer-light/particle-idle-v54.diff`，启动需显式标记且遇到非零、未同步或间接调度时原路径回退。[物理场景取证](reports/T97-docked-60fps.md)
+
+T97 v54 同 APK 荣耀底座三轮主街 30.49／31.06／30.83 FPS，实际呈现 P95 均 49.89 ms。开启确认至少 2,520 次空派发跳过，完整块写回 30.85／27.10／30.80 MiB/帧，写回耗时未见实质改善，且开启轮内部视口更低。试验保持隔离。已恢复发布版 v50、三个档与洛连特原机位，22 个装机包复核通过。真实主街确认约 479 条驻留间接绘制/帧，荣耀探针支持核心 multiDrawIndirect。下一轮先统计真实相邻状态相同且参数连续的可合并段，同时保留独立 GPU 主通道取证。复算 `.local/t97/sewer-light/analyze-particle-idle-ab.py`。[回切实测与设备能力](reports/T97-docked-60fps.md)
