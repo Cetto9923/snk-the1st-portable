@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T10:22:29+08:00",
+  "updated_at": "2026-12-02T10:32:32+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "发布根目录 /Users/yuyan9923/GitHub/游戏发布包，荣耀 v50 在空轨专用版本目录且校验通过。v57 恢复 .local/t97/sewer-light/cull-proof-from-v50/restore.json，复算 analyze-cull-proof.py。下一轮先实现保持现存渲染通道的严格可跳过判定与实景原画面对照，监测 CPU/GPU 与呈现。60 FPS、轻闪和跨机型待验。",
-      "checkpoint": "c1c25a5 v56 主街八帧 3144/3909 条零实例。v57 同源判定在实际出城／回城／主街分别提前证明 6／9／445 条，460 条退休值核对无反例，尚未跳过。两轮结束均恢复发布 v50、三档与原机位。"
+      "recovery": "v58 恢复凭据 .local/t97/sewer-light/cull-zero-ab-from-v50/restore.json，复算 analyze-cull-zero-ab.py。v59 隔离取证仅在主剔除结束、下槽空闲时提前提交一批，观察实际绘制准备前围栏，无等待。60 FPS、轻闪和跨机型待验。",
+      "checkpoint": "c91c7a8 主街提交前可证明零实例。v58 同包回切真机跳过约 50 次/帧，主街实帧 30.47／30.09／30.10，呈现 P95 均 49.89 ms，实验不开默认。v50 原机位、三档、22 包恢复核验通过。"
     }
   ],
   "blockers": [

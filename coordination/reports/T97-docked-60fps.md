@@ -1228,3 +1228,21 @@ Khronos 官方样例依赖相同的绑定状态及设备驻留的参数缓冲。
 可证明的 460 条全部与 GPU 实际结果一致，全部观察对象中未取得已完成或已退休的早读样本。主街 445 条平均约每帧 56 条，均通过与前一原驻留绘制的同命令槽、通道、顺序、视口和无查询／存储写观察门槛。下一轮仍需证明真正省略绘制时，附件加载、清除、深度呈现、读写屏障和开关回退不受影响，再做具体场景开关对照。这次未启用任何跳过。主街诊断窗 30.37 FPS，P95 43.34 ms。热控命令的管道提前关闭有 Broken pipe 提示，未用于归因。两个 APK 安装、v50 恢复、原洛连特机位、22 包和三个档核验通过，流程退出 0。
 
 复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-cull-proof.py`，原始结果 `FieldCullProof*`，最终恢复 `cull-proof-from-v50/restore.json`。此前相邻绘制因不同描述符无法直接合并，公开 Vulkan 示例的共享绑定条件与本项目实际记录吻合。当前全屏光照还有跨像素和多级读取，整段替换为只读同像素的分块子通道缺少前提。继续按 FFRS L-182/L-183 的同热态、同画质和实际工作帧标准评估。稳定 60 FPS、实屏闪烁、原速长测和其他机型仍待实测。[Khronos 多绘制间接样例](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html) · [Khronos 同像素读取样例](https://docs.vulkan.org/samples/latest/samples/extensions/dynamic_rendering_local_read/README.html)
+
+### 12 月 2 日 · 主街零实例跳过的实际开关回切
+
+隔离 v58 接在 v57 私有源码上，`cull-zero-skip-v58.diff` SHA-256 `3aa6eb8fb360b08ebf7d82484d669a36336f5d9eb933a8fd5b76d759b22b8c5c`。APK SHA-256 `5bbdb1857ad62c9238f6ad7c67a95e21f2eda862f5987b2d7412dd35afcb1c8f`，ELF Build ID `90c716d678fdef9c69ff457d64819a533685be33`。默认关闭。绑定的原生参数确认为零后，仍完成描述符、附属资源转换和原通道选择与写入标记。要求匹配已开启的 Vulkan 通道和帧缓冲，避免查询、模板测试、诊断和待写数据，并核查当前深度状态已记账。顶点／索引准备、管线查找、绑定和实际 `vkCmdDrawIndexedIndirect` 才可省略。19 项原判断函数主机核对与 17 项图形／Android 相关回归通过。Vulkan 间接绘制结构字段给出的实例数决定图元执行次数。[Khronos 间接索引结构](https://docs.vulkan.org/refpages/latest/refpages/source/VkDrawIndexedIndirectCommand.html)
+
+荣耀 USB、游戏校正 1.07、底座 1、424 条预热、同一 APK 三次独立冷启动，无录屏。每轮走出城门 8 秒、回城 8 秒、主街 12 秒。开启轮主街间隔 360 帧的计数差为 17,997 次，平均约 50 次跳过/帧。截至最后一次主街计数，累计证明 41,707 次、跳过 41,699 次。
+
+| 主街 | 关闭 | 开启 | 回切 |
+| --- | ---: | ---: | ---: |
+| 独立工作帧 FPS | 30.47 | 30.09 | 30.10 |
+| 游戏帧间隔 P95／最长（ms） | 40.84／56.82 | 43.26／57.30 | 42.30／73.38 |
+| SurfaceFlinger 呈现 FPS／P95（ms） | 30.44／49.89 | 30.11／49.89 | 30.11／49.89 |
+| CPU 提交／GPU 完整块中位（ms） | 28.30／27.58 | 28.50／27.60 | 28.77／27.51 |
+| 温控起止 | 2→3 | 2→2 | 2→3 |
+
+开启和回切都曾降至 1472×828，关闭最低 1504×846。起始镜头三组静态场景区域的开启对照相关度 0.974–0.999。走动终点的组图核对人物、地面、城门、建筑、树和对白，存在正常姿态和机位差，未作画面逐像素或连续实屏闪烁验收。开启的 CPU 提交位于两个关闭窗之间，实际呈现 P95 相同，未获得可推广的整帧改善。v58 留作私有隔离实验。已回装并复核发布 v50、洛连特原机位、三个隔离存档、缓存及 22 个装机包。运行和复算退出 0。
+
+复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-cull-zero-ab.py`，原始日志 `FieldCullZeroAB-run.log`，同目录结果、组图及恢复 `cull-zero-ab-from-v50/restore.json`。下一步将精确 cull 所属的已封闭命令批次提前提交，量只有当帧实际结果且无需等待的可用性。已有 v57 样本很多在同一未提交槽，无法在 CPU 开始准备前获得结果；批次时序实验与原本的零判定开关分开。
