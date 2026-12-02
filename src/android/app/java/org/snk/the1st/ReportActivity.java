@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -15,13 +16,13 @@ import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.KeyEvent;
-import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -32,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 /** Standalone Java entry point. It can export a report before the native game starts. */
 public final class ReportActivity extends Activity {
@@ -39,6 +41,7 @@ public final class ReportActivity extends Activity {
     private ExportState state;
     private TextView status;
     private Button export;
+    private Button save;
     private boolean backArmed;
 
     @Override public void onCreate(Bundle savedInstanceState) {
@@ -52,13 +55,19 @@ public final class ReportActivity extends Activity {
         int padding = (int)(24 * getResources().getDisplayMetrics().density);
         layout.setPadding(padding, padding, padding, padding);
         TextView explanation = new TextView(this);
-        explanation.setText("将本应用的设备信息、运行日志和系统退出记录保存为 ZIP 文件。请选择保存位置，完成后可把文件发送给开发者。\n\n报告大小最多 16 MiB，保存过程可能需要一些时间。");
+        explanation.setText("生成 ZIP 以分享设备信息、运行日志和系统退出记录。也可以把报告保存到文件。\n\n报告大小最多 16 MiB。");
         explanation.setTextSize(17);
         layout.addView(explanation);
         export = new Button(this);
-        export.setText("选择位置并导出");
-        export.setOnClickListener(new ExportClick(this));
+        export.setOnClickListener(v -> {
+            if (state.report != null) shareReport();
+            else startExport(null);
+        });
         layout.addView(export);
+        save = new Button(this);
+        save.setText("选择位置并保存 ZIP");
+        save.setOnClickListener(v -> chooseDestination());
+        layout.addView(save);
         status = new TextView(this);
         status.setTextIsSelectable(true);
         layout.addView(status);
@@ -92,16 +101,31 @@ public final class ReportActivity extends Activity {
 
     private void updateUi() {
         status.setText(state.message);
+        export.setText(state.report == null ? "一键导出并分享 ZIP" : "分享已导出的 ZIP");
         export.setEnabled(!state.busy && !state.choosing);
+        save.setEnabled(!state.busy && !state.choosing);
+    }
+
+    private void shareReport() {
+        Uri report = state.report;
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND).setType(ReportFileProvider.MIME_TYPE);
+            send.putExtra(Intent.EXTRA_STREAM, report);
+            send.setClipData(ClipData.newRawUri("诊断报告", report));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "分享诊断报告"));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            state.message = "无法打开分享界面。可以选择位置保存 ZIP。";
+            updateUi();
+        }
     }
 
     private void chooseDestination() {
         if (state.busy || state.choosing) return;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/zip");
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
-        intent.putExtra(Intent.EXTRA_TITLE, "SNK-report-" + stamp + ".zip");
+        intent.setType(ReportFileProvider.MIME_TYPE);
+        intent.putExtra(Intent.EXTRA_TITLE, reportName() + ".zip");
         state.choosing = true;
         state.message = "请选择诊断报告的保存位置。";
         updateUi();
@@ -129,22 +153,26 @@ public final class ReportActivity extends Activity {
             updateUi();
             return;
         }
+        startExport(target);
+    }
+
+    private void startExport(Uri target) {
+        if (state.busy || state.choosing) return;
         state.busy = true;
-        state.message = "正在收集并保存诊断报告…";
+        state.message = "正在生成诊断 ZIP…";
         updateUi();
         new Thread(new ExportTask(getApplicationContext(), target, state), "snk-diagnostic-report").start();
+    }
+
+    private static String reportName() {
+        return "SNK-report-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
     }
 
     private static final class ExportState {
         WeakReference<ReportActivity> owner;
         boolean busy, choosing;
+        Uri report;
         String message = "";
-    }
-
-    private static final class ExportClick implements View.OnClickListener {
-        private final ReportActivity activity;
-        ExportClick(ReportActivity activity) { this.activity = activity; }
-        @Override public void onClick(View v) { activity.chooseDestination(); }
     }
 
     private static final class ExportTask implements Runnable {
@@ -159,28 +187,56 @@ public final class ReportActivity extends Activity {
             this.state = state;
         }
 
-        @Override public void run() {
+        private DiagnosticReport.Result writeReport(OutputStream stream) {
             String metadata = buildMetadata(context);
-            List<DiagnosticReport.Trace> traces = new ArrayList<DiagnosticReport.Trace>();
-            String exitHistory = exitHistory(context, traces);
             File external = context.getExternalFilesDir(null);
             File runtime = new File(context.getFilesDir(), "runtime");
-            OutputStream stream = null;
+            List<DiagnosticReport.Trace> traces = new ArrayList<DiagnosticReport.Trace>();
+            String exitHistory = exitHistory(context, traces);
+            return DiagnosticReport.write(stream, metadata, exitHistory, external, runtime, traces);
+        }
+
+        @Override public void run() {
             DiagnosticReport.Result result;
+            Uri shared = null;
+            File partial = null;
             try {
-                stream = context.getContentResolver().openOutputStream(destination, "w");
-                result = DiagnosticReport.write(stream, metadata, exitHistory, external, runtime, traces);
+                if (destination != null) {
+                    try (OutputStream stream = context.getContentResolver().openOutputStream(destination, "w")) {
+                        result = writeReport(stream);
+                    }
+                } else {
+                    File directory = ReportFileProvider.directory(context);
+                    if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
+                        throw new IOException("无法创建诊断报告目录");
+                    String name = reportName() + "-" + UUID.randomUUID();
+                    partial = new File(directory, name + ".pending");
+                    File completed = new File(directory, name + ".zip");
+                    try (OutputStream stream = new FileOutputStream(partial)) {
+                        result = writeReport(stream);
+                    }
+                    if (result.ok()) {
+                        if (!partial.renameTo(completed)) throw new IOException("无法保存诊断 ZIP");
+                        shared = ReportFileProvider.uri(context, completed);
+                    }
+                }
             } catch (Exception e) {
                 result = new DiagnosticReport.Result(0, 0, describe(e));
-                if (stream != null) try { stream.close(); } catch (IOException ignored) { }
+            } finally {
+                if (partial != null && partial.exists()) partial.delete();
             }
             final DiagnosticReport.Result finalResult = result;
+            final Uri sharedReport = shared;
             main.post(new Runnable() {
                 @Override public void run() {
                     state.busy = false;
                     state.message = finalResult.describe();
+                    if (sharedReport != null) state.report = sharedReport;
                     ReportActivity current = state.owner.get();
-                    if (current != null) current.updateUi();
+                    if (current != null) {
+                        current.updateUi();
+                        if (sharedReport != null && current.hasWindowFocus()) current.shareReport();
+                    }
                 }
             });
         }
@@ -233,6 +289,9 @@ public final class ReportActivity extends Activity {
             android.view.WindowManager windows = (android.view.WindowManager)context.getSystemService(Context.WINDOW_SERVICE);
             Display display = windows == null ? null : windows.getDefaultDisplay();
             Display.Mode mode = display == null ? null : display.getMode();
+            if (mode != null) text.append("display_mode=")
+                    .append(mode.getPhysicalWidth()).append('x').append(mode.getPhysicalHeight())
+                    .append('@').append(mode.getRefreshRate()).append("\n");
             int width = DeviceProfile.formFactorWidthDp(mode == null ? 0 : mode.getPhysicalWidth(),
                     mode == null ? 0 : mode.getPhysicalHeight(), DisplayMetrics.DENSITY_DEVICE_STABLE, smallest);
             DeviceProfile profile = DeviceProfile.select(soc, Build.MODEL, width, override);

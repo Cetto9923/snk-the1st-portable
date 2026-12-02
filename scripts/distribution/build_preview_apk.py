@@ -52,6 +52,9 @@ def main():
     tree.getroot().set('package', PACKAGE)
     tree.getroot().set(ANDROID + 'versionCode', str(args.version_code))
     tree.getroot().set(ANDROID + 'versionName', '0.2.0-preview.' + str(args.version_code))
+    for provider in tree.getroot().findall('./application/provider'):
+        if provider.get(ANDROID + 'name') == 'org.snk.the1st.ReportFileProvider':
+            provider.set(ANDROID + 'authorities', PACKAGE + '.diagnostic-reports')
     if args.data_index and not args.directory_layout:
         for permission in list(tree.getroot().findall('uses-permission')):
             tree.getroot().remove(permission)

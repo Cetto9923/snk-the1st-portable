@@ -149,6 +149,7 @@ final class DiagnosticReport {
 
     private void logs(File directory, String prefix) throws IOException {
         if (directory == null || !directory.isDirectory()) return;
+        File canonical = directory.getCanonicalFile();
         File[] found = directory.listFiles();
         if (found == null) return;
         for (File file : found) {
@@ -157,7 +158,12 @@ final class DiagnosticReport {
             for (String known : LOG_NAMES) {
                 if (known.equals(name)) { keep = true; break; }
             }
-            if (keep) sampleLog(file, prefix + "/" + name);
+            if (keep) {
+                String entry = prefix + "/" + name;
+                File direct = new File(canonical, name);
+                if (direct.equals(direct.getCanonicalFile())) sampleLog(direct, entry);
+                else manifest.append(entry).append(" skipped=indirect path\n");
+            }
         }
     }
 

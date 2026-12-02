@@ -27,5 +27,9 @@
         </activity>
         <activity android:name="org.snk.the1st.ReportActivity" android:exported="true"
             android:process=":diagnostics" android:label="@string/report_shortcut_label" />
+        <provider android:name="org.snk.the1st.ReportFileProvider"
+            android:authorities="org.snk.the1st.gamewindow.diagnostic-reports"
+            android:exported="false" android:grantUriPermissions="true"
+            android:process=":diagnostics" />
     </application>
 </manifest>

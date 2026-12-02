@@ -85,6 +85,9 @@ def stage_manifest(stage, package, version_name, version_code, label, shared_gam
         application.set(ANDROID + 'label', label)
         for activity in application.findall('activity'):
             activity.set(ANDROID + 'label', label)
+        for provider in application.findall('provider'):
+            if provider.get(ANDROID + 'name') == 'org.snk.the1st.ReportFileProvider':
+                provider.set(ANDROID + 'authorities', package + '.diagnostic-reports')
     ET.register_namespace('android', ANDROID[1:-1])
     out = stage / 'AndroidManifest.xml'
     tree.write(out, encoding='utf-8', xml_declaration=True)
