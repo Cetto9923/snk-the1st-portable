@@ -1212,3 +1212,19 @@ Khronos 官方样例依赖相同的绑定状态及设备驻留的参数缓冲。
 | 主街 | 2952–2959 | 3,909 | 3,144 | 80.43% | 3,019 |
 
 三段都没有丢行、未退休回调或不可读参数。主街八帧平均 393 次空绘制，当前仍准备描述符、顶点、索引和绑定。GPU 是否提交前已完成、或当前帧 CPU 元数据是否足以证明某一空行，需要下一轮对照同一行的可用时刻和来源。GPU 裁剪的最终零值不得直接当作提交前可知。实景出城、回城、主街工作帧约 34.30／29.77／30.35 FPS，仅标识诊断运行，未作性能提升验收。原档、缓存、原进程及 v50 回装核验通过。复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-instance-census.py`，主记录与身份在 `FieldInstanceCensus*`，恢复在 `instance-census-from-v50/restore.json`。GPU 到 CPU 读取遵循 Vulkan 的阶段、存储域和非一致内存失效顺序。[Khronos 计算写入后 CPU 读取示例](https://docs.vulkan.org/guide/latest/synchronization_examples.html#cpu-read-back-of-data-written-by-a-compute-shader)
+
+### 12 月 2 日 · 主剔除提交前零实例判定
+
+隔离 v57 在 v56 私有源码上加 `cull-proof-v57.diff`，SHA-256 `06b28baf1fb6606c46817cb80288127568b120041d908617f6c0ae201179ee5d`。APK SHA-256 `68ecc9e6a13dc25cff9d4717ae160d04e7e64661c620d038b83c6bfdce789ad6`，ELF Build ID `780c7b4d5c7e13175e42b668140a044f2c87207c`。荣耀 USB、校正 1.07、底座模式 1、424 条预热。仅诊断，保留原有 GPU 命令。主机抽取实际判断函数覆盖 8 个边界用例，现有 12 项专项回归通过。将荣耀原始 `1618f5e9ae2a6df7.xgs` 通过生产标量计数改写后得到 `a7f28dc92e9d151aaaa77bd888d1cb7041ba8cc2a1620b5c5753eb695dbcf547`，与现有精确守卫相同，Vulkan 1.1 验证通过。
+
+判定限定到原计数种子为零、实际 CPU 快照元数据可读取、且保守考虑两种 LOD 后无可能写者的参数行。原条件包括绑定内容、命令顺序、前序元数据写回和 C1 的拒绝标志。判断以 v56 同一路径在正常退休后读取的实际 GPU 参数逐行核对。另在开始实际绘制准备前观察参数所属命令槽，在不同提交只轮询一次；同一次提交内缓存的未完成结果可能错过稍后就绪。
+
+| 实景 | 工作帧 | 正常退休后读取 | 实际零实例 | 提交前可由输入证明为零 |
+| --- | ---: | ---: | ---: | ---: |
+| 出城 | 2144–2151 | 1,726 | 1,375 | 6 |
+| 回城 | 2560–2567 | 2,011 | 1,571 | 9 |
+| 主街 | 2904–2911 | 3,547 | 2,879 | 445 |
+
+可证明的 460 条全部与 GPU 实际结果一致，全部观察对象中未取得已完成或已退休的早读样本。主街 445 条平均约每帧 56 条，均通过与前一原驻留绘制的同命令槽、通道、顺序、视口和无查询／存储写观察门槛。下一轮仍需证明真正省略绘制时，附件加载、清除、深度呈现、读写屏障和开关回退不受影响，再做具体场景开关对照。这次未启用任何跳过。主街诊断窗 30.37 FPS，P95 43.34 ms。热控命令的管道提前关闭有 Broken pipe 提示，未用于归因。两个 APK 安装、v50 恢复、原洛连特机位、22 包和三个档核验通过，流程退出 0。
+
+复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-cull-proof.py`，原始结果 `FieldCullProof*`，最终恢复 `cull-proof-from-v50/restore.json`。此前相邻绘制因不同描述符无法直接合并，公开 Vulkan 示例的共享绑定条件与本项目实际记录吻合。当前全屏光照还有跨像素和多级读取，整段替换为只读同像素的分块子通道缺少前提。继续按 FFRS L-182/L-183 的同热态、同画质和实际工作帧标准评估。稳定 60 FPS、实屏闪烁、原速长测和其他机型仍待实测。[Khronos 多绘制间接样例](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html) · [Khronos 同像素读取样例](https://docs.vulkan.org/samples/latest/samples/extensions/dynamic_rendering_local_read/README.html)
