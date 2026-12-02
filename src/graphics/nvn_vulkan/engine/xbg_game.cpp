@@ -68,6 +68,7 @@ extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #include "xbg_boss_interface.h"
 #include "xbg_indirect_template.h"
 #include "../nvn/nvn_cover.h"
+#include "../nvn/nvn_subarea.h"
 extern "C" {
 #include "../tex/nvn_deswizzle.h"
 #include "../../nvn_device/nvn_texture.h"
@@ -1358,7 +1359,10 @@ struct Slot {
     std::unordered_map<VkDescriptorSetLayout,std::vector<VkDescriptorSet>> spare_sets; // batch-allocated, reset with the pools
     struct PassRec {
         uint32_t q0=0,q1=0,w=0,h=0,att=0,fmt=0,draws0=0,draws1=0,x=0,y=0,z=0;uint64_t verts0=0,verts1=0;
-        bool compute=false,complete=false,mixed=false,dz=false;std::string first,last;
+        // used: union of viewport∩scissor of the draws and the clear rectangles in this pass, in attachment pixels.
+        // Tells whether the pass only touches a sub-rectangle of its renderArea (the second render tier's layout).
+        int ux0=0x7fffffff,uy0=0x7fffffff,ux1=-1,uy1=-1;
+        bool compute=false,complete=false,mixed=false,dz=false,dontcare=false;std::string first,last;
     };
     bool prof=false;VkQueryPool prof_pool{};uint32_t prof_used=0,prof_slot=0,prof_skipped=0;uint64_t prof_frame=0;
     std::vector<PassRec> prof_recs;int prof_open=-1;
@@ -1556,7 +1560,9 @@ struct ImageList{Image *v[9];uint32_t n=0;void push_back(Image *i){if(n<9)v[n++]
     size_t size()const{return n;}bool empty()const{return !n;}Image *operator[](size_t i)const{return v[i];}};
 // depth_attached / depth_used (NVN PERF pass_ends depth_idle, NVN GPASS dz=1): a pass that carries a depth attachment no
 // draw tests and no clear touches; a tiler loads and stores that attachment for nothing.
-struct OpenPass {VkRenderPass pass{};VkFramebuffer framebuffer{};VkCommandBuffer cmd{};ImageList images;bool depth_attached=false,depth_used=false,attachment_only=true,depth_may_write=false,depth_writes=false,stencil_writes=false,depth_sample_visible=false,depth_ro=false,stencil_none=false;} open_pass;
+struct OpenPass {VkRenderPass pass{};VkFramebuffer framebuffer{};VkCommandBuffer cmd{};ImageList images;bool depth_attached=false,depth_used=false,attachment_only=true,depth_may_write=false,depth_writes=false,stencil_writes=false,depth_sample_visible=false,depth_ro=false,stencil_none=false;
+    // area: the renderArea this pass was begun with; sub: it is a shrunk origin-aligned sub-rectangle (see nvn_subarea.h).
+    VkRect2D area{};bool sub=false;} open_pass;
 bool load_store_op_none_supported=false;
 bool attachment_barrier_enabled=false;uint64_t attachment_barriers_deferred=0;
 bool depth_aspect_enabled=false,preparing_draw_descriptors=false;uint64_t depth_aspect_kept=0;
@@ -1578,7 +1584,7 @@ unsigned native_render_height=0;
 // samples_report_seen: the game has recorded a samples-passed report (D2R never does: its ~8 pending reports a frame are
 // all timestamps).
 bool heavy_timestamps=false;extern uint64_t pass_fast_hits;   // gfx-heavy-timestamps = '1': timestamp reports end the pass with full barriers, as before
-bool no_occlusion_queries=false,occlusion_force_visible=false,samples_report_seen=false;uint64_t samples_reports=0,samples_reported=0,counter_ops[3]={};extern uint64_t pipeline_fast_hits;extern bool pipe_memo;extern uint64_t pipe_memo_hits,pipe_memo_misses;extern uint64_t snap_front_hits,snap_map_hits,snap_invalidations,snap_invalidated;extern std::atomic<uint64_t> quad_rewrites,warp_rewrites,ldc_folds,temps_forwarded,nan_minmax_swaps;namespace vcache{extern bool enabled;extern uint64_t hits,hit_bytes,fills,fill_bytes,refills,volatiles,untracked,flushes;size_t live();VkDeviceSize arena_bytes();}   // counter_ops: resets, timestamp reports, samples reports recorded
+bool no_occlusion_queries=false,occlusion_force_visible=false,samples_report_seen=false;uint64_t samples_reports=0,samples_reported=0,counter_ops[3]={};extern uint64_t pipeline_fast_hits;extern bool subarea_enabled,subarea_restart_force_load;extern uint64_t subarea_passes,subarea_restarts;extern bool pipe_memo;extern uint64_t pipe_memo_hits,pipe_memo_misses;extern uint64_t snap_front_hits,snap_map_hits,snap_invalidations,snap_invalidated;extern std::atomic<uint64_t> quad_rewrites,warp_rewrites,ldc_folds,temps_forwarded,nan_minmax_swaps;namespace vcache{extern bool enabled;extern uint64_t hits,hit_bytes,fills,fill_bytes,refills,volatiles,untracked,flushes;size_t live();VkDeviceSize arena_bytes();}   // counter_ops: resets, timestamp reports, samples reports recorded
 // Resident uniform texel copies (texel_acquire, before descriptors()).
 struct TexelKey{uint64_t base,bytes;uint32_t format;bool operator==(const TexelKey &o)const{return base==o.base&&bytes==o.bytes&&format==o.format;}};
 struct TexelKeyHash{size_t operator()(const TexelKey &k)const{uint64_t x=k.base*0x9E3779B97F4A7C15ull^k.bytes*0xC2B2AE3D27D4EB4Full^k.format;x^=x>>29;return size_t(x*0xBF58476D1CE4E5B9ull);}};
@@ -1811,7 +1817,8 @@ void retire_slot(Slot &s){
             double us=double((t[r.q1].value-t[r.q0].value)&mask)*per;
             if(!complete)first=t[r.q0].value;last=t[r.q1].value;++complete;
             if(r.compute){compute_us+=us;xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u i=%zu kind=compute us=%.0f cs=%s groups=%u,%u,%u",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),i,us,r.first.c_str(),r.x,r.y,r.z);}
-            else{pass_us+=us;xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u i=%zu kind=pass us=%.0f %ux%u att=%u fmt=%u draws=%u verts=%llu first=%s last=%s mixed=%u dz=%u",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),i,us,r.w,r.h,r.att,r.fmt,r.draws1-r.draws0,(unsigned long long)(r.verts1-r.verts0),r.first.empty()?"builtin-clear/no-game-draw":r.first.c_str(),r.last.empty()?"builtin-clear/no-game-draw":r.last.c_str(),unsigned(r.mixed),unsigned(r.dz));}
+            else{pass_us+=us;const bool sub=r.ux1>0 && r.uy1>0 && uint32_t(r.ux1-r.ux0)<r.w-1 && uint32_t(r.uy1-r.uy0)<r.h-1;
+                xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u i=%zu kind=pass us=%.0f %ux%u att=%u fmt=%u draws=%u verts=%llu first=%s last=%s mixed=%u dz=%u used=%dx%d@%d,%d sub=%u",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),i,us,r.w,r.h,r.att,r.fmt,r.draws1-r.draws0,(unsigned long long)(r.verts1-r.verts0),r.first.empty()?"builtin-clear/no-game-draw":r.first.c_str(),r.last.empty()?"builtin-clear/no-game-draw":r.last.c_str(),unsigned(r.mixed),unsigned(r.dz),r.ux1>r.ux0?r.ux1-r.ux0:0,r.uy1>r.uy0?r.uy1-r.uy0:0,r.ux0==0x7fffffff?0:r.ux0,r.uy0==0x7fffffff?0:r.uy0,unsigned(sub));}
         }
         if(complete)span_us=double((last-first)&mask)*per;
         xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u summary recorded=%zu complete=%zu skipped=%u queries=%u result=%d pass_us=%.0f compute_us=%.0f span_us=%.0f",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),s.prof_recs.size(),complete,s.prof_skipped,s.prof_used,int(status),pass_us,compute_us,span_us);
@@ -2106,7 +2113,7 @@ void perf_frame(){
     xbg_logf("NVN PERF binds_skipped_per_frame=%.1f xmemo_hits=%.1f drops=%llu bumps=%llu/%llu/%llu/%llu/%llu pinned=%zu/%zu",binds_skipped/f,xmemo_hits/f,(unsigned long long)xmemo_drops,(unsigned long long)memo_bump[0],(unsigned long long)memo_bump[1],(unsigned long long)memo_bump[2],(unsigned long long)memo_bump[3],(unsigned long long)memo_bump[4],memo_pinned[0].size(),memo_pinned[1].size());binds_skipped=0;{char top[160]="";int at=0;bool used[32]={};
      for(int r=0;r<4;r++){int best=-1;for(int k=0;k<32;k++)if(!used[k] && offset_changed_at[k] && (best<0 || offset_changed_at[k]>offset_changed_at[best]))best=k;if(best<0)break;used[best]=true;at+=snprintf(top+at,sizeof(top)-size_t(at),"%s%d:%.1f",r?",":"",best,offset_changed_at[best]/f);}
      xbg_logf("NVN PERF binds set_binds=%.1f offsets_per_bind=%.1f offsets_only=%.1f changed n1=%.1f n2=%.1f n3=%.1f n4+=%.1f at=%s",set_binds/f,set_binds?double(set_bind_offsets)/double(set_binds):0.0,set_binds_offsets_only/f,offset_changes[1]/f,offset_changes[2]/f,offset_changes[3]/f,(offset_changes[4]+offset_changes[5]+offset_changes[6]+offset_changes[7]+offset_changes[8]+offset_changes[9])/f,top);}
-    set_binds=set_bind_offsets=set_binds_offsets_only=0;for(auto &x:offset_changes)x=0;for(auto &x:offset_changed_at)x=0;xmemo_hits=0;xbg_logf("NVN PERF noload_passes_per_frame=%.2f img_cache_hits=%.1f misses=%.1f why=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f",noload_passes/f,img_cache_hits/f,img_cache_misses/f,noload_why[0]/f,noload_why[1]/f,noload_why[2]/f,noload_why[3]/f,noload_why[4]/f,noload_why[5]/f,noload_why[6]/f,noload_why[7]/f);for(auto &w:noload_why)w=0;noload_passes=0;img_cache_hits=img_cache_misses=0;xbg_logf("NVN PERF desc_ns_per_frame memo_key=%.2f tmpl_update=%.2f alloc=%.2f setkey=%.2f build=%.2f hit_total=%.2f",desc_ns[0]/1e6/tf,desc_ns[1]/1e6/tf,desc_ns[2]/1e6/tf,desc_ns[3]/1e6/tf,desc_ns[4]/1e6/tf,desc_ns[5]/1e6/tf);for(auto &x:desc_ns)x=0;template_updates=plain_updates=0;set_cache_hits=set_cache_misses=0;
+    set_binds=set_bind_offsets=set_binds_offsets_only=0;for(auto &x:offset_changes)x=0;for(auto &x:offset_changed_at)x=0;xmemo_hits=0;xbg_logf("NVN PERF noload_passes_per_frame=%.2f img_cache_hits=%.1f misses=%.1f why=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f",noload_passes/f,img_cache_hits/f,img_cache_misses/f,noload_why[0]/f,noload_why[1]/f,noload_why[2]/f,noload_why[3]/f,noload_why[4]/f,noload_why[5]/f,noload_why[6]/f,noload_why[7]/f);for(auto &w:noload_why)w=0;noload_passes=0;img_cache_hits=img_cache_misses=0;xbg_logf("NVN PERF subarea_passes_per_frame=%.2f restarts_per_frame=%.2f",subarea_passes/f,subarea_restarts/f);subarea_passes=0;subarea_restarts=0;xbg_logf("NVN PERF desc_ns_per_frame memo_key=%.2f tmpl_update=%.2f alloc=%.2f setkey=%.2f build=%.2f hit_total=%.2f",desc_ns[0]/1e6/tf,desc_ns[1]/1e6/tf,desc_ns[2]/1e6/tf,desc_ns[3]/1e6/tf,desc_ns[4]/1e6/tf,desc_ns[5]/1e6/tf);for(auto &x:desc_ns)x=0;template_updates=plain_updates=0;set_cache_hits=set_cache_misses=0;
     xbg_logf("NVN PERF async=%d drains=%.2f drain_ms=%.2f pace_ms=%.2f waits=%.2f",int(gfx_async),gfx_drain_calls.exchange(0)/f,gfx_drain_ns.exchange(0)/1e6/f,gfx_pace_ns.exchange(0)/1e6/f,gfx_wait_calls.exchange(0)/f);xbg_logf("NVN PERF events defer=%d deferred=%.2f cpu_reads_pending=%llu epochs=%zu reports=%zu",int(defer_events),events_deferred/f,(unsigned long long)event_reads,epochs.size(),pending_reports.size());xbg_logf("NVN PERF render_cond enabled=%d ops=%.2f skips=%.2f force_off=%.2f draws_skipped=%.2f",int(render_cond_enabled),perf.render_cond_ops/f,perf.render_cond_skips/f,perf.render_cond_force_off/f,perf.draws_skipped_cond/f);perf.render_cond_ops=perf.render_cond_skips=perf.render_cond_force_off=perf.draws_skipped_cond=0;xbg_logf("NVN PERF dispatch indirect=%.1f gpu=%.1f cpu_fallback=%.1f cpu_zero=%.1f cpu_xyz=%lld/%lld/%lld",disp_indirect_total/f,disp_gpu_indirect/f,disp_cpu_fallback/f,disp_cpu_zero/f,(long long)disp_cpu_xyz[0],(long long)disp_cpu_xyz[1],(long long)disp_cpu_xyz[2]);disp_indirect_total=disp_gpu_indirect=disp_cpu_fallback=disp_cpu_zero=0;disp_cpu_xyz[0]=disp_cpu_xyz[1]=disp_cpu_xyz[2]=0;if(evguard::enabled){Dl_info di{};uintptr_t pc=evguard::last_pc.load();const char *mod=pc && dladdr(reinterpret_cast<void*>(pc),&di) && di.dli_fname?di.dli_fname:"?";xbg_logf("NVN PERF evguard guards=%llu exact=%llu other=%llu writes=%llu last_addr=%#llx last_pc=%#llx in %s",(unsigned long long)evguard::guards.load(),(unsigned long long)evguard::exact.load(),(unsigned long long)evguard::other.load(),(unsigned long long)evguard::writes.load(),(unsigned long long)evguard::last_addr.load(),(unsigned long long)pc,mod);
      xbg_logf("NVN PERF evguard engine_opens=%llu recloses=%llu",(unsigned long long)evguard::engine_opens.load(),(unsigned long long)evguard::recloses.load());
      xbg_logf("NVN PERF evguard last word=%#llx x0=%#llx x1=%#llx x2=%#llx x3=%#llx x4=%#llx x5=%#llx",(unsigned long long)evguard::last_word.load(),(unsigned long long)evguard::last_x[0].load(),(unsigned long long)evguard::last_x[1].load(),(unsigned long long)evguard::last_x[2].load(),(unsigned long long)evguard::last_x[3].load(),(unsigned long long)evguard::last_x[4].load(),(unsigned long long)evguard::last_x[5].load());
@@ -6982,6 +6989,10 @@ void last_pass_reset(){last_pass.valid=false;}
 // 保留零值计数用于与旧版本日志比较；任意 guest draw 不再丢弃附件内容。
 // Keep zero counters for baseline logs; arbitrary guest draws retain attachment contents.
 uint64_t noload_passes=0;bool noload_enabled=false;
+// 第二档渲染的子矩形 renderArea：pass 只碰一个原点对齐的子矩形时，就把 renderArea 收到它上面，
+// 分块 GPU 只加载/回写那块像素。越界时退回整张面积重开（计数 subarea_restarts 用于验收）。
+// Sub-rectangle renderArea for the second render tier; a draw outside it restarts the pass at full size.
+bool subarea_enabled=true;uint64_t subarea_passes=0,subarea_restarts=0;bool subarea_restart_force_load=false;
 // noload: the same pass with every color loadOp DONT_CARE (noload_enabled; first_draw_covers). Only load ops differ, so it is
 // compatible with pass and its pipelines and framebuffers.
 struct RenderPassEntry {VkRenderPass pass{},noload{};PipelineDefinition definition;};
@@ -7102,18 +7113,37 @@ void pass_prof_depth_idle(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.p
 void pass_prof_begin(const Pass &p,VkCommandBuffer cmd){if(pass_prof_grass_only)return;Slot &s=slots[slot_index];s.prof_open=pass_prof_reserve(cmd);if(s.prof_open<0)return;
     auto &r=s.prof_recs[s.prof_open];r.w=p.width;r.h=p.height;r.att=uint32_t(p.images.size());r.fmt=p.images.empty()?0u:uint32_t(p.images[0]->fmt);
 }
+void pass_prof_used(int x0,int y0,int x1,int y1){Slot &s=slots[slot_index];if(!s.prof || s.prof_open<0 || size_t(s.prof_open)>=s.prof_recs.size())return;
+    auto &r=s.prof_recs[size_t(s.prof_open)];if(x1<=x0 || y1<=y0)return;
+    if(x0<r.ux0)r.ux0=x0;if(y0<r.uy0)r.uy0=y0;if(x1>r.ux1)r.ux1=x1;if(y1>r.uy1)r.uy1=y1;}
+// viewport ∩ scissor, rounded outwards; the pass record keeps the union.
+void pass_prof_used_viewport(uint32_t w,uint32_t h){double vx0=state.viewport.x,vy0=state.viewport.y;
+    double vx1=vx0+state.viewport.width,vy1=vy0+state.viewport.height;if(vx1<vx0)std::swap(vx0,vx1);if(vy1<vy0)std::swap(vy0,vy1);
+    double sx0=state.scissor.offset.x,sy0=state.scissor.offset.y,sx1=sx0+state.scissor.extent.width,sy1=sy0+state.scissor.extent.height;
+    double x0=std::max(vx0,sx0),y0=std::max(vy0,sy0),x1=std::min(vx1,sx1),y1=std::min(vy1,sy1);
+    if(x0<0)x0=0;if(y0<0)y0=0;if(x1>(double)w)x1=w;if(y1>(double)h)y1=h;if(x1<=x0 || y1<=y0)return;
+    pass_prof_used(int(std::floor(x0)),int(std::floor(y0)),int(std::ceil(x1)),int(std::ceil(y1)));}
+void pass_prof_clear(int x,int y,uint32_t w,uint32_t h){pass_prof_used(x,y,int(x)+int(w),int(y)+int(h));}
 void pass_prof_draw(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.prof || cmd!=s.cmd || s.prof_open<0)return;
     std::string keys;for(unsigned st=0;st<5;++st)if(state.shader[st]){if(!keys.empty())keys+=';';keys+=std::to_string(st)+":"+state.shader[st]->key;}
     auto &r=s.prof_recs[s.prof_open];
     if(r.first.empty() && r.att==7) xbg_logf("CODEX_VP frame=%llu target=%ux%u fmt=%u viewport=%g,%g,%g,%g scissor=%d,%d,%u,%u",(unsigned long long)s.prof_frame,r.w,r.h,r.fmt,state.viewport.x,state.viewport.y,state.viewport.width,state.viewport.height,state.scissor.offset.x,state.scissor.offset.y,state.scissor.extent.width,state.scissor.extent.height);
     if(r.first.empty())r.first=keys;else if(r.last!=keys)r.mixed=true;r.last=std::move(keys);
+    pass_prof_used_viewport(r.w,r.h);
 }
 int pass_prof_compute_begin(VkCommandBuffer cmd,const p_dispatch &p){
     if(pass_prof_grass_only && state.shader[5]->key!=snk_grass_compute_key)return -1;
     int index=pass_prof_reserve(cmd);if(index<0)return index;
     auto &r=slots[slot_index].prof_recs[index];r.compute=true;r.first=state.shader[5]->key;r.last=r.first;r.x=uint32_t(p.x);r.y=uint32_t(p.y);r.z=uint32_t(p.z);return index;
 }
-void begin_pass(Pass &p,Commands &c){pass_prof_begin(p,c.command);VkRenderPassBeginInfo b{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};b.renderPass=p.pass;b.framebuffer=p.framebuffer;b.renderArea.extent={p.width,p.height};vkCmdBeginRenderPass(c.command,&b,VK_SUBPASS_CONTENTS_INLINE);}
+// Area: null = the whole attachment. A non-null area is the proven viewport sub-rectangle of a pass whose every draw and
+// clear stays inside it; the tiler then loads/stores only those pixels instead of the whole 1600x900 attachment. The
+// caller (the draw path) only narrows when a draw's bounds prove the pass is confined; see nvn_subarea.h.
+void begin_pass(Pass &p,Commands &c,const VkRect2D *area=nullptr){pass_prof_begin(p,c.command);VkRenderPassBeginInfo b{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};b.renderPass=p.pass;b.framebuffer=p.framebuffer;
+    b.renderArea=area?*area:VkRect2D{{0,0},{p.width,p.height}};
+    open_pass.area=b.renderArea;open_pass.sub=area!=nullptr;
+    if(open_pass.sub)++subarea_passes;
+    vkCmdBeginRenderPass(c.command,&b,VK_SUBPASS_CONTENTS_INLINE);}
 void capture_pass(Pass &pass){
     if(!capture.active)return;
     capture_log("PASS width=%u height=%u samples=%u viewport=%g,%g,%g,%g scissor=%d,%d,%u,%u mask=%#x blendEnable=%#x cull=%u front=%u depthTest=%u depthWrite=%u depthFunc=%u stencil=%u",pass.width,pass.height,unsigned(pass.samples),state.viewport.x,state.viewport.y,state.viewport.width,state.viewport.height,state.scissor.offset.x,state.scissor.offset.y,state.scissor.extent.width,state.scissor.extent.height,state.mask.mask,state.color.blend_en,state.poly.cull,state.poly.front,unsigned(state.ds.dt),unsigned(state.ds.dw),unsigned(state.ds.df),unsigned(state.ds.st));
@@ -8060,11 +8090,31 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
     const bool spell_probe=probe_is_active() && probe.compact && state.shader[4] &&
         (state.shader[4]->key=="c0adc062e4b8e8fa" || state.shader[4]->key=="b7dd0f48aea00196");
     const bool new_run=counting && (spell_probe || !occlusion_batch_enabled || ab_off("query") || !open_occlusion.cmd || open_pass.cmd!=c.command || open_pass.pass!=p.pass || open_pass.framebuffer!=p.framebuffer);
-    if(new_run){need(cfg.enabled_core.occlusionQueryPrecise,"Precise samples-passed query disabled");occlusion_query(occlusion,occlusion_index);}   // a new pool ends the pass first
+    if(new_run){need(cfg.enabled_core.occlusionQueryPrecise,"Precise samples-passed query supported");occlusion_query(occlusion,occlusion_index);}   // a new pool ends the pass first
+    // 本 draw 实际碰到的像素：视口 ∩ 剪裁区。子矩形 renderArea 用它来判定。
+    // The pixels this draw can touch: viewport ∩ scissor. The sub-rectangle renderArea is judged by it.
+    int db[4]={0,0,0,0};bool has_db=false;
+    if(subarea_enabled && ui_uy==0 && ui_vs==1 && !state.rast_discard){
+        const int sc4[4]={state.scissor.offset.x,state.scissor.offset.y,int(state.scissor.extent.width),int(state.scissor.extent.height)};
+        const float vp4[4]={state.viewport.x,state.viewport.y,state.viewport.width,state.viewport.height};
+        has_db=nvn_draw_bounds(vp4,sc4,long(p.width),long(p.height),db)!=0;
+    }
+    // 已经收缩过的 pass 遇到了区域外的绘制：立刻按整张面积重开（并且不再收缩这一帧的这个 pass）。
+    // A draw outside the narrowed area: restart the pass at full size, and do not narrow it again.
+    if(open_pass.sub && has_db && !nvn_rect_contains(open_pass.area.offset.x,open_pass.area.offset.y,int(open_pass.area.extent.width),int(open_pass.area.extent.height),db[0],db[1],db[2],db[3])){
+        // 重开必须带 LOAD：收缩 pass 里已经画进子矩形的内容要保留下来；noload 的 DONT_CARE 会把它丢掉。
+        // The restart must LOAD: content already drawn inside the sub-rectangle has to survive, which DONT_CARE would drop.
+        ++subarea_restarts;end_open_pass();db[2]=0;has_db=false;subarea_restart_force_load=true;}
     if(open_pass.cmd!=c.command || open_pass.pass!=p.pass || open_pass.framebuffer!=p.framebuffer){end_open_pass();
+        // 只碰原点对齐子矩形的 pass：renderArea 收到子矩形上，分块 GPU 的加载/回写只覆盖那块。
+        // A pass confined to an origin-aligned sub-rectangle: narrow renderArea so the tiler only loads/stores it.
+        const bool narrow=has_db && nvn_subarea_candidate(db,long(p.width),long(p.height))!=0;
+        const bool force_load=subarea_restart_force_load;subarea_restart_force_load=false;
+        const VkRect2D area{{0,0},{uint32_t(db[2]),uint32_t(db[3])}};
         // Proven full overwrite: begin with the color-DONT_CARE twin; open_pass keeps p.pass, so later draws continue this pass.
-        if(!gpu_args && p.pass_noload && quad_indices.empty() && !ab_off("noload") && ui_uy==0 && ui_vs==1 && !state.rast_discard && first_draw_covers(p,prim,first,count,indexed,vertex_buffers,ib,index_type)){VkRenderPass keep=p.pass;p.pass=p.pass_noload;begin_pass(p,c);p.pass=keep;++noload_passes;}
-        else begin_pass(p,c);
+        if(!force_load && !gpu_args && p.pass_noload && quad_indices.empty() && !ab_off("noload") && ui_uy==0 && ui_vs==1 && !state.rast_discard && first_draw_covers(p,prim,first,count,indexed,vertex_buffers,ib,index_type)){VkRenderPass keep=p.pass;p.pass=p.pass_noload;
+            begin_pass(p,c,narrow?&area:nullptr);p.pass=keep;++noload_passes;}
+        else begin_pass(p,c,narrow?&area:nullptr);
         open_pass.cmd=c.command;open_pass.pass=p.pass;open_pass.framebuffer=p.framebuffer;open_pass.images=p.images;open_pass.depth_attached=state.rt.depth!=nullptr;open_pass.depth_ro=p.depth_ro;open_pass.stencil_none=p.stencil_none;++perf.passes;}
     if(state.ds.dt || state.ds.st || state.bounds.enable)open_pass.depth_used=true;
     if(new_run){end_occlusion_query();begin_occlusion_query(c.command,occlusion,occlusion_index);}
@@ -8614,9 +8664,15 @@ void clear_attachment(const p_clear_color *color,const p_clear_ds *depth,int sca
         if(!preserve || target_image.gpu_written || target_image.uploaded){
             Commands c(true);Pass p;
             if(create_pass(p,c,-1,false,true,color?color->index:8)){
+                // 收缩过的 pass 里遇到超出子矩形的整屏清屏：先按整张面积重开，否则清屏会被裁掉。
+                // A full clear outside a narrowed pass's sub-rectangle: restart at full size, or it would be clipped away.
+                {VkClearRect probe{scissor(p),0,p.layers};
+                 if(open_pass.sub && probe.rect.extent.width && probe.rect.extent.height &&
+                    !nvn_rect_contains(open_pass.area.offset.x,open_pass.area.offset.y,int(open_pass.area.extent.width),int(open_pass.area.extent.height),
+                                       probe.rect.offset.x,probe.rect.offset.y,int(probe.rect.extent.width),int(probe.rect.extent.height))){++subarea_restarts;end_open_pass();}}
                 if(open_pass.cmd!=c.command || open_pass.pass!=p.pass || open_pass.framebuffer!=p.framebuffer){end_open_pass();if(color && p.pass_noload && p.color_slots==1 && !ab_off("noload")){VkRenderPass keep=p.pass;p.pass=p.pass_noload;begin_pass(p,c);p.pass=keep;++noload_passes;}else begin_pass(p,c);open_pass.cmd=c.command;open_pass.pass=p.pass;open_pass.framebuffer=p.framebuffer;open_pass.images=p.images;open_pass.depth_attached=state.rt.depth!=nullptr;open_pass.depth_ro=false;open_pass.stencil_none=false;++perf.passes;}
                 if(depth){open_pass.depth_used=true;open_pass.depth_may_write=true;open_pass.depth_writes|=(a.aspectMask&VK_IMAGE_ASPECT_DEPTH_BIT)!=0;open_pass.stencil_writes|=(a.aspectMask&VK_IMAGE_ASPECT_STENCIL_BIT)!=0;}
-                VkClearRect r{scissor(p),0,p.layers};if(r.rect.extent.width && r.rect.extent.height)vkCmdClearAttachments(c.command,1,&a,1,&r);
+                VkClearRect r{scissor(p),0,p.layers};if(r.rect.extent.width && r.rect.extent.height){vkCmdClearAttachments(c.command,1,&a,1,&r);pass_prof_clear(r.rect.offset.x,r.rect.offset.y,r.rect.extent.width,r.rect.extent.height);}
                 ++perf.folded_clears;return;
             }
         }
@@ -8633,9 +8689,9 @@ void clear_attachment(const p_clear_color *color,const p_clear_ds *depth,int sca
     if(partial && area)masked.prepare(p,color?color->index:-1,scalar,cm,color?0:sm,color?0:uint32_t(depth->stencil));
     begin_pass(p,c);
     if(area){
-        if(!color && a.aspectMask)vkCmdClearAttachments(c.command,1,&a,1,&r);
-        if(partial)masked.encode(c,p,r.rect,color?color->rgba:nullptr);
-        else if(color)vkCmdClearAttachments(c.command,1,&a,1,&r);
+        if(!color && a.aspectMask){vkCmdClearAttachments(c.command,1,&a,1,&r);pass_prof_clear(r.rect.offset.x,r.rect.offset.y,r.rect.extent.width,r.rect.extent.height);}
+        if(partial){masked.encode(c,p,r.rect,color?color->rgba:nullptr);pass_prof_clear(r.rect.offset.x,r.rect.offset.y,r.rect.extent.width,r.rect.extent.height);}
+        else if(color){vkCmdClearAttachments(c.command,1,&a,1,&r);pass_prof_clear(r.rect.offset.x,r.rect.offset.y,r.rect.extent.width,r.rect.extent.height);}
     }
     vkCmdEndRenderPass(c.command);pass_prof_end(c.command);c.finish(); // transient pipeline/modules stay alive through this fence
     if(capture.active){capture_pass(p);capture.active=false;}
@@ -8917,8 +8973,8 @@ void partial_clear_texture(Image &im,const p_clear_tex &request,uint32_t level,u
         {VkFramebuffer f=p.framebuffer;VkRenderPass rp_=p.pass;retire_handle([f,rp_]{vkDestroyFramebuffer(cfg.device,f,nullptr);vkDestroyRenderPass(cfg.device,rp_,nullptr);});}
         auto masked_object=std::make_shared<MaskedClear>();MaskedClear &masked=*masked_object;retire_object(masked_object);bool partial=color && request.mask!=15;if(partial)masked.prepare(p,0,scalar,uint32_t(request.mask),0,0);
         begin_pass(p,c);
-        if(partial)masked.encode(c,p,rect,&request.c);
-        else{VkClearAttachment clear{};clear.aspectMask=im.aspects;if(color)memcpy(&clear.clearValue.color,&request.c,16);else clear.clearValue.depthStencil={im.aspects&VK_IMAGE_ASPECT_DEPTH_BIT?request.c.f[0]:0.0f,request.c.u[im.aspects&VK_IMAGE_ASPECT_DEPTH_BIT?1:0]};VkClearRect region{rect,0,1};vkCmdClearAttachments(c.command,1,&clear,1,&region);}
+        if(partial){masked.encode(c,p,rect,&request.c);pass_prof_clear(rect.offset.x,rect.offset.y,rect.extent.width,rect.extent.height);}
+        else{VkClearAttachment clear{};clear.aspectMask=im.aspects;if(color)memcpy(&clear.clearValue.color,&request.c,16);else clear.clearValue.depthStencil={im.aspects&VK_IMAGE_ASPECT_DEPTH_BIT?request.c.f[0]:0.0f,request.c.u[im.aspects&VK_IMAGE_ASPECT_DEPTH_BIT?1:0]};VkClearRect region{rect,0,1};vkCmdClearAttachments(c.command,1,&clear,1,&region);pass_prof_clear(rect.offset.x,rect.offset.y,rect.extent.width,rect.extent.height);}
         vkCmdEndRenderPass(c.command);pass_prof_end(c.command);c.finish();
     }
     im.gpu_written=true,provenance_write(im,__LINE__);
@@ -10344,7 +10400,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
          submit_sem_inited=false;
          last_signal_sem=VK_NULL_HANDLE;
          last_signal_slot=-1;
-     }{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-async-pool-reset").c_str(),"rb");poolreset::enabled=false;if(w){poolreset::enabled=fgetc(w)!='0';fclose(w);}else if(const char *e=getenv("DM_GFX_ASYNC_POOL_RESET"))poolreset::enabled=atoi(e)!=0;poolreset::start();xbg_logf("NVN async command pool reset=%d (marker gfx-async-pool-reset)",int(poolreset::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-bindcache").c_str(),"rb");if(w){bind_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-imgcache").c_str(),"rb");if(w){img_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pass-profile").c_str(),"rb");if(w){pass_prof_enabled=true;unsigned long long from=0,period=0,count=0;if(fscanf(w,"%llu %llu %llu",&from,&period,&count)>=2){pass_prof_next=from;pass_prof_period=period?period:1;if(count)pass_prof_until=from+count;}fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-descmemo").c_str(),"rb");if(w){desc_memo_enabled=false;fclose(w);}xbg_logf("NVN descmemo enabled=%d",int(desc_memo_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-dynpartial").c_str(),"rb");if(w){dyn_partial_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-xmemo").c_str(),"rb");if(w){xmemo_enabled=false;fclose(w);}xbg_logf("NVN cross-frame memo enabled=%d",int(xmemo_enabled));}{auto marker=[&](const char *name){FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+name).c_str(),"rb");int c=-1;if(w){c=fgetc(w);fclose(w);}return c;};persistent_fb_enabled=marker("/gfx-no-persistent-fb")<0;slot_pools_enabled=marker("/gfx-no-slot-pools")<0;{const int cached_marker=marker("/gfx-readback-cached");
+     }{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-async-pool-reset").c_str(),"rb");poolreset::enabled=false;if(w){poolreset::enabled=fgetc(w)!='0';fclose(w);}else if(const char *e=getenv("DM_GFX_ASYNC_POOL_RESET"))poolreset::enabled=atoi(e)!=0;poolreset::start();xbg_logf("NVN async command pool reset=%d (marker gfx-async-pool-reset)",int(poolreset::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-bindcache").c_str(),"rb");if(w){bind_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-imgcache").c_str(),"rb");if(w){img_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-subarea").c_str(),"rb");if(w){subarea_enabled=fgetc(w)!='0';fclose(w);}xbg_logf("NVN subarea renderArea enabled=%d (marker gfx-subarea)",int(subarea_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pass-profile").c_str(),"rb");if(w){pass_prof_enabled=true;unsigned long long from=0,period=0,count=0;if(fscanf(w,"%llu %llu %llu",&from,&period,&count)>=2){pass_prof_next=from;pass_prof_period=period?period:1;if(count)pass_prof_until=from+count;}fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-descmemo").c_str(),"rb");if(w){desc_memo_enabled=false;fclose(w);}xbg_logf("NVN descmemo enabled=%d",int(desc_memo_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-dynpartial").c_str(),"rb");if(w){dyn_partial_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-xmemo").c_str(),"rb");if(w){xmemo_enabled=false;fclose(w);}xbg_logf("NVN cross-frame memo enabled=%d",int(xmemo_enabled));}{auto marker=[&](const char *name){FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+name).c_str(),"rb");int c=-1;if(w){c=fgetc(w);fclose(w);}return c;};persistent_fb_enabled=marker("/gfx-no-persistent-fb")<0;slot_pools_enabled=marker("/gfx-no-slot-pools")<0;{const int cached_marker=marker("/gfx-readback-cached");
         const char *cached_env=getenv("DM_GFX_READBACK_CACHED");
         readback_cached=cached_marker>=0?cached_marker=='1':cached_env?*cached_env=='1':properties.vendorID==0x13b5;}texel_memo_enabled=marker("/gfx-no-texel-memo")<0;no_occlusion_queries=marker("/gfx-no-occlusion")=='1';occlusion_force_visible=marker("/gfx-occlusion-visible")=='1';samples_report_seen=false;open_occlusion=OpenOcclusion{};occlusion_queries_started=0;occlusion_batch_enabled=marker("/gfx-query-per-draw")!='1' && marker("/gfx-no-query-batch")<0;heavy_timestamps=marker("/gfx-heavy-timestamps")=='1';xbg_logf("NVN persistent framebuffers=%d slot command pools=%d cached readback=%d texel memo=%d no_occlusion=%d occlusion_visible=%d (markers gfx-no-persistent-fb, gfx-no-slot-pools, gfx-readback-cached, gfx-no-texel-memo, gfx-no-occlusion, gfx-occlusion-visible)",int(persistent_fb_enabled),int(slot_pools_enabled),int(readback_cached),int(texel_memo_enabled),int(no_occlusion_queries),int(occlusion_force_visible));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-wtrack").c_str(),"rb");wtrack::marker=properties.vendorID==0x13b5?0:-1;if(w){wtrack::marker=fgetc(w)=='1'?1:0;fclose(w);}wtrack::enabled=wtrack::marker==1;}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-wtrack").c_str(),"rb");if(w){wtrack::enabled=false;wtrack::marker=0;fclose(w);}xbg_logf("NVN wtrack enabled=%d (markers gfx-no-wtrack, gfx-wtrack=0)",int(wtrack::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-images").c_str(),"rb");no_mutable_images=true;if(w){no_mutable_images=fgetc(w)!='1';fclose(w);}xbg_logf("NVN mutable-format images=%d (marker gfx-mutable-images)",int(!no_mutable_images));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-test").c_str(),"rb");mutable_test=0;if(w){if(fscanf(w,"%u",&mutable_test)!=1)mutable_test=0;fclose(w);}if(mutable_test)xbg_logf("NVN mutable upgrade test every %u images (marker gfx-mutable-test)",mutable_test);}
 #if defined(__ANDROID__)
