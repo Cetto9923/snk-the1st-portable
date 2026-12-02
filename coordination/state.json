@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T10:09:04+08:00",
+  "updated_at": "2026-12-02T10:11:51+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "v55 对照后恢复发布 v50、洛连特原机位、三档、缓存和 22 包。凭据 .local/t97/sewer-light/indirect-census-from-v50/restore.json，复算 analyze-indirect-census.py。v56 使用同目录 run-instance-census-from-v50.py。底座稳定 60 FPS、实屏轻闪和其它机型待验。",
-      "checkpoint": "e8f35b6 实验写回降约 3.7 MiB/帧且未确认实际帧间改善。v55 荣耀出城、回城、主街各八帧，共 7308 笔，三段无完整描述符一致的同管线相邻间接绘制。v56 继续查围栏完成后的 GPU 实例参数。"
+      "recovery": "荣耀已恢复游戏发布目录 v50、洛连特原机位和隔离档。v56 凭据 .local/t97/sewer-light/instance-census-from-v50/restore.json，复算同目录 analyze-instance-census.py。下一轮核对 1618 的 CPU 可知零行和提交前可用结果。60 FPS、轻闪和跨机型未验收。",
+      "checkpoint": "dd9205b 三段实际命令无直接相邻合并候选。v56 收齐 8568 个已完成的实际间接参数，主街 3144/3909 行实例数零。当前仍准备所有绘制。继续匹配提交前 CPU 元数据和围栏，未推广。"
     }
   ],
   "blockers": [

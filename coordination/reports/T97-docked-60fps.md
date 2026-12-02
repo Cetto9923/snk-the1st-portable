@@ -1200,3 +1200,15 @@ Khronos 官方样例依赖相同的绑定状态及设备驻留的参数缓冲。
 主街 144 对同时满足同参数缓冲、管线、顶点／索引、视口／裁切和其它顺序检查，完整描述符仍不一致。把参数间距从严格 20 字节放宽到 Vulkan 允许的至少 20 字节、按 4 字节对齐的定步长，三个窗口仍无完整通过项。原生路径使用普通描述符集，完整匹配要求同布局、同集合和相同的完整动态偏移。该结果覆盖当前实际命令序列中的简单相邻合并，未测改变游戏资源布局或着色器绑定方式后的可合并性。此轮不增加多绘制路径。[Khronos 间接绘制参数与步长](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDrawIndexedIndirect.html)
 
 三段带取证实景为 34.30／36.21／32.78 工作帧 FPS，主街 P95 40.26 ms，不作为独立性能对照。三段均为 8 个连续真实工作帧，记录丢失为零。恢复 v50、洛连特机位、22 安装包、活动缓存和三个隔离存档逐项核验。真机脚本与复算退出 0。记录放在 `.local/t97/sewer-light/FieldIndirectCensus*`，复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-indirect-census.py`。
+
+### 12 月 2 日 · 荣耀实际间接实例数
+
+隔离 v56 在 v55 私有源码上加 `instance-census-v56.diff`，SHA-256 `fa3e0b3f4f81e593dead38aaad46c8ddf41e8c6de9fe845e170e1bb64eb08283`。APK SHA-256 `51dd30a8f907f52cc274a486cae498163ffb8b799882962e35af6835f6b241bd`，ELF Build ID `3bff761de42d25856f26eb42b777ae37d83d7c31`。同荣耀 USB、校正 1.07、底座模式 1 与 424 条预热。诊断窗口内原参数复制显式声明 HOST_READ 可见性，保留原有间接读取可见性与所有绘制。独立分配由消费者槽持有，在正常围栏退休回调失效宿主缓存后读取真实 Vulkan 间接结构。记录未引入显式等待和同步 CPU 回退，附加测量仍会影响该段耗时。
+
+| 实景 | 工作帧 | 实际已读参数 | 零实例 | 比例 | 其中计算来源 `1618f5e9ae2a6df7` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 出城 | 2216–2223 | 2,012 | 1,553 | 77.19% | 1,511 |
+| 回城 | 2592–2599 | 2,647 | 2,098 | 79.26% | 2,061 |
+| 主街 | 2952–2959 | 3,909 | 3,144 | 80.43% | 3,019 |
+
+三段都没有丢行、未退休回调或不可读参数。主街八帧平均 393 次空绘制，当前仍准备描述符、顶点、索引和绑定。GPU 是否提交前已完成、或当前帧 CPU 元数据是否足以证明某一空行，需要下一轮对照同一行的可用时刻和来源。GPU 裁剪的最终零值不得直接当作提交前可知。实景出城、回城、主街工作帧约 34.30／29.77／30.35 FPS，仅标识诊断运行，未作性能提升验收。原档、缓存、原进程及 v50 回装核验通过。复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-instance-census.py`，主记录与身份在 `FieldInstanceCensus*`，恢复在 `instance-census-from-v50/restore.json`。GPU 到 CPU 读取遵循 Vulkan 的阶段、存储域和非一致内存失效顺序。[Khronos 计算写入后 CPU 读取示例](https://docs.vulkan.org/guide/latest/synchronization_examples.html#cpu-read-back-of-data-written-by-a-compute-shader)
