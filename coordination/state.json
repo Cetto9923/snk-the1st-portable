@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T09:44:44+08:00",
+  "updated_at": "2026-12-02T09:55:21+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "荣耀 USB 两轮诊断后均恢复 v50 和洛连特原机位。复算 .local/t97/sewer-light/analyze-city-targets.py FieldBudgetTargetsV2 与 analyze-particle-copy.py，恢复见 targets-v2-from-v50/restore.json 和 particle-audit-from-v50/restore.json。下一轮取绑定 17 实际输入与存储谓词，结合其它写入绑定和围栏寿命确认安全路径。稳定 60 FPS、轻闪、原速长测及跨设备待验。",
-      "checkpoint": "965aa16 手机触控候选已归档。v48 八帧测得每帧三笔 D32 绘制之间有写者和内容代际推进；v52 六帧绑定 23 的 4 MiB 退休发布逐字节无变化，配到五次同内容重传。隔离诊断后 v50、原机位、三份档与 22 安装包恢复核验通过。"
+      "recovery": "v50 发布目录的 0.3-t97light-honor-touch-v2-v50 及项目内 .local/t97/baselines/v50-honor-touch/ 双备份经装机字节核验。V53 恢复见 .local/t97/sewer-light/particle-battle-third-from-v50/restore.json。v54 主街 A/B/A 使用 .local/t97/sewer-light/run-particle-idle-ab-from-v50.py，复算 analyze-particle-idle-ab.py。稳定 60 FPS、轻闪、原速长测及跨设备待验。",
+      "checkpoint": "e8a6ccb 荣耀 v50 已按真实版本归档专用发布目录。v53 荣耀主街 6 帧与首战 16 帧收齐实际绑定 11 启用字，均全零且每笔 4 MiB 原样回读。首战实际短窗 47.80 FPS。v54 默认关闭验证包构建和主机对照通过，隔离主街回切继续。"
     }
   ],
   "blockers": [

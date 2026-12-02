@@ -1146,3 +1146,18 @@ v52 隔离审计以 v51 的 Java 布局和私有生产原生基点为基础。AP
 ### 12 月 2 日 · 游戏专用目录发布荣耀基线
 
 按用户规定将已实机验证的隔离包 v50 归档到 `/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/历史版本与独立补丁包/旧版安装包/0.3-t97light-honor-touch-v2-v50/`。使用正式文件命名 `snk-the1st-0.3-t97light-honor-touch-v2-arm64.apk`。发布目录主安装说明增加该版本入口，版本目录有安装说明、交付记录和 SHA256SUMS。发布文件、构建源包与荣耀装机回读均为 SHA-256 `cc0320301b5da569d3df21277246689d136b63fc5093f8164fafd2ba83eb659b`，APK CRC、签名、包名、版本与必要条目核验通过。正式 0.3 顶层 APK SHA-256 仍为 `cecd7a36cdca3fce106d43e3a78c2d08262b558933d5f04b338ebdd3aa7e8b28`。v51 继续作为手机候选保存在项目内。
+
+### 12 月 2 日 · 洛连特与水道首战的粒子启用输入
+
+荣耀 USB 隔离 v53 使用私有基点 `61f7ab5`、v52 模块和补丁 `particle-inputs-v53.diff`，其 SHA-256 为 `431624b0941d6933e6993abad21445d834491f627862446451764751c8f6bab5`。APK SHA-256 `08f3eff7950fed98db862ce0001b6e29e4eb68142d2948dda77de3e873d6797e`，ELF Build ID `78b44b46251bec30b1d8bca52e3e9f1abbdb6b68`。继续使用 1.07 校正主模块、底座模式 1 与 424 条预热。源码只记录边界内已确认无挂起 GPU 写入的 CPU 输入和原样回读，计算与复制路径保持原值。
+
+从荣耀游戏目录提取运行期 XGS 中的原始 SPIR-V。模块 SHA-256 `bf83d82a4141cb02a6b6fd152ec9d6124281d6f06c716b501c8a74d3b56f9b35`，与加载器同一指纹校验，实际局部工作组为 32×1×1。原模块与为分析生成的 SSA 版本通过 Vulkan 1.1 验证。全体写入集中在绑定 23 的 35 个 store、29 的 1 个 atomic add 和 35 的 1 个 store。它们都只能在绑定 11 对应 Y 行的启用字非零且绑定 17 对应记录数量允许该线程后到达。绑定 23 的单粒子记录为 128 字节，存储偏移最大 124 字节。旧的离屏样品局部尺寸为 1，此次证明使用真机原文件。
+
+| 场景 | 工作帧 | 启用标志／派发 | 每次 4 MiB 回读 | 实景窗口 |
+| --- | ---: | --- | --- | --- |
+| 洛连特主街走动 | 3056–3061，6 帧 | 64 个全零／16×64×1 | 6 笔逐字节一致 | 30.51 FPS，P95 41.20 ms，最长 52.31 ms |
+| 地下水道首战 | 2088–2103，16 帧 | 64 个全零／16×64×1 | 16 笔逐字节一致 | 47.80 FPS，P95 27.33 ms，最长 113.72 ms |
+
+首战使用备份的隔离剧情档，按虚拟按键进入、接近敌人、击打并实景核对战后对白。前两次自动导航在标题画面因模板错配退出，均恢复 v50、原机位、三个隔离档、活动缓存及 22 个安装包。第三次改用荣耀实拍的 Continue 标题菜单模板，完成战斗，运行与复算退出 0。首战窗口尚未观察到这个确切着色器的非零启用标志。
+
+复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-particle-spv.py` 及同目录 `analyze-particle-input.py FieldParticleInputAudit SewerParticleInputThird`。真实路由记录 `FieldParticleInputAudit-run.log` 和 `SewerParticleInputThird-run.log`，最终 v53 对照的恢复凭据位于 `particle-battle-third-from-v50/restore.json`。发布 v50 对应的原进程机位和三个档位已逐项校验。本轮未执行实体屏轻闪验收。

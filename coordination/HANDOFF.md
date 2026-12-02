@@ -2037,3 +2037,5 @@ T97 手机默认按反馈扩大。标准可用窗口的 ABXY 54dp、肩键与辅
 T97 荣耀洛连特完成 v48 深度通道与 v52 粒子缓冲两轮真机取证，恢复 v50、原机位、三份隔离档与 22 个安装包核验均通过。每帧三笔 D32 绘制之间有不同实际写者和资源代际，合计中位约 0.53 ms。主街六帧粒子绑定 23 各读回 4 MiB，逐字节比较均无变化，窗口内配到五次相同字节重新上传。下一步从绑定 17 实际输入及存储指令路径证明可跳过的条件，保留常规回退与其它绑定，之后再做实景回切。两轮复算见 `.local/t97/sewer-light/analyze-city-targets.py FieldBudgetTargetsV2` 和 `.local/t97/sewer-light/analyze-particle-copy.py`。[真机取证与恢复](reports/T97-docked-60fps.md)
 
 T97 荣耀实测 v50 已按实际 versionName 与兼容版本码归档到游戏发布目录的 `历史版本与独立补丁包/旧版安装包/0.3-t97light-honor-touch-v2-v50/`。安装说明和散列可直接从游戏发布主目录查到。发布件、源基线、荣耀装机字节与签名核验通过，v51 仍在项目内等待手机实测。[基线发布记录](reports/T97-docked-60fps.md)
+
+T97 精确真机模块已证明绑定 11 的启用字在任何外部写入之前被检查，主街六帧和地下水道首战十六帧每次 64 个启用字全零，对应 4 MiB 逐字节无变化。主街 30.51 FPS，首战 47.80 FPS。首次两次标题识别退回后已经同档完成战斗，三次均验证恢复 v50、档位和原机位。复算 `.local/t97/sewer-light/analyze-particle-input.py FieldParticleInputAudit SewerParticleInputThird`。完整优先对照路径留在 `.local/t97/sewer-light/particle-idle-v54.diff`，启动需显式标记且遇到非零、未同步或间接调度时原路径回退。[物理场景取证](reports/T97-docked-60fps.md)
