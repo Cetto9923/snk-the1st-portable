@@ -70,7 +70,7 @@ final class DeviceProfile {
         if (id.equals("phone_adreno") || id.equals("phone_sd8g3") || id.equals("phone_mali_high"))
             return new DeviceProfile(id, 900, 60);
 
-        if (honorGtPro) return new DeviceProfile("tablet_sd8s", 1080, 60, true);
+        if (honorGtPro) return new DeviceProfile("tablet_sd8s", 1080, 60, true, 720);
         if (device.contains("rg477m") || device.contains("rg-477m") || device.contains("anbernic"))
             return new DeviceProfile("rg477m", 450, 30);
         if (device.contains("tb322fc") || device.contains("y700"))

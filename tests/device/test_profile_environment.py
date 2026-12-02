@@ -47,8 +47,8 @@ final class HonorPresentationContract {
         DeviceProfile honor = DeviceProfile.select("SM8635", "ROD2-W69", 768, 1920, "");
         if (!honor.fixedPresentation || honor.renderTierWidth() != 1920
                 || honor.renderTierHeight() != 1080 || honor.targetFps != 60
-                || honor.nativeRenderHeight() != 0)
-            throw new AssertionError("Honor presentation or original guest resolution");
+                || honor.nativeRenderHeight() != 720)
+            throw new AssertionError("Honor presentation or second-tier 3D render height");
         DeviceProfile generic = DeviceProfile.select("SM8635", "Tablet", 768, 1920, "");
         if (generic.fixedPresentation || generic.renderTierHeight() != 900)
             throw new AssertionError("Generic tablet profile");

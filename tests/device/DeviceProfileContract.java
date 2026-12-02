@@ -21,7 +21,7 @@ public class DeviceProfileContract {
         DeviceProfile honor = DeviceProfile.select("SM8635", "HONOR ROD2-W69", 768, 1080, "");
         if (!honor.id.equals("tablet_sd8s") || honor.targetShortEdge != 1080
                 || honor.targetFps != 60 || !honor.fixedPresentation
-                || honor.nativeRenderHeight() != 0)
+                || honor.nativeRenderHeight() != 720)
             throw new AssertionError("HONOR ROD2-W69 profile");
         DeviceProfile honorOverride = DeviceProfile.select(
                 "SM8635", "HONOR ROD2-W69", 768, 1080, "tablet_sd8s");
