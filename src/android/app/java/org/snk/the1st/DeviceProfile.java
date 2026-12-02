@@ -8,20 +8,29 @@ final class DeviceProfile {
     final int targetFps;
     final int targetShortEdge;
     final boolean fixedPresentation;
+    /** Guest 3D render height used instead of the original docked 1600x900; 0 keeps the original. */
+    final int dockedRenderHeight;
 
     private DeviceProfile(String id, int targetShortEdge, int targetFps) {
-        this(id, targetShortEdge, targetFps, false);
+        this(id, targetShortEdge, targetFps, false, 0);
     }
 
     private DeviceProfile(String id, int targetShortEdge, int targetFps, boolean fixedPresentation) {
+        this(id, targetShortEdge, targetFps, fixedPresentation, 0);
+    }
+
+    private DeviceProfile(String id, int targetShortEdge, int targetFps, boolean fixedPresentation,
+                          int dockedRenderHeight) {
         this.id = id;
-        this.targetShortEdge = targetShortEdge;
         this.targetFps = targetFps;
+        this.targetShortEdge = targetShortEdge;
         this.fixedPresentation = fixedPresentation;
+        this.dockedRenderHeight = dockedRenderHeight;
     }
 
     int nativeRenderHeight() {
         // Zero preserves the game's original docked 1600x900 render size.
+        if (dockedRenderHeight > 0) return dockedRenderHeight;
         return targetShortEdge <= 720 ? targetShortEdge : 0;
     }
 

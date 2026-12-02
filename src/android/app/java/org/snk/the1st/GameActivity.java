@@ -1351,7 +1351,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 + " target_fps=" + profile.targetFps
                 + " display_short_edge=" + (mode == null ? 0 : Math.min(mode.getPhysicalWidth(), mode.getPhysicalHeight()))
                 + " display_hz=" + (mode == null ? 0 : mode.getRefreshRate())
-                + " gpu=see_vulkan_device_log operation_mode=docked");
+                + " gpu=see_vulkan_device_log operation_mode=docked"
+                + " render_tier=" + ((profile.dockedRenderHeight > 0)
+                        ? ("docked_" + profile.dockedRenderHeight + "p") : "original_docked")
+                + " requested_render_height=" + selectedRenderHeight());
         return profile;
     }
 
