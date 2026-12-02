@@ -16,8 +16,22 @@ source "${FFRS_ROOT}/scripts/device/android_env.sh"
 
 FFRS_APK_DIR="${FFRS_APK_DIR:-${FFRS_ROOT}/.local/android-apk}"
 FFRS_BUILD_TOOLS="${FFRS_BUILD_TOOLS:-${FFRS_SDK}/build-tools/34.0.0}"
-FFRS_D8="${FFRS_D8:-$(ls -1d "${FFRS_SDK}"/build-tools/*/d8 2>/dev/null | awk -F/ '{v=$(NF-1);split(v,a,".");print a[1]*100000+a[2]*1000+a[3], $0}' | sort -n | tail -1 | cut -d' ' -f2-)}"
-FFRS_D8="${FFRS_D8:-${FFRS_BUILD_TOOLS}/d8}"
+if [[ -z "${FFRS_D8:-}" ]]; then
+    latest_d8=""
+    latest_version=-1
+    for candidate in "${FFRS_SDK}"/build-tools/*/d8; do
+        [[ -x "${candidate}" ]] || continue
+        version="${candidate%/d8}"
+        version="${version##*/}"
+        IFS=. read -r major minor patch <<<"${version}"
+        score=$((10#${major:-0} * 100000 + 10#${minor:-0} * 1000 + 10#${patch:-0}))
+        if ((score > latest_version)); then
+            latest_version="${score}"
+            latest_d8="${candidate}"
+        fi
+    done
+    FFRS_D8="${latest_d8:-${FFRS_BUILD_TOOLS}/d8}"
+fi
 FFRS_ANDROID_JAR="${FFRS_ANDROID_JAR:-${FFRS_SDK}/platforms/android-34/android.jar}"
 FFRS_APP_MANIFEST="${FFRS_APP_MANIFEST:-${FFRS_ROOT}/src/android/app/gamewindow/AndroidManifest.xml}"
 FFRS_APP_RES="${FFRS_APP_RES:-${FFRS_ROOT}/src/android/app/gamewindow/res}"

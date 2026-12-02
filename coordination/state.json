@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T10:35:31+08:00",
-  "phase": "T97 荣耀底座模式帧时间对照",
+  "updated_at": "2026-12-02T21:15:38+08:00",
+  "phase": "T99 审查修复与每日稳定基线",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
   "baseline": {
@@ -24,7 +24,7 @@
   },
   "update_mode": "event_driven_no_background_scheduler",
   "active_writers": [
-    "T97 Codex 独占 T97 工作树与荣耀 dailyqa 本轮测量"
+    "T99 Codex 独占 .local/worktrees/T98-docked-60hz 审查修复、回归与 APK 交付"
   ],
   "tasks": [
     {
@@ -1543,6 +1543,38 @@
       ],
       "recovery": "v61 两轮证据 .local/t97/sewer-light/V61BudgetEvidence/ 与 V61GpuBudgetEvidence/。复算 python3 .local/t97/sewer-light/analyze-v61-frame-budget.py V61Budget V61GpuBudget。下一轮检查大包内的原顺序封闭段和资源依赖，避免顶层包并行失衡，通道诊断保持 GPU 驻留路径。发布 v50 位于 /Users/yuyan9923/GitHub/游戏发布包。60 FPS、实屏轻闪、原速、其他机型待验。",
       "checkpoint": "6d10025 v60 荣耀城门预热。v61 荣耀两组八帧，常态探针确认最大顶层命令包占执行时间中位 99.997%，扣已记录槽等待／清理仍约 30.25 ms，Vulkan 槽时间戳约 24.47 ms。旧通道探针改变驻留和视口，统计仅归因。两次恢复 v50、原机位、档位、设置、缓存。"
+    },
+    {
+      "id": "T99",
+      "role": "QA/RELEASE",
+      "owner": "Codex",
+      "status": "partial",
+      "branch": "task/T99-review-fixes",
+      "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/worktrees/T98-docked-60hz",
+      "objective": "修复审查发现并建立可恢复的每日稳定 APK 基线，持续验证底座模式帧时间",
+      "inputs": [
+        "05208f07 与 17 项只读审查发现",
+        "0.10 基线及荣耀真实场景历史记录",
+        "用户授权本地提交和每日版本基线"
+      ],
+      "outputs": [
+        "0.11/versionCode16 APK 与 SHA-256",
+        "审查修复源码、定向与全量回归",
+        "本地提交和每日基线标签"
+      ],
+      "dependencies": [
+        "T96"
+      ],
+      "write_scope": [
+        "T99 工作树的审查修复、测试、发布说明和协调记录"
+      ],
+      "acceptance": [
+        "审查缺陷有代码与测试覆盖",
+        "正式 APK 包名版本签名哈希一致",
+        "荣耀真实场景帧率与稳定性如实记录"
+      ],
+      "recovery": "源码回退到 v0.10-honor-baseline；每日 APK 位于 .local/t99-daily-20261202/，不覆盖原存档和游戏数据",
+      "checkpoint": "运行时24、图形136（1跳过）、安装器18、提取6、设备宿主22、宿主Java4、Java全量编译、profile门禁和APK构建均通过。APK SHA-256 e213d9aa10a33084db6bd567da927a4d90b4b33f74aad10d7ed5ab4974b792a4。设备mDNS可见但连接No route to host，真机安装与实帧NOT_RUN。"
     }
   ],
   "blockers": [
@@ -1648,7 +1680,9 @@
     "RG477M缓存/defer2/450/4槽/FIFO/timing/BC2已固化并发布1.0.2-preview，草叶/天空更多场景、过图和长流程仍待回归，物理约99ms长间隔继续定位。",
     "Swappy2.1.3实验SIGABRT/signal11根因仍未确认，产品已完整移除。当前原生呈现候选T69已通过三轮HOME，但GPU间接调度参数CPU回读触发全批同步的长停顿仍待优化。两帧呈现余量约66ms是当前实验选择，实际端到端输入延迟尚未测量，默认未固化到其他设备。",
     "T95 阳台及户外实际 60 FPS、实体屏幕闪动复现、清晰度实质改善、主城区与战斗尚未通过。",
-    "T96 · 完整剧情、战斗、游戏命名输入、音画同步、长时稳定性及稳定 60 FPS 待验证。"
+    "T96 · 完整剧情、战斗、游戏命名输入、音画同步、长时稳定性及稳定 60 FPS 待验证。",
+    "T99 · 0.11 APK 的真机覆盖安装、菜单安全区实际触摸、标题读档、户外站立移动转镜、音频播放与实体屏幕闪动复验均因无线 ADB No route to host 记作 NOT_RUN。",
+    "T99 · 当前历史荣耀户外游戏实帧约 29–43 FPS，未达到稳定 60 FPS；1920×1080 输出和约 60 Hz 刷新率不能替代实帧验收。"
   ],
   "historical_verified": [
     "v1.0.7 ExeFS/NSO 提取并集成，彻底消除卡带实体更新提示 (vis_9999)",

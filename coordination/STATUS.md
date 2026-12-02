@@ -1,7 +1,7 @@
 # 当前项目状态（生成文件）
 
-状态事件时间：2026-12-02T10:35:31+08:00
-阶段：T97 荣耀底座模式帧时间对照
+状态事件时间：2026-12-02T21:15:38+08:00
+阶段：T99 审查修复与每日稳定基线
 总控：Codex
 更新方式：按事件更新，没有后台自动刷新。
 
@@ -54,10 +54,11 @@
 | T95 | ANDROID/GRAPHICS | in_progress | Codex | 无 | 无额外门禁 | task/T94-unified-v2 |
 | T96 | ANDROID/QA | passed | Codex | 无 | 无额外门禁 | task/T96-resident-storage |
 | T97 | GRAPHICS/QA | in_progress | Codex | T96 | 无额外门禁 | task/T97-docked-60fps |
+| T99 | QA/RELEASE | partial | Codex | T96 | 无额外门禁 | task/T99-review-fixes |
 
 ## 独占写入
 
-- T97 Codex 独占 T97 工作树与荣耀 dailyqa 本轮测量
+- T99 Codex 独占 .local/worktrees/T98-docked-60hz 审查修复、回归与 APK 交付
 
 ## 阻塞
 
@@ -162,5 +163,7 @@
 - Swappy2.1.3实验SIGABRT/signal11根因仍未确认，产品已完整移除。当前原生呈现候选T69已通过三轮HOME，但GPU间接调度参数CPU回读触发全批同步的长停顿仍待优化。两帧呈现余量约66ms是当前实验选择，实际端到端输入延迟尚未测量，默认未固化到其他设备。
 - T95 阳台及户外实际 60 FPS、实体屏幕闪动复现、清晰度实质改善、主城区与战斗尚未通过。
 - T96 · 完整剧情、战斗、游戏命名输入、音画同步、长时稳定性及稳定 60 FPS 待验证。
+- T99 · 0.11 APK 的真机覆盖安装、菜单安全区实际触摸、标题读档、户外站立移动转镜、音频播放与实体屏幕闪动复验均因无线 ADB No route to host 记作 NOT_RUN。
+- T99 · 当前历史荣耀户外游戏实帧约 29–43 FPS，未达到稳定 60 FPS；1920×1080 输出和约 60 Hz 刷新率不能替代实帧验收。
 
 具体恢复命令与未完成修改见 HANDOFF.md。

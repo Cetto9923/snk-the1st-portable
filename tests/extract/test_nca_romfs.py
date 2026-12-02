@@ -1,9 +1,22 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/extract'))
+from extract_all_romfs import safe_destination
 from nca_romfs import NcaRomFS, decompress_block
+
+
+class ManifestPathTests(unittest.TestCase):
+    def test_destination_stays_under_output_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(safe_destination(root, 'romfs/data/file.bin'),
+                             root.resolve() / 'romfs/data/file.bin')
+            for unsafe in ('/tmp/escape.bin', '../escape.bin', 'romfs/../../escape.bin'):
+                with self.subTest(path=unsafe), self.assertRaises(ValueError):
+                    safe_destination(root, unsafe)
 
 
 class BlockTests(unittest.TestCase):

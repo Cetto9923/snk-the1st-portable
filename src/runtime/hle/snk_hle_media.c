@@ -420,7 +420,10 @@ uint64_t snk_audio_v_append_wave(void *voice_obj, const void *wave_buffer) {
         return 0;
     }
     uint32_t channels = voice->mix_src_channels;
-    if (!buffer.data || !channels || buffer.start >= buffer.end ||
+    if (!buffer.data || voice->sample_format != 2u ||
+        channels < 1u || channels > SNK_AUDIO_SOURCE_CHANNELS ||
+        buffer.bytes % (sizeof(int16_t) * (uint64_t)channels) != 0 ||
+        buffer.start >= buffer.end ||
         buffer.end > buffer.bytes / (sizeof(int16_t) * (uint64_t)channels)) {
         pthread_mutex_unlock(&s_audio_lock);
         return 0;
@@ -1403,6 +1406,13 @@ void snk_audio_mixer_update(void) {
         for (uint32_t frame = 0; frame < frames && voice->wave_play < voice->wave_write; ++frame) {
             struct snk_audio_wave *wave = &voice->waves[voice->wave_play % SNK_AUDIO_WAVE_SLOTS];
             uint64_t index = (uint64_t)voice->mix_position;
+            if (index < wave->buffer.start || index >= wave->buffer.end ||
+                index >= wave->buffer.bytes / (sizeof(int16_t) * (uint64_t)source_channels)) {
+                ++voice->wave_play;
+                if (voice->wave_play < voice->wave_write)
+                    voice->mix_position = voice->waves[voice->wave_play % SNK_AUDIO_WAVE_SLOTS].buffer.start;
+                continue;
+            }
             ++voice_frames;
             for (uint32_t channel = 0; channel < channels; ++channel) {
                 float sample = 0.0f;

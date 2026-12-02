@@ -200,7 +200,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             GameWindowNative.setPadState(padConnected || touchOn, 0L, 0, 0, 0, 0);
             return;
         }
-        GameWindowNative.setPadState(padConnected || touchOn || true,
+        GameWindowNative.setPadState(padConnected || touchOn,
                 padButtons | axisButtons | touchButtons | padShortcut.buttons,
                 touchLx != 0 ? touchLx : padLx, touchLy != 0 ? touchLy : padLy,
                 touchRx != 0 ? touchRx : padRx, touchRy != 0 ? touchRy : padRy);

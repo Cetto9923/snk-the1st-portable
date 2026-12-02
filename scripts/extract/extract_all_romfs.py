@@ -16,6 +16,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nca_romfs import NcaRomFS
 
 
+def safe_destination(output_dir: Path, relative_path: str) -> Path:
+    relative = Path(relative_path)
+    if not relative_path or relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"unsafe manifest path: {relative_path!r}")
+    output_root = output_dir.resolve()
+    destination = (output_root / relative).resolve()
+    if not destination.is_relative_to(output_root):
+        raise ValueError(f"manifest path escapes output directory: {relative_path!r}")
+    return destination
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nsp", type=Path, required=True)
@@ -56,7 +67,11 @@ def main():
     for i, item in enumerate(files):
         rel_path = item["path"]
         size = item["size"]
-        dest = args.output_dir / rel_path
+        try:
+            dest = safe_destination(args.output_dir, rel_path)
+        except (OSError, ValueError) as error:
+            print(f"Refusing unsafe manifest path at entry {i}: {error}", file=sys.stderr)
+            return 2
 
         # Check if already extracted
         if dest.is_file() and dest.stat().st_size == size:

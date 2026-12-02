@@ -7,6 +7,50 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class MovieSyncTests(unittest.TestCase):
+    def test_extractor_seek_propagates_media_failure(self):
+        decoder = (ROOT / 'src/runtime/hle/movie_decoder.cpp').read_text()
+        begin = decoder.index('uint32_t extractor_seek_to(')
+        seek = decoder[begin:decoder.index('\n}', begin) + 2]
+        program = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <mutex>
+constexpr uint32_t OK = 0, UNKNOWN = 0x1000, ARGUMENT = 0x100b;
+using media_status_t = int;
+constexpr media_status_t AMEDIA_OK = 0;
+enum { AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC };
+static media_status_t seek_status;
+static int seeks;
+struct AMediaExtractor {};
+media_status_t AMediaExtractor_seekTo(AMediaExtractor *, int64_t, int) {
+    ++seeks;
+    return seek_status;
+}
+struct ExtractorImpl { std::mutex mutex; AMediaExtractor *ex = nullptr; };
+struct Extractor { void **vtable = nullptr; ExtractorImpl *impl = nullptr; };
+''' + seek + r'''
+int main() {
+    AMediaExtractor extractor;
+    ExtractorImpl impl;
+    impl.ex = &extractor;
+    Extractor self{nullptr, &impl};
+    seek_status = AMEDIA_OK;
+    assert(extractor_seek_to(&self, 1000) == OK);
+    seek_status = -10000;
+    assert(extractor_seek_to(&self, 2000) == UNKNOWN);
+    assert(seeks == 2);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            source = path / 'movie_seek.cpp'
+            source.write_text(program)
+            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', str(source), '-o', str(path / 'test')],
+                           check=True, capture_output=True)
+            subprocess.run([str(path / 'test')], check=True, capture_output=True)
+
     def test_extractor_fps_and_cri_milli_fps_remain_distinct(self):
         decoder = (ROOT / 'src/runtime/hle/movie_decoder.cpp').read_text()
         metadata = decoder[decoder.index('enum Kind '):decoder.index('void format_read(')]

@@ -676,8 +676,12 @@ uint32_t extractor_seek_to(Extractor *self, int64_t time_us) {
     if (!self || !self->impl) return ARGUMENT;
     std::lock_guard<std::mutex> l(self->impl->mutex);
     if (!self->impl->ex) return UNKNOWN;
-    AMediaExtractor_seekTo(self->impl->ex, time_us, AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
-    return OK;
+    media_status_t status =
+        AMediaExtractor_seekTo(self->impl->ex, time_us, AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
+    if (status == AMEDIA_OK) return OK;
+    fprintf(stderr, "[movie] Extractor::SeekTo failed time_us=%lld status=%d\n",
+            (long long)time_us, status);
+    return UNKNOWN;
 }
 
 uint32_t extractor_get_track_index_for_available_data(Extractor *self, size_t *out_track) {

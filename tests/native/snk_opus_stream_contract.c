@@ -348,6 +348,39 @@ static void check_channel_matrix_and_validity(void) {
     printf("channel_matrix stereo_identity/offdiagonal_zero/mono_to_stereo/24_buffers/validity=checked\n");
 }
 
+static void check_wave_rejection_boundaries(void) {
+    int16_t source[] = {16000, -8000, 8000, -16000};
+    struct snk_audio_wave_buffer wave = {
+        .data = source, .bytes = sizeof source, .start = 0, .end = 2
+    };
+    configure_mixer(2);
+    struct snk_audio_voice *voice = snk_voice_find(&voice_key);
+    CHECK(voice != NULL);
+    if (!voice) return;
+
+    wave.bytes = sizeof source - 1;
+    CHECK(snk_audio_v_append_wave(&voice_key, &wave) == 0);
+    wave.bytes = sizeof source;
+    wave.start = UINT32_MAX;
+    wave.end = 0;
+    CHECK(snk_audio_v_append_wave(&voice_key, &wave) == 0);
+    wave.start = 0;
+    wave.end = UINT32_MAX;
+    CHECK(snk_audio_v_append_wave(&voice_key, &wave) == 0);
+    CHECK(snk_audio_v_wave_count(&voice_key) == 0);
+
+    voice->sample_format = 3;
+    wave.end = 2;
+    CHECK(snk_audio_v_append_wave(&voice_key, &wave) == 0);
+    voice->sample_format = 2;
+    voice->mix_src_channels = 0;
+    CHECK(snk_audio_v_append_wave(&voice_key, &wave) == 0);
+    voice->mix_src_channels = SNK_AUDIO_SOURCE_CHANNELS + 1;
+    CHECK(snk_audio_v_append_wave(&voice_key, &wave) == 0);
+    CHECK(snk_audio_v_wave_count(&voice_key) == 0);
+    printf("wave_rejection format/channels/byte_alignment/range=checked\n");
+}
+
 static void check_end_of_stream(void) {
     int16_t source[] = {16000, -8000, 8000, -16000, 4000, -4000, -2000, 2000};
     struct snk_audio_wave_buffer waves[] = {
@@ -613,6 +646,7 @@ int main(int argc, char **argv) {
     check_output_retry();
     check_end_of_stream();
     check_channel_matrix_and_validity();
+    check_wave_rejection_boundaries();
     check_passive_graph_trace();
     check_splitter_effect_trace();
     if (argc > 1) check_game_stream(argv[1]);

@@ -338,7 +338,10 @@ static uint64_t snk_allocator_finalize(void *object) {
     return 0;
 }
 
-#define ALLOC_TRACK_CAP 131072
+#ifndef SNK_ALLOC_TRACK_CAP
+#define SNK_ALLOC_TRACK_CAP 131072
+#endif
+#define ALLOC_TRACK_CAP SNK_ALLOC_TRACK_CAP
 #define ALLOC_TOMBSTONE ((uintptr_t)1)
 
 struct alloc_tracker {
@@ -347,22 +350,95 @@ struct alloc_tracker {
     uint8_t guest;
 };
 
+struct alloc_tracker_overflow {
+    uintptr_t ptr;
+    size_t size;
+    uint8_t guest;
+    struct alloc_tracker_overflow *next;
+};
+
 static struct alloc_tracker s_alloc_track[ALLOC_TRACK_CAP];
+static struct alloc_tracker_overflow *s_alloc_track_overflow;
 static pthread_mutex_t s_track_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void track_alloc(void *p, size_t sz, bool guest) {
-    if (!p) return;
+static bool track_alloc(void *p, size_t sz, bool guest) {
+    if (!p) return false;
     uintptr_t key = (uintptr_t)p & 0x0000ffffffffffffULL;
     pthread_mutex_lock(&s_track_lock);
     uint32_t mask = ALLOC_TRACK_CAP - 1;
     uint32_t idx = (uint32_t)((key >> 4) * 0x9e3779b9u) & mask;
-    while (s_alloc_track[idx].ptr != 0 && s_alloc_track[idx].ptr != ALLOC_TOMBSTONE && s_alloc_track[idx].ptr != key) {
+    uint32_t insert = UINT32_MAX;
+    for (uint32_t probes = 0; probes < ALLOC_TRACK_CAP; ++probes) {
+        if (s_alloc_track[idx].ptr == key) {
+            s_alloc_track[idx].size = sz;
+            s_alloc_track[idx].guest = guest ? 1u : 0u;
+            pthread_mutex_unlock(&s_track_lock);
+            return true;
+        }
+        if (s_alloc_track[idx].ptr == 0 || s_alloc_track[idx].ptr == ALLOC_TOMBSTONE) {
+            if (insert == UINT32_MAX) insert = idx;
+            if (s_alloc_track[idx].ptr == 0) break;
+        }
         idx = (idx + 1) & mask;
     }
-    s_alloc_track[idx].ptr = key;
-    s_alloc_track[idx].size = sz;
-    s_alloc_track[idx].guest = guest ? 1u : 0u;
+    for (struct alloc_tracker_overflow *entry = s_alloc_track_overflow; entry;
+         entry = entry->next) {
+        if (entry->ptr == key) {
+            entry->size = sz;
+            entry->guest = guest ? 1u : 0u;
+            pthread_mutex_unlock(&s_track_lock);
+            return true;
+        }
+    }
+    if (insert != UINT32_MAX) {
+        s_alloc_track[insert].ptr = key;
+        s_alloc_track[insert].size = sz;
+        s_alloc_track[insert].guest = guest ? 1u : 0u;
+        pthread_mutex_unlock(&s_track_lock);
+        return true;
+    }
+    struct alloc_tracker_overflow *entry = malloc(sizeof(*entry));
+    if (!entry) {
+        pthread_mutex_unlock(&s_track_lock);
+        fprintf(stderr, "[snk-hle] allocation tracking table full and overflow allocation failed\n");
+        return false;
+    }
+    entry->ptr = key;
+    entry->size = sz;
+    entry->guest = guest ? 1u : 0u;
+    entry->next = s_alloc_track_overflow;
+    s_alloc_track_overflow = entry;
     pthread_mutex_unlock(&s_track_lock);
+    return true;
+}
+
+static bool track_find(void *p, size_t *out_sz, bool *out_guest) {
+    if (!p) return false;
+    uintptr_t key = (uintptr_t)p & 0x0000ffffffffffffULL;
+    pthread_mutex_lock(&s_track_lock);
+    uint32_t mask = ALLOC_TRACK_CAP - 1;
+    uint32_t idx = (uint32_t)((key >> 4) * 0x9e3779b9u) & mask;
+    for (uint32_t probes = 0; probes < ALLOC_TRACK_CAP; ++probes) {
+        if (s_alloc_track[idx].ptr == 0) break;
+        if (s_alloc_track[idx].ptr == key) {
+            if (out_sz) *out_sz = s_alloc_track[idx].size;
+            if (out_guest) *out_guest = s_alloc_track[idx].guest != 0;
+            pthread_mutex_unlock(&s_track_lock);
+            return true;
+        }
+        idx = (idx + 1) & mask;
+    }
+    for (struct alloc_tracker_overflow *entry = s_alloc_track_overflow; entry;
+         entry = entry->next) {
+        if (entry->ptr == key) {
+            if (out_sz) *out_sz = entry->size;
+            if (out_guest) *out_guest = entry->guest != 0;
+            pthread_mutex_unlock(&s_track_lock);
+            return true;
+        }
+    }
+    pthread_mutex_unlock(&s_track_lock);
+    return false;
 }
 
 static bool track_free(void *p, size_t *out_sz, bool *out_guest) {
@@ -384,6 +460,19 @@ static bool track_free(void *p, size_t *out_sz, bool *out_guest) {
         }
         idx = (idx + 1) & mask;
         if (idx == start) break;
+    }
+    struct alloc_tracker_overflow **link = &s_alloc_track_overflow;
+    while (*link) {
+        struct alloc_tracker_overflow *entry = *link;
+        if (entry->ptr == key) {
+            if (out_sz) *out_sz = entry->size;
+            if (out_guest) *out_guest = entry->guest != 0;
+            *link = entry->next;
+            free(entry);
+            pthread_mutex_unlock(&s_track_lock);
+            return true;
+        }
+        link = &entry->next;
     }
     pthread_mutex_unlock(&s_track_lock);
     return false;
@@ -449,6 +538,10 @@ static void *snk_allocator_allocate(void *object, uint64_t size, uint64_t alignm
             if (aligned_absolute >= absolute && candidate->size >= padding + rounded) {
                 void *block = (uint8_t *)entry->base + aligned;
                 uint64_t taken = padding + rounded;
+                if (!track_alloc(block, rounded, true)) {
+                    pthread_mutex_unlock(&s_alloc_lock);
+                    return NULL;
+                }
                 if (candidate->size == taken) {
                     *slot = candidate->next;
                     free(candidate);
@@ -458,7 +551,6 @@ static void *snk_allocator_allocate(void *object, uint64_t size, uint64_t alignm
                 }
                 entry->used += rounded;
                 pthread_mutex_unlock(&s_alloc_lock);
-                track_alloc(block, rounded, true);
                 heap_trace_alloc(object, block, rounded, true, caller, entry);
                 return block;
             }
@@ -469,10 +561,13 @@ static void *snk_allocator_allocate(void *object, uint64_t size, uint64_t alignm
         uint64_t aligned = (uint64_t)(aligned_absolute - (uintptr_t)entry->base);
         if (aligned_absolute >= absolute && aligned <= entry->capacity && rounded <= entry->capacity - aligned) {
             void *block = (uint8_t *)entry->base + aligned;
+            if (!track_alloc(block, rounded, true)) {
+                pthread_mutex_unlock(&s_alloc_lock);
+                return NULL;
+            }
             entry->bump = aligned + rounded;
             entry->used += rounded;
             pthread_mutex_unlock(&s_alloc_lock);
-            track_alloc(block, rounded, true);
             heap_trace_alloc(object, block, rounded, true, caller, entry);
             return block;
         }
@@ -498,9 +593,13 @@ static void *snk_allocator_allocate(void *object, uint64_t size, uint64_t alignm
                 (unsigned long long)rounded);
         return NULL;
     }
+    if (!track_alloc(block, rounded, false)) {
+        free(block);
+        pthread_mutex_unlock(&s_alloc_lock);
+        return NULL;
+    }
     entry->used += rounded;
     pthread_mutex_unlock(&s_alloc_lock);
-    track_alloc(block, rounded, false);
     heap_trace_alloc(object, block, rounded, false, caller, entry);
     return block;
 }
@@ -552,39 +651,53 @@ static void *snk_allocator_reallocate(void *object, void *block, uint64_t size) 
     if (!block) return snk_allocator_allocate(object, size, 16);
     size_t old_sz = 0;
     bool guest = false;
-    if (track_free(block, &old_sz, &guest)) {
-        if (guest) {
-            void *next = snk_allocator_allocate(object, size, 16);
-            if (!next) {
-                track_alloc(block, old_sz, true);
-                return NULL;
+    if (!track_find(block, &old_sz, &guest)) {
+        fprintf(stderr, "[snk-hle] nn::mem::StandardAllocator::Reallocate: refusing untracked block=%p\n", block);
+        return NULL;
+    }
+    void *next = snk_allocator_allocate(object, size, 16);
+    if (!next) return NULL;
+    size_t copy = size < old_sz ? (size_t)size : old_sz;
+    if (copy) memcpy(next, block, copy);
+
+    size_t removed_sz = 0;
+    bool removed_guest = false;
+    if (!track_free(block, &removed_sz, &removed_guest)) {
+        size_t next_sz = 0;
+        bool next_guest = false;
+        if (track_free(next, &next_sz, &next_guest)) {
+            if (next_guest) {
+                struct snk_allocator *entry = allocator_entry(object, false);
+                pthread_mutex_lock(&s_alloc_lock);
+                if (!allocator_owns_locked(entry, next)) entry = allocator_owner_locked(next);
+                allocator_free_guest_locked(entry, next, next_sz);
+                pthread_mutex_unlock(&s_alloc_lock);
+            } else {
+                free(next);
+                struct snk_allocator *entry = allocator_entry(object, false);
+                if (entry) {
+                    pthread_mutex_lock(&s_alloc_lock);
+                    if (entry->used >= next_sz) entry->used -= next_sz; else entry->used = 0;
+                    pthread_mutex_unlock(&s_alloc_lock);
+                }
             }
-            size_t copy = size < old_sz ? (size_t)size : old_sz;
-            if (copy) memcpy(next, block, copy);
-            struct snk_allocator *entry = allocator_entry(object, false);
-            pthread_mutex_lock(&s_alloc_lock);
-            if (!allocator_owns_locked(entry, block)) entry = allocator_owner_locked(block);
-            allocator_free_guest_locked(entry, block, old_sz);
-            pthread_mutex_unlock(&s_alloc_lock);
-            return next;
         }
-        void *next = realloc(block, (size_t)size);
-        if (!next) {
-            track_alloc(block, old_sz, false);
-            return NULL;
-        }
-        track_alloc(next, (size_t)size, false);
+        return NULL;
+    }
+    if (removed_guest) {
+        struct snk_allocator *entry = allocator_entry(object, false);
+        pthread_mutex_lock(&s_alloc_lock);
+        if (!allocator_owns_locked(entry, block)) entry = allocator_owner_locked(block);
+        allocator_free_guest_locked(entry, block, removed_sz);
+        pthread_mutex_unlock(&s_alloc_lock);
+    } else {
+        free(block);
         struct snk_allocator *entry = allocator_entry(object, false);
         if (entry) {
             pthread_mutex_lock(&s_alloc_lock);
-            if (entry->used >= old_sz) entry->used = entry->used - old_sz + size;
+            if (entry->used >= removed_sz) entry->used -= removed_sz; else entry->used = 0;
             pthread_mutex_unlock(&s_alloc_lock);
         }
-        return next;
-    }
-    void *next = snk_allocator_allocate(object, size, 16);
-    if (next && block && old_sz) {
-        memcpy(next, block, size < old_sz ? size : old_sz);
     }
     return next;
 }

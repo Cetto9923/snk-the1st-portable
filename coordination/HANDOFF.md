@@ -2059,3 +2059,13 @@ T97 发布 v50 同缓存和同档三轮，回城最大实际呈现间隔 349.26�
 T97 真机 v60 内存增量按已知荣耀底座和当前 1.07 Build ID 选择。正常启动 355+18，含全部配方的本地清单 373+0，到城后本地配方文件哈希逐轮一致。关闭／开启回城峰值 332.62／49.89 ms，主街约 29 FPS，标题单次 25.39／27.43 s。包、差分、源码身份和原始证据在 `.local/t97/sewer-light/` 的 `V60GateEvidence/`、`apk-gate-warm-v60/` 与 `source-gate-warm-v60-manifest.json`。复算 `python3 .local/t97/sewer-light/analyze-v60-gate-profile.py V60Gate`。结束已校验恢复原 v50、三个档和原机位。下一轮主街按命令包、槽与资源寿命细分持续 CPU/GPU 开销。
 
 T97 v61 荣耀洛连特随动两组各八帧。仅槽探针最大顶层包占 99.997%，扣已记录槽等待和清理后约 30.25 ms，槽 GPU 时间戳合计 24.47 ms，游戏提交的可证间隔合计中位 8.18 ms。旧通道探针触发驻留回退、额外围栏等待和较低内部视口，常态以仅槽探针测量。复算 `python3 .local/t97/sewer-light/analyze-v61-frame-budget.py V61Budget V61GpuBudget`。两次回装 v50 与原机位、档位、缓存及设置复核。下一轮在大命令包内部取封闭段、数据依赖和可独立工作量，保持原 Vulkan 资源生命周期。
+
+## 2026-12-02 T99 审查修复与每日稳定基线
+
+在 `task/T99-review-fixes` 工作树中处理审查发现，主工作树保持只读。菜单安全区、AAudio 流生命周期、软键盘请求代际、存档目录整体替换、分配跟踪满表与 realloc、音频 WaveBuffer 边界、媒体 seek 失败传播、RomFS 路径逃逸和诊断转储默认关闭均已修复或补齐回归。
+
+`tests/runtime` 24 项、`tests/graphics` 136 项（1 项私有 fixture 跳过）、`tests/installer` 18 项、`tests/extract` 6 项、设备宿主契约 22 项、宿主 Java 契约 4 项、全量 Java 编译与 profile 门禁均退出 0。Opus 流契约在 ASan/UBSan 下退出 0。Android ARM64 音频生命周期契约编译退出 0，但因设备不可达未运行。
+
+正式 APK 为 `0.11` / versionCode 16，包名 `org.snk.the1st.gamewindow`，v3 签名证书 SHA-256 为 `0203b98094ec6fd5811162a236b376241e8425653996744c418e0cc00696969d`。APK SHA-256 为 `e213d9aa10a33084db6bd567da927a4d90b4b33f74aad10d7ed5ab4974b792a4`。交付目录 `.local/t99-daily-20261202/` 包含 APK、SHA-256 侧车文件和 README，发布证据校验 `pass`；游戏数据 ZIP 未包含，游戏数据仍由用户自备。
+
+设备 mDNS 仍发现 `adb-A42BBB5109000333-WDqIG6` 与 ROD2-W69，但连接返回 `No route to host`。因此 0.11 的覆盖安装、菜单实际触摸、标题读档、户外站立/移动/转镜、音画和实体屏幕闪动均记作 NOT_RUN。历史荣耀户外独立渲染帧约 29–43 FPS，稳定 60 FPS 未达成。下一步在设备重新可达时先保留 APK、设置和存档，再执行 `adb install -r --no-incremental` 和真实场景采样。

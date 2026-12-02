@@ -7389,6 +7389,7 @@ static void dump_lut_input_bytes(const char *key,const char *kind,uint32_t bindi
 static int s_diag_draw_cnt = 0;
 static bool s_do_dump = false;
 static bool s_dump_done = false;
+static bool s_draw_dump_enabled = false;
 static FILE *s_dump_file = nullptr;
 static int s_dump_draw_idx = 0;
 static void scene_rt_note_draw(){
@@ -10320,7 +10321,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     uint32_t count;vkGetPhysicalDeviceQueueFamilyProperties(cfg.physical,&count,nullptr);std::vector<VkQueueFamilyProperties> queues(count);vkGetPhysicalDeviceQueueFamilyProperties(cfg.physical,&count,queues.data());if(cfg.queue_family>=count || (queues[cfg.queue_family].queueFlags&(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT))!=(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT)){if(error&&bytes)snprintf(error,bytes,"Graphics+compute queue family required");return -1;}
     timestamp_bits=queues[cfg.queue_family].timestampValidBits;
     {const auto &l=properties.limits;VkDeviceSize a=256;for(VkDeviceSize x:{l.minUniformBufferOffsetAlignment,l.minStorageBufferOffsetAlignment,l.minTexelBufferOffsetAlignment,l.optimalBufferCopyOffsetAlignment,l.nonCoherentAtomSize,VkDeviceSize(16)})while(a<x)a<<=1;arena_alignment=a;}
-    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);const char *tablet=getenv("FFRS_PROFILE_TABLET");FILE *m=tablet && tablet[0]=='1'?fopen((parent+"/gfx-honor-pipeline-diag").c_str(),"rb"):nullptr;honor_pipeline_diagnostics=false;if(m){honor_pipeline_diagnostics=fgetc(m)=='1';fclose(m);}}
+    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);const char *tablet=getenv("FFRS_PROFILE_TABLET");FILE *m=tablet && tablet[0]=='1'?fopen((parent+"/gfx-honor-pipeline-diag").c_str(),"rb"):nullptr;honor_pipeline_diagnostics=false;if(m){honor_pipeline_diagnostics=fgetc(m)=='1';fclose(m);}FILE *d=fopen((parent+"/gfx-draw-dump").c_str(),"rb");s_draw_dump_enabled=false;if(d){s_draw_dump_enabled=fgetc(d)=='1';fclose(d);}xbg_logf("NVN draw dump=%d (marker gfx-draw-dump)",int(s_draw_dump_enabled));}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string parent=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((parent+"/gfx-codex-frame-metrics").c_str(),"rb");bool enabled=false;if(m){enabled=fgetc(m)=='1';fclose(m);}if(enabled){std::string path=parent+"/codex-frame-"+std::to_string(getpid())+".csv";int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0644);if(fd>=0){frame_trace.file=fdopen(fd,"wb");if(!frame_trace.file)close(fd);else{setvbuf(frame_trace.file,nullptr,_IOFBF,65536);fputs("frame,monotonic_ns,texture_serial,image_writer,draws,dispatches,submissions,present_result\n",frame_trace.file);xbg_logf("CODEX_FRAME metrics path=%s maxRows=120000 flushEvery=60",path.c_str());}}}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-codex-gpu-step";FILE *m=fopen(marker.c_str(),"rb");codex_gpu_step=false;if(m){codex_gpu_step=fgetc(m)=='1';fclose(m);}xbg_logf("CODEX_GPU step diagnosis=%d",int(codex_gpu_step));}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-mode";FILE *m=fopen(marker.c_str(),"rb");sync_mode=false;if(m){sync_mode=fgetc(m)=='1';fclose(m);}}
@@ -11108,7 +11109,7 @@ extern "C" int64_t xbg_adpf_target_ns() {
 }
 
 static void xbg_present_texture_now(const win_t *window,const tex_t *texture){gfx_worker_cpu_update();std::lock_guard<std::recursive_mutex> lock(mutex);preflight_cpu_reads();{SiteScope site(SITE_PRESENT);cur_op=61;TimingRoot timing_root;CPU_SCOPE(Other);need(initialized&&cfg.present,"Game presentation callback not installed");uint64_t present_begin=timing_clock();Image &im=get_image(texture,false);need(im.gpu_written,"Game tried to present a texture never rendered");probe_present(im);
-    if (honor_pipeline_diagnostics && !s_dump_done) {
+    if (s_draw_dump_enabled && !s_dump_done) {
         if (s_do_dump) {
             s_do_dump = false;
             s_dump_done = true;
