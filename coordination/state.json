@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T07:59:36+08:00",
+  "updated_at": "2026-12-02T08:10:52+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质和跨设备稳定性"
       ],
-      "recovery": "T97 可用隔离 v43 与 field-city-generation.py 分别执行 FieldLateOff FieldLateOn FieldLateReturn，用 analyze-city-generation.py 带三个用例名复算，并运行 restore-city-generation.py。424 条清单的两条真机配方由 prepare-city-late-warm.py 核验。追踪 a4730a77ca9f2a4e 命中、同场帧间隔及 450p 是否复现。持续帧预算继续核对 11 MiB 可写路径和独立 GPU 通道，轻闪及跨设备继续分别取证。",
-      "checkpoint": "84ee12f 后 v43 主街池释放额外等待归零，审计2545次一致，启用省3.68 MiB/帧，关闭／开启／回切为34.95／35.79／35.40 FPS，最长帧仍有88.59 ms。两条迟到的图形配方已核验组成424条候选。四段系统录屏未检出达到阈值的亮暗反转。原前台、22包与隔离档已恢复；轻闪、稳定60 FPS及跨设备待验。"
+      "recovery": "T97 的 v43 主街数据用 /opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-city-generation.py FieldLateOff FieldLateOn FieldLateReturn 复算。v44 诊断复算同目录 analyze-city-pipelines.py，恢复隔离版本核对用 restore-city-generation.py 44。424 只作隔离新参照。继续实际 CPU 排他热点和 GPU 通道复采，优先确认全屏链及高片元材质的真正毫秒成本，再核对 11 MiB 与更大数据的多消费者寿命。实体屏轻闪、连续运动和跨机型仍需验收。",
+      "checkpoint": "8234b13 后验证 v43 的 422／424／422；主街35.15／35.68／35.44 FPS，最长61.19／44.60／59.92 ms。v44 精确证明两条驱动创建12.96／20.39 ms移至预热，荣耀无宿主指针导入。五轮存档和缓存、原前台及22包恢复通过。424保持隔离，稳定60 FPS、轻闪和跨设备待验。"
     }
   ],
   "blockers": [
