@@ -1283,3 +1283,19 @@ Khronos 官方样例依赖相同的绑定状态及设备驻留的参数缓冲。
 进程级 FrameTimeline 只捕到活动窗口层，游戏 SurfaceView 的实际呈现由 `dumpsys SurfaceFlinger --latency` 的游戏图层去重呈现时间戳得到。系统轨迹包含 GPU 频点变化，无 GPU 通道区间。同期主街 10 次 KGSL 样本的全设备忙碌比例中位 75.06%，它是驱动汇总窗口，不能按游戏帧或进程归因。通过只读 NDK 探针确认同一驱动两个队列族均有 48 位 Vulkan 时间戳，周期约 52.08 ns，未声明 KHR/EXT 两种校准时间戳扩展，所以当前无驱动提供的 CPU/GPU 绝对时钟映射。[Android 帧时间测量](https://developer.android.com/android-performance-analyzer/analyze/frame-times) · [Perfetto FrameTimeline](https://perfetto.dev/docs/data-sources/frametimeline) · [公开 KGSL 计数实现](https://android.googlesource.com/kernel/msm/%2B/5f65a2ac2505d5e0c122d5e54a58194c873b426c/drivers/gpu/msm/kgsl_pwrctrl.c)
 
 复算 `python3 .local/t97/sewer-light/analyze-timeline-v50.py V50AlignedRepeat`。原件 `V50Aligned*`、`V50AlignedRepeatTrace/route.perfetto-trace`、`analysis.json` 及同目录探针源码和退出码。第二轮采集、复算、游戏机位和三份档位恢复均退出 0。原独立窗口包进程持续存活。下一轮以相同缓存初态的隔离回切和已有带帧号的管线创建探针，核对发布 v50 的城门长停顿；主街另按命令包、槽位及资源代际，量已有渲染路径中可提前 CPU 准备的工作与提交等待区间，GPU 优先核对五附件主几何与全屏照明的真实带宽成本。仍保留原生速度、视口和未知驱动回退。60 FPS、实屏闪烁、原速长测和其他机型尚待实测。当前发布基线仍为专用目录下已校验的 v50。
+
+### 12 月 2 日 · 回城停顿的逐帧归因与 18 条配方回切
+
+荣耀 ROD2-W69、Android 16、Adreno 735 驱动 0x802fa02e，当前发布 v50，实装 APK `cc0320301b5da569d3df21277246689d136b63fc5093f8164fafd2ba83eb659b`，ELF Build ID `99467331944509d4190f319fc57303b66d020913`，游戏 1.07、校正主模块 98824e16…、原生底座 1。三轮都重启同一个 APK，从同一隔离档实走出城 8 秒、回城 8 秒和主街 12 秒。复用 v50 内置的管线单调时钟诊断，三轮均开启。同一份应用 Vulkan 二进制缓存 SHA-256 `41ea5e22022ed5d9767f0ecd7e782c99cc6462feffa191a5049c935cb900d963` 在每轮启动前逐字节恢复。A1 与 A2 的原始 355 条清单相同，B 仅追加 18 条在 A1 的真实长帧内命中且与捕获原记录逐个对应的图形配方。厂家内部缓存沿设备运行状态，未强制清理。
+
+| 实测 | 出城最大实际呈现间隔 | 回城最大实际呈现间隔 | 主街最大实际呈现间隔 | 主街实际呈现 FPS | 三段大于 100 ms 的呈现次数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 原清单 | 149.68 ms | 349.26 ms | 199.57 ms | 29.36 | 3／1／4 |
+| B 追加 18 条 | 83.16 ms | 49.89 ms | 66.53 ms | 28.90 | 0／0／0 |
+| A2 原清单回切 | 133.05 ms | 349.26 ms | 182.94 ms | 29.07 | 2／1／3 |
+
+回城三轮温控均为 2。A1 的工作帧 2553→2554 间隔为 340.98 ms，A2 的 2375→2376 为 343.02 ms。同一四条 Vulkan 图形管线分别有 292.97 ms 和 293.65 ms 与各自的帧间隔重合。B 相同两个片元模块仍在同段加载，四条配方都没有超过日志的 2 ms 驱动创建阈值。对应 B 统计块有四次预热取用，另有两次创建合计 0.8 ms。当前诊断只保留超过阈值的记录，四次快速取用的单笔身份需要用细化探针补证。A1／B／A2 预热工作线程合计耗时 3979／4934／2610 ms，构建成功 328／346／328，既有失败数均为 27。合计耗时来自多个工作线程，启动墙钟需单独验收。按 Khronos 的管线管理方法前移已知创建，按 FFRS L-182/L-183 的原则核对同热态和真实呈现。[Khronos 管线管理](https://docs.vulkan.org/samples/latest/samples/performance/pipeline_cache/README.html)
+
+三轮主街实际呈现 P95 均为 49.89 ms。B 主街 CPU 提交块中位 31.85 ms、GPU 25.84 ms，主街持续 60 FPS 还需独立优化。主街 A1／A2 温控 2→3，B 为 2→2，不能跨这三轮量持续吞吐收益。三组路线终点截图均到达城外路段、洛连特内侧与主街围栏，保存在 `V50GateBaseFixture/route-comparison.jpg`。截图验收覆盖路线和画面结构，时域闪烁和原速长测继续以实体屏和实际流程验证。
+
+复算 `python3 .local/t97/sewer-light/compare-v50-gate-pipelines.py V50GateBase V50GateWarm V50GateReturn`。候选完整清单 SHA-256 `8baee77aac272b932f835b94aa4c47a4fe26a946c28465874b96e660cf643fee`，单独的 18 条增量 `timed-graphics.delta` SHA-256 `f1b1bc1f96c148f1f1207da452532b873ee1799c8b57f01d02f0bf01891be18b`，由现有图形配方检查器确认 18 条无重复且模块身份和记录边界匹配。原始数据、候选、配方来源和恢复记录均在 `.local/t97/sewer-light/V50Gate*`。三轮采集与复算均退出 0。结束时核对原三份隔离档、设置、两份缓存、装机 APK 和原窗口包 PID，并恢复荣耀洛连特原机位。当前可复测发布仍按专用游戏发布目录下的荣耀 v50。后续如将配方晋升为候选，需分别验证既有缓存合并、已知设备的预热时间和未知设备原路径。并行命令准备先测可独立录制的原生保持顺序段，再按每线程独立命令池和资源寿命测同热态真实收益。[Khronos 多线程命令记录](https://docs.vulkan.org/samples/latest/samples/performance/command_buffer_usage/README.html)

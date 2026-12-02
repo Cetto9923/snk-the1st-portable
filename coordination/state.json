@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "荣耀 v50 同路线采样 .local/t97/sewer-light/V50AlignedRepeatTrace/analysis.json 和 restore.json。复算 python3 .local/t97/sewer-light/analyze-timeline-v50.py V50AlignedRepeat。下一轮按相同缓存初态及带帧号的创建时间诊断城门尖峰，主街核对命令包、槽位和几何／照明带宽。发布根目录 /Users/yuyan9923/GitHub/游戏发布包。60 FPS、实屏闪烁、原速长测和其他机型待验。",
-      "checkpoint": "b6526d1 主剔除提前提交仅有 1 个主街零实例提前就绪。发布 v50 荣耀复跑主街实际呈现 29.40 FPS，图形线程每帧 CPU 运行中位 32.01 ms，Vulkan GPU 块 23.58–27.05 ms。两轮分别验证城门尖峰与持续吞吐，结束恢复原机位及三个档。未改 APK。"
+      "recovery": "荣耀 v50 回切数据 .local/t97/sewer-light/V50GateBaseFixture/comparison.json，复算 compare-v50-gate-pipelines.py V50GateBase V50GateWarm V50GateReturn。回城尖峰确认为四条实际同步创建，18 条候选增量保存在同目录 timed-graphics.delta。后续隔离验证候选合并本地缓存、启动时间和设备回退，主街继续减少持续 CPU 与 GPU 工作。发布根目录 /Users/yuyan9923/GitHub/游戏发布包。60 FPS、实屏闪烁、原速长测和其他机型待验。",
+      "checkpoint": "7c8cbd5 主街帧、GPU 和调度对齐。发布 v50 同输入清单 A1／B／A2 回城最大实际呈现 349.26／49.89／349.26 ms，两次原清单的同四条 Vulkan 创建各占约 293 ms。主街 29.36／28.90／29.07 FPS，见温控差异。恢复原机位、档位、缓存与装机。候选未发布。"
     }
   ],
   "blockers": [

@@ -2053,3 +2053,5 @@ T97 v58 荣耀同包主街关闭／开启／回切 30.47／30.09／30.10 FPS，�
 T97 v59 荣耀三个实景各八帧，均每帧提前提交一批；主街 2,433 个驻留绘制中只有 1 个零实例在准备前检测到已完成，主街 30.40 FPS。仅隔离取证，结束恢复 v50、原机位、三档与 22 包。复算 `.local/t97/sewer-light/analyze-cull-early.py`。复盘空粒子、相邻合并及空绘制均未改善整帧；后续按同热态对齐真实帧、图形线程、GPU 繁忙与 SurfaceFlinger，荣耀已确认 Perfetto FrameTimeline/ftrace 和只读 gpubusy。发布根目录按用户明确路径。[提前提交实测与后续预算](reports/T97-docked-60fps.md)
 
 T97 发布 v50 荣耀同档两次实走城门和洛连特主街。第一轮回城最大实际呈现间隔 365.89 ms，代表帧仅确认约 17.97 ms 着色器加载，所处 60 帧窗有同步管线创建。复跑回城峰值 66.53 ms。主街复跑实际呈现 29.40 FPS，图形线程运行中位 32.01 ms，GPU 23.58–27.05 ms。复算 `python3 .local/t97/sewer-light/analyze-timeline-v50.py V50AlignedRepeat`，结果与恢复在 `.local/t97/sewer-light/V50AlignedRepeatTrace/`。保持发布 v50 和原机位、三档。下一轮区分首趟管线创建与主街持续预算，设备无 KHR/EXT 校准时间戳扩展。
+
+T97 发布 v50 同缓存和同档三轮，回城最大实际呈现间隔 349.26／49.89／349.26 ms。两次原清单最大工作帧均命中同四条同步 Vulkan 创建，交叠约 293 ms。中间轮追加 18 条真实配方后，三段实际呈现无超过 100 ms，主街仍约 29 FPS。复算 `python3 .local/t97/sewer-light/compare-v50-gate-pipelines.py V50GateBase V50GateWarm V50GateReturn`，候选增量和逐帧证据在 `V50GateBaseFixture/`，荣耀恢复凭据在 `V50GateReturnFixture/restore.json`。专用游戏发布目录继续提供已验收 v50。下一轮隔离验证合并缓存及冷启动，持续帧预算按命令与图形资源寿命推进。
