@@ -1,6 +1,7 @@
-// Geometric proof of a full-coverage first draw (pure function, unit test tests/t_cover.c): whether this draw touches every pixel of the whole block of that attachment level.
-// Conditions (all must hold): the scissor covers the whole block; the viewport is exactly (0, 0, W, H) (NDC [-1,1]^2 is the whole block); some non-culled triangle encloses the four corners in NDC (closed containment:
-// pixel centers are all inside the square, so the four corners being in the closed triangle means the whole block is inside); every vertex has w = 1 and z in [0,1] (unchanged by perspective divide and depth clipping).
+// Geometric proof of a full-coverage first draw (pure function, unit test tests/t_cover.c): whether this draw touches every pixel of the drawn block of that attachment level.
+// Conditions (all must hold): the scissor covers the drawn block; the viewport is origin-aligned and either the whole block (0, 0, W, H) or an integral sub-rectangle of it (0, 0, w, h), so NDC [-1,1]^2 is exactly that block;
+// some non-culled triangle encloses the four corners in NDC (closed containment: pixel centers are all inside the square, so the four corners being in the
+// closed triangle means the whole block is inside); every vertex has w = 1 and z in [0,1] (unchanged by perspective divide and depth clipping).
 // Winding: in NDC (y up) counter-clockwise is front; odd-numbered triangles of a strip have reversed vertex order. Anything unrecognized does not hold.
 #pragma once
 #include <math.h>
@@ -11,8 +12,21 @@ enum { NVN_COVER_CULL_NONE = 0, NVN_COVER_CULL_FRONT = 1, NVN_COVER_CULL_BACK = 
 static inline int nvn_cover(const float (*v)[4], int n, int prim, int cull, int front_ccw,
                             int has_vp, const float vp[4], int has_sc, const int sc[4], long W, long H) {
     if (W <= 0 || H <= 0 || n < 3) return 0;
-    if (has_sc && !(sc[0] <= 0 && sc[1] <= 0 && (long)sc[0] + sc[2] >= W && (long)sc[1] + sc[3] >= H)) return 0;
-    if (has_vp && !(vp[0] == 0 && vp[1] == 0 && vp[2] == (float)W && vp[3] == (float)H)) return 0;
+    // 视口可以是附件左上角原点对齐的整数子矩形：NDC [-1,1]^2 正好映射到该矩形，所以包住四个 NDC 角点的
+    // 三角形覆盖的就是这个矩形的每个像素。游戏自己的掌机/第二档分辨率就是这种布局，并且只合成该矩形，
+    // 外围像素从不被读取，因此跳过它们的加载仍然安全。
+    // The viewport may be an origin-aligned integer sub-rectangle of the block: NDC [-1,1]^2 maps onto exactly
+    // that rectangle, so a triangle enclosing the four NDC corners covers every pixel of it. The game's own
+    // handheld and second-tier render sizes use this layout and composite only that rectangle (the surrounding
+    // pixels are never read), so skipping their load stays safe.
+    double cw = (double)W, ch = (double)H;
+    if (has_vp) {
+        if (!(vp[0] == 0 && vp[1] == 0)) return 0;
+        cw = vp[2]; ch = vp[3];
+        if (!(cw > 0 && ch > 0 && cw <= (double)W && ch <= (double)H)) return 0;
+        if (cw != (double)(long)cw || ch != (double)(long)ch) return 0;   // integral pixel rectangle
+    }
+    if (has_sc && !(sc[0] <= 0 && sc[1] <= 0 && (double)sc[0] + sc[2] >= cw && (double)sc[1] + sc[3] >= ch)) return 0;
     if (prim != NVN_COVER_TRIANGLES && prim != NVN_COVER_TRIANGLE_STRIP) return 0;
     if (cull == NVN_COVER_CULL_BOTH) return 0;
     for (int k = 0; k < n; k++)
