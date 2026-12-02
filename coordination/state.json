@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T09:28:25+08:00",
+  "updated_at": "2026-12-02T09:40:28+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "荣耀同机 USB 的 v50 布局复测用 .local/t97/sewer-light/run-honor-touch-v2.py FieldBudgetHonorTouchFinal，恢复验证用同目录 verify-budget-original.py restore 50，基线 .local/t97/baselines/v50-honor-touch/。下一轮取证 v48 的绘制资源和持续 CPU 复制，分析用 analyze-city-targets.py FieldBudgetTargetsV2 和 analyze-city-budget.py。轻闪、原速长测和跨设备仍待验。",
-      "checkpoint": "8170d18 荣耀 v50 全宽和触控已真机验证。v51 加大手机常用键与实际命中间距，16 项主机回归、同原生库与同签名 APK 核验通过，候选 .local/t97/candidates/v51-phone-touch/，手机上机待验。荣耀前台仍为 v50。稳定 60 FPS、轻闪和跨设备待验。"
+      "recovery": "荣耀 USB 两轮诊断后均恢复 v50 和洛连特原机位。复算 .local/t97/sewer-light/analyze-city-targets.py FieldBudgetTargetsV2 与 analyze-particle-copy.py，恢复见 targets-v2-from-v50/restore.json 和 particle-audit-from-v50/restore.json。下一轮取绑定 17 实际输入与存储谓词，结合其它写入绑定和围栏寿命确认安全路径。稳定 60 FPS、轻闪、原速长测及跨设备待验。",
+      "checkpoint": "965aa16 手机触控候选已归档。v48 八帧测得每帧三笔 D32 绘制之间有写者和内容代际推进；v52 六帧绑定 23 的 4 MiB 退休发布逐字节无变化，配到五次同内容重传。隔离诊断后 v50、原机位、三份档与 22 安装包恢复核验通过。"
     }
   ],
   "blockers": [

@@ -1126,3 +1126,19 @@ v49、v50 测试后各三份隔离存档字节一致，横屏偏好按测试前�
 主机运行 16 项回归，含宽窄横屏、非对称安全区、反向映射和窄窗口下的 15 个控制区域边界与最小净距。使用 `/opt/anaconda3/bin/python3 -m pytest -q tests/device/test_menu_safe_area.py tests/device/test_diagnostic_report.py tests/device/test_profile_environment.py tests/device/test_snk_docked_boot.py tests/device/test_snk_pad_lifecycle.py tests/graphics/test_snk_present_mode_scope.py` 复算。测试中的窗口覆盖是几何契约，手机实机手感待验。[Android 触控区域参考](https://support.google.com/accessibility/android/answer/7101858)
 
 v51 候选 `org.snk.the1st.t97light`、0.3-t97light-phone-touch、版本码 51，APK SHA-256 `96b922e5154fbd87d5f031a2145d897eeff5854d3d655b73387009358f5cdcb8`，原生库、签名与 v50 一致。采用私有基点 `61f7ab5` 及 v50 三份源补丁再加 `source-phone-touch-only.patch`，新补丁 SHA-256 `5306f6c3a9d4bea6d8843e93d7b36a61ff1d5d187b260306cf45d18f286cd019`。构建、DEX 内容、ZIP CRC、哈希和主机回归核验通过。真实手机执行 NOT_RUN。荣耀仍在已验收的 v50 洛连特，此轮设备操作仅为读取状态。候选及校验材料在 `.local/t97/candidates/v51-phone-touch/`。持续帧预算与跨机型验收保持开放。
+
+### 12 月 2 日 · 洛连特深度读写与粒子缓冲真机取证
+
+跟踪基点为 `965aa16`，使用荣耀 ROD2-W69 USB、游戏 1.07、校正主模块 SHA-256 `98824e16a91c4f94ba113756cb30c272c211b117fd50a19cce3188c14e597022`、底座模式 1 与 424 条预热。两轮从 v50 隔离包同签名保数据覆装，分别实走出城 8 秒、回城 8 秒、主街 10 秒，随后恢复原字节 v50、三份隔离档和活动缓存。实景截图区域回到原机位，原窗口亮度修正版维持同一进程，22 个安装包和存档核验通过。两份恢复记录为 `.local/t97/sewer-light/{targets-v2-from-v50,particle-audit-from-v50}/restore.json`，两轮运行及复算退出 0。
+
+v48 的 APK SHA-256 为 `f37addb732fd9f34ef073d8d4b8ac1bacabc97b8235e6ca07b3ac65fc41f2c58`，ELF Build ID `c26afcd3570a469947a0f89de1e9c87fa588a151`。私有基点 `61f7ab5` 加 v45、v47 源补丁及 `city-target-trace-v48.diff`，最后补丁 SHA-256 `01d0d2232d90c69b5ad8dfd74cf50dc0c75d74a3ae98be51bfb0f6b55b50c1e6`。实景出城、回城、主街 33.96／32.06／30.01 FPS，主街 P95 43.51 ms，最长 66.09 ms，温控 3→3。八个连续主街工作帧 2973–2980 的 GPU 查询完整。渲染视口由 1600×900 动态降至 1376×774。这是带查询与记录的取证窗。
+
+- `0c677b08882045e1` 每帧三次独立绘制，共 24 笔。绑定 10 最近邻读取 1600×900 D32，写另一张 D32，三笔合计中位 0.528 ms。同一源图的写者记录和资源内容代际在本帧三笔间均推进，现有覆盖检查也未证实覆盖整个附件。替换为图像复制还需证明坐标映射及动态视口之外的内容保留。
+- `6c5ec787f4582cfc` 每帧一次写 1600×900 B10G11R11，实际着色器 12 次采样加 2 次 gather，耗时中位 0.887 ms。
+- `c6a10e2925f6657e` 每帧一次，800×450，深度附件同时作为采样资源，启用深度测试且关闭深度写入，耗时中位 0.834 ms。后续处理需保留相应附件内容。
+
+v52 隔离审计以 v51 的 Java 布局和私有生产原生基点为基础。APK SHA-256 `f37978baf24811143348491fba0aea8b1206f55d1940a0fffcc2bbec2a4b9590`，ELF Build ID `c19cca4f8dc247cffb876b2e14c7d36561104f6e`，`particle-diff-xbg.diff` 与 `particle-diff-lineage.diff` 的 SHA-256 分别为 `e0eb46b6d124d52eda215711e478bb9b1f281465cb0268e90e01b491b15a7799` 和 `3cbbee26261bcef5fccaa1a0f16d2cb1b3a2d52807f49f3b87680a5a32341cf1`。出城、回城、主街 34.15／33.55／30.18 FPS，主街 P95 42.04 ms，最长 58.57 ms，温控 2→3。只增加边界内取证，仍按原路径复制。主街六个连续工作帧 2872–2877 收齐 3,204 条记录，无丢失。
+
+计算着色器 `342eaea42136f6fc` 的绑定 23 每帧一次退休发布，每笔 4,194,304 字节。逐字节比较在既有 GPU 等待与缓存失效处理之后、原 memcpy 之前执行。六笔共 24 MiB，变化字节均为零。区间内还匹配五次随后重新上传，逐字节一致且脏页跟踪为干净，记录中未见期间相交写入。这只覆盖该绑定及六帧。下一轮采集绑定 17 实际计算输入，结合存储指令路径确认绑定 23 的免往返条件，并检查其它可写绑定、正常消费者与围栏寿命。原生生产路径未应用跳过条件。
+
+原始日志、原生库、补丁和恢复材料均在 `.local/t97/sewer-light/`。复算使用 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-city-targets.py FieldBudgetTargetsV2` 与 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-particle-copy.py`。稳定 60 FPS、实屏轻闪、手机触控手感及其它机型仍待实机验收。

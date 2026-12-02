@@ -2033,3 +2033,5 @@ T97 固定 v45 与一键报告 v47 两份可复测 APK，并保存源码补丁�
 T97 根据荣耀实机反馈取消菜单右栏，3000×1920 面板在 1920×1080 输出下等比居中显示约 3000×1687，左上菜单配紧凑双摇杆。v50 实走出城、回城、主街，确认全宽、镜头、正反横屏、诊断入口和同进程后台恢复。首轮肩键挡头像已在 v50 上移。布局源基线 v50 保存于 `.local/t97/baselines/v50-honor-touch/`，其原生库与 v45/v47 相同。14 项主机回归、22 包和存档偏好核对通过。主街 30.22 FPS，轻闪及跨设备仍开放。v48 资源取证包已构建，下一轮先确认平板前台状态后再单独试验，复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-city-targets.py FieldBudgetTargetsV2`。[荣耀全宽触控与实测](reports/T97-docked-60fps.md)
 
 T97 手机默认按反馈扩大。标准可用窗口的 ABXY 54dp、肩键与辅助键高至少 48dp，按矩形和摇杆实际捕获范围核对间距。16 项主机回归通过。v51 构建、同签名与原生库逐字节核验通过，手机实机 NOT_RUN。候选 `.local/t97/candidates/v51-phone-touch/`，已验收的荣耀 v50 仍在平板洛连特。后续按物理设备分开验证多指、易触达性、过场、热态卡顿和轻闪，继续 v48 图形取证。[手机布局候选](reports/T97-docked-60fps.md)
+
+T97 荣耀洛连特完成 v48 深度通道与 v52 粒子缓冲两轮真机取证，恢复 v50、原机位、三份隔离档与 22 个安装包核验均通过。每帧三笔 D32 绘制之间有不同实际写者和资源代际，合计中位约 0.53 ms。主街六帧粒子绑定 23 各读回 4 MiB，逐字节比较均无变化，窗口内配到五次相同字节重新上传。下一步从绑定 17 实际输入及存储指令路径证明可跳过的条件，保留常规回退与其它绑定，之后再做实景回切。两轮复算见 `.local/t97/sewer-light/analyze-city-targets.py FieldBudgetTargetsV2` 和 `.local/t97/sewer-light/analyze-particle-copy.py`。[真机取证与恢复](reports/T97-docked-60fps.md)
