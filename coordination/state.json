@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "v60 运行、复算、恢复见 .local/t97/sewer-light/V60GateEvidence/ 及同级日志。下一轮独立验证主街命令包、资源依赖和槽时间，分解 CPU 活动和主几何／光照 GPU 预算。已验证的候选只保留于项目内，用户可复测发布 v50 在 /Users/yuyan9923/GitHub/游戏发布包。稳定60 FPS、实屏轻闪、原速长测和跨设备待验。",
-      "checkpoint": "96f4fba 发布 v50 逐帧查明回城四条同步创建。v60 荣耀实机加载 355+18、已有 373 则追加 0，原配方文件逐字节保留。同包关闭／启用回城最大实际呈现 332.62／49.89 ms，主街 29.15／29.48 FPS。三次独立启动后恢复发布 v50、机位、档位、设置和缓存。"
+      "recovery": "v61 两轮证据 .local/t97/sewer-light/V61BudgetEvidence/ 与 V61GpuBudgetEvidence/。复算 python3 .local/t97/sewer-light/analyze-v61-frame-budget.py V61Budget V61GpuBudget。下一轮检查大包内的原顺序封闭段和资源依赖，避免顶层包并行失衡，通道诊断保持 GPU 驻留路径。发布 v50 位于 /Users/yuyan9923/GitHub/游戏发布包。60 FPS、实屏轻闪、原速、其他机型待验。",
+      "checkpoint": "6d10025 v60 荣耀城门预热。v61 荣耀两组八帧，常态探针确认最大顶层命令包占执行时间中位 99.997%，扣已记录槽等待／清理仍约 30.25 ms，Vulkan 槽时间戳约 24.47 ms。旧通道探针改变驻留和视口，统计仅归因。两次恢复 v50、原机位、档位、设置、缓存。"
     }
   ],
   "blockers": [
