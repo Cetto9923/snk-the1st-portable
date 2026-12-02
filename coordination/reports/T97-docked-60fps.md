@@ -1142,3 +1142,7 @@ v52 隔离审计以 v51 的 Java 布局和私有生产原生基点为基础。AP
 计算着色器 `342eaea42136f6fc` 的绑定 23 每帧一次退休发布，每笔 4,194,304 字节。逐字节比较在既有 GPU 等待与缓存失效处理之后、原 memcpy 之前执行。六笔共 24 MiB，变化字节均为零。区间内还匹配五次随后重新上传，逐字节一致且脏页跟踪为干净，记录中未见期间相交写入。这只覆盖该绑定及六帧。下一轮采集绑定 17 实际计算输入，结合存储指令路径确认绑定 23 的免往返条件，并检查其它可写绑定、正常消费者与围栏寿命。原生生产路径未应用跳过条件。
 
 原始日志、原生库、补丁和恢复材料均在 `.local/t97/sewer-light/`。复算使用 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-city-targets.py FieldBudgetTargetsV2` 与 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-particle-copy.py`。稳定 60 FPS、实屏轻闪、手机触控手感及其它机型仍待实机验收。
+
+### 12 月 2 日 · 游戏专用目录发布荣耀基线
+
+按用户规定将已实机验证的隔离包 v50 归档到 `/Users/yuyan9923/GitHub/游戏发布包/01-空之轨迹_the_1st/历史版本与独立补丁包/旧版安装包/0.3-t97light-honor-touch-v2-v50/`。使用正式文件命名 `snk-the1st-0.3-t97light-honor-touch-v2-arm64.apk`。发布目录主安装说明增加该版本入口，版本目录有安装说明、交付记录和 SHA256SUMS。发布文件、构建源包与荣耀装机回读均为 SHA-256 `cc0320301b5da569d3df21277246689d136b63fc5093f8164fafd2ba83eb659b`，APK CRC、签名、包名、版本与必要条目核验通过。正式 0.3 顶层 APK SHA-256 仍为 `cecd7a36cdca3fce106d43e3a78c2d08262b558933d5f04b338ebdd3aa7e8b28`。v51 继续作为手机候选保存在项目内。
