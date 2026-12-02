@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "snk-the1st-honor-gtpro",
-  "updated_at": "2026-12-02T10:01:33+08:00",
+  "updated_at": "2026-12-02T10:09:04+08:00",
   "phase": "T97 荣耀底座模式帧时间对照",
   "coordinator": "Codex",
   "integration_branch": "task/T94-unified-v2",
@@ -1541,8 +1541,8 @@
       "acceptance": [
         "底座真实游戏流程稳定60 FPS、原速、画质、跨设备稳定性和一键兼容性 ZIP 报告"
       ],
-      "recovery": "v50 发布版已恢复，主街机位、档及安装包见 .local/t97/sewer-light/particle-idle-ab-from-v50/restore.json。复算 .local/t97/sewer-light/analyze-particle-idle-ab.py。下一轮对现有真实驻留间接绘制统计相邻同状态、参数连续和 DrawIndex 适用性，并继续归因 GPU 几何与光照。",
-      "checkpoint": "09c4548 主街及水道首战直接证明一个粒子模块空派发。v54 同包开关回切节省约 3.7 MiB/帧写回，主街实帧 30.49／31.06／30.83、呈现 P95 均 49.89 ms，候选不推广。荣耀已恢复发布 v50；同机 Vulkan 探针确认 multiDrawIndirect 可用，尚未做合并。60 FPS、轻闪和跨设备待验。"
+      "recovery": "v55 对照后恢复发布 v50、洛连特原机位、三档、缓存和 22 包。凭据 .local/t97/sewer-light/indirect-census-from-v50/restore.json，复算 analyze-indirect-census.py。v56 使用同目录 run-instance-census-from-v50.py。底座稳定 60 FPS、实屏轻闪和其它机型待验。",
+      "checkpoint": "e8f35b6 实验写回降约 3.7 MiB/帧且未确认实际帧间改善。v55 荣耀出城、回城、主街各八帧，共 7308 笔，三段无完整描述符一致的同管线相邻间接绘制。v56 继续查围栏完成后的 GPU 实例参数。"
     }
   ],
   "blockers": [

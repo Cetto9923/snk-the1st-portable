@@ -1186,3 +1186,17 @@ v52 隔离审计以 v51 的 Java 布局和私有生产原生基点为基础。AP
 关闭轮主街工作窗内的原始计数从 frame 2885 的 328,800 次增长到 frame 3251 的 504,000 次，现有 `drawCount=1` 驻留索引间接路径约 479 次实际提交/帧。v50 恢复后用只读 NDK 探针在同台 Adreno 735 确认核心 `multiDrawIndirect=1`、`drawIndirectFirstInstance=1` 和 `maxDrawIndirectCount=4294967295`，探针未创建逻辑设备和绘制。构建、设备二进制哈希与退出 0 保存在同目录 `probe-indirect-draw.*`。
 
 Khronos 官方样例依赖相同的绑定状态及设备驻留的参数缓冲。项目下一步先统计相邻真实绘制中管线、描述符、顶点／索引、附件、顺序与间接参数连续性完全一致的批次，并排除依赖 DrawIndex 的着色器，再决定是否能合并。继续采用最终幻想共鸣 L-182/L-183 的同温、同输入、独立工作帧与实际呈现验收。持续 GPU 时间仍高于 16.67 ms，几何与光照也须单独继续归因。底座稳定 60 FPS、实屏轻闪及其他机型尚待验收。[Khronos GPU Rendering and Multi-Draw Indirect](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html)
+
+### 12 月 2 日 · 荣耀相邻间接绘制状态普查
+
+隔离 v55 以私有基点 `61f7ab5`、v54 源快照和 `indirect-census-v55.diff` 构建。补丁 SHA-256 `7b4ce4928e6c59295d1cc8c79e5c981a0d3fc9c8f6642600e58af46b66b62bc2`，APK SHA-256 `ce67d1e61d52dc4ffe00340a896b1dc57b937d6f47382c112afd511a3a8a1ee3`，ELF Build ID `66247e7860872af37a595070b05816f16ace417f`。仅在显式标记后的短窗记录原单次间接调用的已绑定状态。粒子跳过标记未启用。荣耀 USB 使用校正 1.07、底座模式 1、424 条预热，同次实走出城、回城及洛连特主街，无录屏。
+
+| 实景 | 逐笔取证帧 | 驻留索引间接绘制 | 同帧相邻对 | 同管线且保持命令槽、通道、屏障与顺序 | 同管线且完整描述符一致 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 出城 | 2336–2343 | 1,837 | 1,795 | 669 | 0 |
+| 回城 | 2728–2735 | 2,790 | 2,754 | 880 | 0 |
+| 主街 | 3144–3151 | 2,681 | 2,631 | 837 | 0 |
+
+主街 144 对同时满足同参数缓冲、管线、顶点／索引、视口／裁切和其它顺序检查，完整描述符仍不一致。把参数间距从严格 20 字节放宽到 Vulkan 允许的至少 20 字节、按 4 字节对齐的定步长，三个窗口仍无完整通过项。原生路径使用普通描述符集，完整匹配要求同布局、同集合和相同的完整动态偏移。该结果覆盖当前实际命令序列中的简单相邻合并，未测改变游戏资源布局或着色器绑定方式后的可合并性。此轮不增加多绘制路径。[Khronos 间接绘制参数与步长](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDrawIndexedIndirect.html)
+
+三段带取证实景为 34.30／36.21／32.78 工作帧 FPS，主街 P95 40.26 ms，不作为独立性能对照。三段均为 8 个连续真实工作帧，记录丢失为零。恢复 v50、洛连特机位、22 安装包、活动缓存和三个隔离存档逐项核验。真机脚本与复算退出 0。记录放在 `.local/t97/sewer-light/FieldIndirectCensus*`，复算 `/opt/anaconda3/bin/python3 .local/t97/sewer-light/analyze-indirect-census.py`。
