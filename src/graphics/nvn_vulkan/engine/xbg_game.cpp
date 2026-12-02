@@ -7005,7 +7005,7 @@ void descriptors_build(Descriptors &out,Commands &commands,bool compute){CPU_SCO
 // per frame slot (they reference image views of possibly released images).
 struct Pass {
     const PipelineDefinition *definition=nullptr;
-    VkRenderPass pass{},pass_noload{};VkFramebuffer framebuffer{};uint32_t width{},height{},color_slots{},layers=1;VkSampleCountFlagBits samples=VK_SAMPLE_COUNT_1_BIT;ImageList images;bool depth_ro=false,stencil_none=false;
+    VkRenderPass pass{},pass_noload{};VkFramebuffer framebuffer{};uint32_t width{},height{},color_slots{},layers=1;VkSampleCountFlagBits samples=VK_SAMPLE_COUNT_1_BIT;ImageList images;bool depth_ro=false,depth_load_none=false,stencil_none=false;
 };
 // Draws inside the open pass with unchanged render-target state get the same Pass: non-draw ops end the pass, so nothing
 // else touched its attachments since. Only the attachments' write marks are refreshed (as prepare_attachment does).
@@ -7029,7 +7029,10 @@ std::map<std::vector<uint32_t>,RenderPassEntry> render_pass_cache;
 void clear_render_pass_cache(){for(auto &r:render_pass_cache){vkDestroyRenderPass(cfg.device,r.second.pass,nullptr);if(r.second.noload)vkDestroyRenderPass(cfg.device,r.second.noload,nullptr);}render_pass_cache.clear();pipeline_fast.clear();pipe_memo_valid=false;}
 bool create_pass(Pass &p,Commands &c,int clear_color=-1,bool clear_depth=false,bool soft=false,int fold_clear_slot=-1){CPU_SCOPE(Pass);
     const bool plain_draw=c.draw && clear_color<0 && !clear_depth && !soft && !provenance_file && !capture.active && !ab_off("passfast");
-    if(plain_draw && last_pass.valid && open_pass.cmd==c.command && open_pass.pass==last_pass.pass.pass && open_pass.framebuffer==last_pass.pass.framebuffer && !(open_pass.depth_ro && state.ds.dw) && !(open_pass.stencil_none && state.ds.st) && !memcmp(&state.rt,&last_pass.rt,sizeof state.rt)){
+    // A later depth test needs a new pass with LOAD even if it only reads depth.
+    if(plain_draw && last_pass.valid && open_pass.cmd==c.command && open_pass.pass==last_pass.pass.pass && open_pass.framebuffer==last_pass.pass.framebuffer &&
+        !(last_pass.pass.depth_load_none && state.ds.dt) && !(open_pass.depth_ro && state.ds.dw) &&
+        !(open_pass.stencil_none && state.ds.st) && !memcmp(&state.rt,&last_pass.rt,sizeof state.rt)){
         p=last_pass.pass;for(auto *im:p.images){need(!im->rg16_proxy || std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-draw sampled/attachment feedback requires explicit supported subresource semantics");im->last_write=++write_seq;im->gpu_written=true;++im->content_version;}++pass_fast_hits;return true;}
     // 仅显式设置DM_VK_TRACE_ATTACHMENTS=1时输出成功诊断；首次调用读取，错误始终记录。
     // Read once: opt in with DM_VK_TRACE_ATTACHMENTS=1; errors are always logged.
@@ -7102,7 +7105,7 @@ bool create_pass(Pass &p,Commands &c,int clear_color=-1,bool clear_depth=false,b
     VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};rp.attachmentCount=descriptions.size();rp.pAttachments=descriptions.data();rp.subpassCount=1;rp.pSubpasses=&sub;rp.dependencyCount=2;rp.pDependencies=dep;
     {XbgPipelineKey key;bool valid=xbg_renderpass_key(key,rp);
         const uint32_t op_flags=targets[8]?((uint32_t(want_depth_ro)<<0)|(uint32_t(want_depth_load_none)<<1)|(uint32_t(want_stencil_none)<<2)):0u;
-        p.depth_ro=targets[8] && want_depth_ro;p.stencil_none=targets[8] && want_stencil_none;
+        p.depth_ro=targets[8] && want_depth_ro;p.depth_load_none=targets[8] && want_depth_load_none;p.stencil_none=targets[8] && want_stencil_none;
         if(valid && key.valid){static std::vector<uint32_t> words;words.assign(key.words,key.words+key.count);words.push_back(op_flags);auto it=render_pass_cache.find(words);
             if(it==render_pass_cache.end()){RenderPassEntry e;VK(vkCreateRenderPass(cfg.device,&rp,nullptr,&e.pass));e.definition.assign(key,true);
                 if(noload_enabled && p.samples==VK_SAMPLE_COUNT_1_BIT){std::vector<VkAttachmentDescription> nl(descriptions.begin(),descriptions.end());bool any=false;
