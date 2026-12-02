@@ -3417,49 +3417,6 @@ void prepare(uint64_t address,size_t bytes){
     }
 }
 }
-// T100c: split one large writeback copy between the render thread and one
-// helper so the read and write halves overlap. Round-1 testing without the
-// tracker lease was limited by page-fault handling; with wbprepare the copy is
-// a plain memcpy and the split can use the second core. Same bytes, same order,
-// same point in retirement. Exact-device gated and marker opt-in
-// (gfx-wb-parallel=1), default off; any failure or small copy falls back.
-namespace wbcopy {
-bool enabled=false;
-constexpr size_t min_bytes=1ull<<20;
-struct Helper {
-    std::mutex mu;std::condition_variable cv;std::thread thread;
-    const uint8_t *src=nullptr;uint8_t *dst=nullptr;size_t bytes=0;bool busy=false;
-    Helper(){
-        thread=std::thread([this]{
-            for(;;){
-                std::unique_lock<std::mutex> lock(mu);
-                cv.wait(lock,[this]{return busy;});
-                const uint8_t *s=src;uint8_t *d=dst;size_t n=bytes;lock.unlock();
-                if(n)memcpy(d,s,n);
-                lock.lock();busy=false;cv.notify_all();
-            }
-        });
-        thread.detach();   // never joined: each copy waits for its own busy flag
-    }
-};
-Helper &helper(){static Helper *h=new Helper;return *h;}   // never destroyed (joinable std::thread at exit would terminate)
-void copy(uint64_t dst_address,const void *src_void,size_t bytes){
-    uint8_t *dst=reinterpret_cast<uint8_t*>(uintptr_t(dst_address));
-    const uint8_t *src=static_cast<const uint8_t*>(src_void);
-    if(!enabled || !src || bytes<min_bytes){memcpy(dst,src,bytes);return;}
-    const size_t half=bytes/2;
-    Helper &h=helper();
-    {
-        std::unique_lock<std::mutex> lock(h.mu);
-        if(h.busy){lock.unlock();memcpy(dst,src,bytes);return;}
-        h.src=src;h.dst=dst;h.bytes=half;h.busy=true;
-    }
-    h.cv.notify_one();
-    memcpy(dst+half,src+half,bytes-half);
-    std::unique_lock<std::mutex> lock(h.mu);
-    h.cv.wait(lock,[&h]{return !h.busy;});
-}
-}
 // Keep the full GPU view for descriptor reuse. Only the audited modified
 // prefix needs copying to the CPU once its producer has completed.
 void apply_writeback(PendingWriteback &write){
@@ -3486,7 +3443,7 @@ void apply_writeback(PendingWriteback &write){
             resident_storage::release_if_owner(write.resident_owner,"resident_superseded");
             invalidate_cpu_range(write.addr,write.bytes,false);
             wbprepare::prepare(write.addr,size_t(write.bytes));
-            wbcopy::copy(write.addr,write.buffer.mapped,size_t(write.bytes));
+            memcpy(reinterpret_cast<void*>(write.addr),write.buffer.mapped,size_t(write.bytes));
             writeback_bytes+=write.bytes;
             if(!resident_storage::publish(write))
                 resident_storage::release_if_owner(write.resident_owner,"publish_rejected");
@@ -3506,7 +3463,7 @@ void apply_writeback(PendingWriteback &write){
     read_range.invalidate();
     invalidate_cpu_range(write.addr,bytes,!write.resident_owner);
     wbprepare::prepare(write.addr,size_t(bytes));
-    wbcopy::copy(write.addr,write.buffer.mapped,size_t(bytes));
+    memcpy(reinterpret_cast<void*>(write.addr),write.buffer.mapped,size_t(bytes));
     writeback_bytes+=bytes;
 }
 // Writebacks of a slot whose fence has signalled can be applied without waiting.
@@ -10251,7 +10208,6 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     resident_storage::mode=0;
     resident_storage::exact_device=false;
     wbprepare::enabled=false;
-    wbcopy::enabled=false;
 #ifdef __ANDROID__
     readback_chunk_pool_enabled=std::strcmp(readback_model,"ROD2-W69")==0 &&
         properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
@@ -10269,17 +10225,6 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         if(mode)fclose(mode);
     }
     xbg_logf("NVN writeback prepare=%d (exact device + marker gfx-wb-prepare=1)",int(wbprepare::enabled));
-    // T100c: parallel half-copy, same exact-device gate and its own marker.
-    wbcopy::enabled=false;
-    {
-        const std::string shader_dir=c->shader_directory?c->shader_directory:"";
-        const size_t slash=shader_dir.find_last_of('/');
-        const std::string files=slash==std::string::npos?shader_dir:shader_dir.substr(0,slash);
-        FILE *mode=fopen((files+"/gfx-wb-parallel").c_str(),"rb");
-        wbcopy::enabled=readback_chunk_pool_enabled && mode && fgetc(mode)=='1';
-        if(mode)fclose(mode);
-    }
-    xbg_logf("NVN writeback parallel=%d (exact device + marker gfx-wb-parallel=1)",int(wbcopy::enabled));
     if(!readback_chunk_pool_enabled && properties.vendorID!=0x8086){
         const auto rb_ram=xbg_memory_pressure::read_snapshot();
         if(!xbg_memory_pressure::general_compact_memory(rb_ram.total))readback_chunk_pool_enabled=true;
