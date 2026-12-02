@@ -2372,32 +2372,87 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         String[] names = new String[QUICK_SLOTS];
         for (int i = 0; i < QUICK_SLOTS; i++)
             names[i] = "存档槽 " + (i + 1) + "  " + quickSlotDescription(i);
-        new AlertDialog.Builder(this)
+        CheatMenu.showDialog(new AlertDialog.Builder(this)
                 .setTitle("即时存档到")
                 .setItems(names, (dialog, which) -> QuickSlot.save(this, which))
-                .setNegativeButton("取消", null)
-                .show();
+                .setNegativeButton("取消", null));
+    }
+
+    /** 列表里除槽位外还带回滚点；末项始终是空的「回滚点」区。 */
+    private String undoDescription() {
+        File f = undoSlotDir(0);
+        if (f == null || !f.isDirectory()) return "（空）";
+        return timeStamp(f.lastModified()) + "  读档/覆盖前自动保存";
     }
 
     void quickSlotLoad() {
-        String[] names = new String[QUICK_SLOTS];
-        boolean any = false;
+        boolean hasUndo = undoSlotDir(0) != null && undoSlotDir(0).isDirectory();
+        String[] names = new String[QUICK_SLOTS + (hasUndo ? 1 : 0)];
+        boolean any = hasUndo;
         for (int i = 0; i < QUICK_SLOTS; i++) {
             names[i] = "存档槽 " + (i + 1) + "  " + quickSlotDescription(i);
             File dir = quickSlotDir(i);
             any |= dir != null && dir.isDirectory();
         }
+        if (hasUndo) names[QUICK_SLOTS] = "回滚点  " + undoDescription();
         if (!any) {
             showFlowMessage("还没有即时存档", "请先在游戏内保存进度，再用菜单里的“即时存档”记下一个槽位。");
             return;
         }
-        new AlertDialog.Builder(this)
+        CheatMenu.showDialog(new AlertDialog.Builder(this)
                 .setTitle("从即时存档读档")
-                .setItems(names, (dialog, which) -> QuickSlot.restore(this, which))
-                .setNegativeButton("取消", null)
-                .show();
+                .setItems(names, (dialog, which) -> {
+                    if (hasUndo && which == QUICK_SLOTS) QuickSlot.restoreUndo(this);
+                    else QuickSlot.restore(this, which);
+                })
+                .setNegativeButton("取消", null));
     }
 
+    private static final int UNDO_SLOTS = 3;
+
+    /** 回滚点目录：snk-quicksave/undo-<n>，轮转保留最近 UNDO_SLOTS 个。 */
+    private File undoSlotDir(int n) {
+        File base = quickSaveDir();
+        return base == null ? null : new File(base, "undo-" + n);
+    }
+
+    /** 把当前存档目录整份复制成下一个撤销点；失败只记日志，不阻止读档。 */
+    private void saveUndoSlot() {
+        File root = guestSaveExportRoot;
+        File base = quickSaveDir();
+        if (root == null || base == null || !root.isDirectory()) return;
+        File[] list = root.listFiles();
+        if (list == null || list.length == 0) return;
+        File target = undoSlotDir(0);
+        if (target == null) return;
+        try {
+            // 轮转：新内容要落到 undo-0，所以先把 0..18 依次挪到 1..19 腾出位置。
+            // Rotate upward so undo-0 is free for the new copy; undo-N is the Nth-most recent.
+            for (int n = UNDO_SLOTS - 1; n > 0; n--) {
+                File dst = undoSlotDir(n);
+                if (dst != null && dst.exists()) deleteTree(dst);
+                File src = undoSlotDir(n - 1);
+                if (src != null && src.exists()) src.renameTo(dst);
+            }
+            File staging = new File(base, "undo-0.saving");
+            if (staging.exists()) deleteTree(staging);
+            if (!staging.mkdirs()) return;
+            int copied = 0;
+            for (File f : list) {
+                if (!f.isFile()) continue;
+                if (f.getName().endsWith(".tmp") || f.getName().endsWith(".bak")) continue;
+                copyFile(f, new File(staging, f.getName()));
+                copied++;
+            }
+            if (copied == 0) { deleteTree(staging); return; }
+            writeText(new File(staging, "meta.txt"), "读档前自动保存 " + timeStamp(System.currentTimeMillis()));
+            if (target.exists()) deleteTree(target);
+            if (!staging.renameTo(target)) Log.w(TAG, "undo slot staged but not moved");
+            else Log.i(TAG, "undo slot saved " + copied + " files");
+        } catch (Exception e) {
+            Log.w(TAG, "undo slot failed: " + e.getMessage());
+        }
+    }
     /** 槽位的存/读放在独立线程；任何失败只提示，不抛出。 */
     static final class QuickSlot {
         private QuickSlot() { }
@@ -2405,6 +2460,34 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         static void save(GameActivity owner, int slot) { run(owner, slot, true); }
 
         static void restore(GameActivity owner, int slot) { run(owner, slot, false); }
+
+        /** 把 undo-0 放回游戏存档位置。 */
+        static void restoreUndo(GameActivity owner) {
+            File dir = owner.undoSlotDir(0);
+            File root = owner.guestSaveExportRootForSlot();
+            owner.toast("正在恢复回滚点…");
+            new Thread(() -> {
+                String failure = null;
+                int files = 0;
+                try {
+                    if (dir == null || !dir.isDirectory()) throw new IOException("还没有回滚点");
+                    if (root == null) throw new IOException("找不到存档目录");
+                    SaveRestorer.Result result = SaveRestorer.restoreSnapshot(owner, dir, root);
+                    if (result == null || !result.ok())
+                        throw new IOException(result == null ? "无法恢复" : String.valueOf(result.error));
+                    files = result.fileCount;
+                } catch (Exception e) {
+                    failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                }
+                final String problem = failure;
+                final int restored = files;
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    if (problem != null) owner.showFlowMessage("回滚未完成", problem);
+                    else owner.showFlowMessage("已回到读档前",
+                            "已放回 " + restored + " 个文件。\n\n" + RELOAD_STEPS);
+                });
+            }, "snk-quick-undo").start();
+        }
 
         private static void run(GameActivity owner, int slot, boolean saving) {
             owner.toast(saving ? "正在写入即时存档…" : "正在恢复即时存档…");
@@ -2421,6 +2504,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                         File[] list = root.listFiles();
                         if (list == null || list.length == 0)
                             throw new IOException("还没有可记录的存档，请先在游戏内保存");
+                        owner.saveUndoSlot();
                         File staging = new File(dir.getParentFile(), dir.getName() + ".saving");
                         if (staging.exists()) deleteTree(staging);
                         if (!staging.mkdirs()) throw new IOException("无法创建存档目录");
@@ -2433,11 +2517,27 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                         if (files == 0) throw new IOException("没有找到存档文件");
                         writeText(new File(staging, "meta.txt"),
                                 "即时存档 槽 " + (slot + 1) + " " + timeStamp(System.currentTimeMillis()));
-                        if (dir.exists()) deleteTree(dir);
-                        if (!staging.renameTo(dir)) throw new IOException("无法完成槽位写入");
+                        // 先换到旁边，新的就位后才删除旧内容；任何一步失败都把旧的放回去。
+                        // Never destroy the slot before the replacement is in place; keep rollback.
+                        File previous = new File(dir.getParentFile(), dir.getName() + ".previous");
+                        if (previous.exists()) deleteTree(previous);
+                        if (dir.exists()) {
+                            if (!dir.renameTo(previous)) {
+                                deleteTree(staging);
+                                throw new IOException("无法移动旧槽，原内容保留");
+                            }
+                        }
+                        if (!staging.renameTo(dir)) {
+                            if (previous.exists()) previous.renameTo(dir);
+                            throw new IOException("无法完成槽位写入，原内容已恢复");
+                        }
+                        if (previous.exists()) deleteTree(previous);
                         writeText(meta, timeStamp(dir.lastModified()) + "  " + files + " 个文件");
                     } else {
                         if (!dir.isDirectory()) throw new IOException("这个槽位还没有即时存档");
+                        // 读档前把当前内容存成撤销点，否则多槽位实际就是覆盖原档。
+                        // Snapshot what is about to be replaced, so a restore is still reversible.
+                        owner.saveUndoSlot();
                         SaveRestorer.Result result =
                                 SaveRestorer.restoreSnapshot(owner, dir, root);
                         if (result == null || !result.ok())

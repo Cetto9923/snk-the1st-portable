@@ -7,6 +7,15 @@ public class DeviceProfileContract {
         if (p.nativeRenderHeight() != (edge <= 720 ? edge : 0))
             throw new AssertionError("native render height " + soc);
     }
+
+    /** 真实机型参数：smallestWidthDp 与物理短边像素分开传，避免把像素当 dp。 */
+    private static void checkScreen(String soc, String model, int widthDp, int shortEdgePx,
+                                    String override, String id, int edge, int fps) {
+        DeviceProfile p = DeviceProfile.select(soc, model, widthDp, shortEdgePx, override);
+        if (!p.id.equals(id) || p.targetShortEdge != edge || p.targetFps != fps)
+            throw new AssertionError(soc + " " + model + " shortEdge=" + shortEdgePx
+                    + " -> " + p.id + " edge=" + p.targetShortEdge + " fps=" + p.targetFps);
+    }
     public static void main(String[] args) {
         check("SM8635", 768, "", "tablet_sd8s", 900, 60);
         check("MT6897", 420, "", "handheld_mid", 540, 30);
@@ -41,6 +50,13 @@ public class DeviceProfileContract {
             check(chip, 420, "", "phone_adreno", 900, 60);
         for (String chip : new String[]{"SM8450", "SM8475"})
             check(chip, 420, "", "phone_adreno", 720, 30);
+        // 真实屏幕参数：dp 与像素必须分开判断，否则长屏手机永远拿到 30。
+        checkScreen("SM8475", "HONOR REP-AN00", 360, 1224, "", "phone_adreno", 720, 60);
+        checkScreen("SM8475", "Generic", 411, 1260, "", "phone_adreno", 720, 60);
+        checkScreen("SM8475", "Generic", 411, 1440, "", "phone_adreno", 720, 60);
+        checkScreen("SM8475", "NoDisplay", 411, 0, "", "phone_adreno", 720, 30);
+        checkScreen("SM8635", "HONOR ROD2-W69", 800, 1600, "", "tablet_sd8s", 1080, 60);   // 平板固定呈现层，不被手机规则吃掉
+        checkScreen("SM8475", "Small", 320, 720, "", "phone_adreno", 720, 60);
         for (String chip : new String[]{"MT6983", "MT6985", "MT6989", "MT6991", "MT6993",
                 "MediaTek MT6993", "Dimensity 9000", "Dimensity 9200+", "Dimensity 9300", "Dimensity 9400", "Dimensity 9500"})
             check(chip, 420, "", "phone_mali_high", 900, 30);

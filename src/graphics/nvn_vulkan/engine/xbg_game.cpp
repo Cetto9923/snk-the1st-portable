@@ -7018,7 +7018,10 @@ uint64_t noload_passes=0;bool noload_enabled=false;
 // 第二档渲染的子矩形 renderArea：pass 只碰一个原点对齐的子矩形时，就把 renderArea 收到它上面，
 // 分块 GPU 只加载/回写那块像素。越界时退回整张面积重开（计数 subarea_restarts 用于验收）。
 // Sub-rectangle renderArea for the second render tier; a draw outside it restarts the pass at full size.
-bool subarea_enabled=true;uint64_t subarea_passes=0,subarea_restarts=0;bool subarea_restart_force_load=false;
+// 真机实测只省附件带宽、GPU 时间不变（14.6 → 14.6 ms），且收缩后内置全屏 masked clear 落在
+// renderArea 外会被裁掉。收益为零、风险非零，因此默认关闭，靠覆盖证明之后再用 gfx-subarea=1 打开。
+// Zero measured gain with a real pixel-drop path (the built-in full-screen masked clear): off by default.
+bool subarea_enabled=false;uint64_t subarea_passes=0,subarea_restarts=0;bool subarea_restart_force_load=false;
 // noload: the same pass with every color loadOp DONT_CARE (noload_enabled; first_draw_covers). Only load ops differ, so it is
 // compatible with pass and its pipelines and framebuffers.
 struct RenderPassEntry {VkRenderPass pass{},noload{};PipelineDefinition definition;};
@@ -8116,7 +8119,7 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
     const bool spell_probe=probe_is_active() && probe.compact && state.shader[4] &&
         (state.shader[4]->key=="c0adc062e4b8e8fa" || state.shader[4]->key=="b7dd0f48aea00196");
     const bool new_run=counting && (spell_probe || !occlusion_batch_enabled || ab_off("query") || !open_occlusion.cmd || open_pass.cmd!=c.command || open_pass.pass!=p.pass || open_pass.framebuffer!=p.framebuffer);
-    if(new_run){need(cfg.enabled_core.occlusionQueryPrecise,"Precise samples-passed query supported");occlusion_query(occlusion,occlusion_index);}   // a new pool ends the pass first
+    if(new_run){need(cfg.enabled_core.occlusionQueryPrecise,"Precise samples-passed query disabled");occlusion_query(occlusion,occlusion_index);}   // a new pool ends the pass first
     // 本 draw 实际碰到的像素：视口 ∩ 剪裁区。子矩形 renderArea 用它来判定。
     // The pixels this draw can touch: viewport ∩ scissor. The sub-rectangle renderArea is judged by it.
     int db[4]={0,0,0,0};bool has_db=false;

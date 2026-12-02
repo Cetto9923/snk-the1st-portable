@@ -65,7 +65,14 @@ final class DeviceProfile {
         // 与 1080p 平板相差一档，因此长屏手机默认按中等画质（720）而不是锁 30 帧的 540。
         // 2025 panels are tall (Honor 90 Pro 2700x1224 ... Galaxy S25 2320x1080), so the 16:9 content is
         // only ~600-660dp of the short edge either way; picking by density avoids guessing by pixel count.
-        boolean tallPhoneDisplay = displayShortEdge > 0 && displayShortEdge < 900;
+        // 2025 年常见的 1.5K / 2K 手机面板：Honor 90 Pro 2700x1224、小米 15 3200x1440、
+        // Pixel 9 Pro 2856x1280、三星 S25 2320x1080。它们的物理短边都在 1080-1440，
+        // 与 1600 起步的平板重叠不多，所以按物理短边 1600 区分形态，而不是写死 900。
+        // 手机面板短边普遍 1080-1440 物理像素，用旧阈值 900 会把几乎所有手机判成非手机。
+        // 2025 panels are physically 1080-1440 px tall on the short edge and tablets start at 1600,
+        // so the old 900 px threshold excluded nearly every real phone.
+        // Display must be unlocked for getRealMetrics: a locked or unknown size (0) must not change the verdict.
+        boolean tallPhoneDisplay = displayShortEdge > 0 && displayShortEdge < 1600;
         if (id.equals("rg477m")) return new DeviceProfile(id, 450, 30);
         if (id.equals("handheld_mid")) return new DeviceProfile(id, 540, 30);
         if (id.equals("tablet_sd8s"))
