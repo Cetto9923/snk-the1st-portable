@@ -2664,12 +2664,27 @@ bool snapshot(uint64_t address,size_t bytes,Buffer &out){
         nvn_dirty_protect(source,bytes);
         if(!nvn_dirty_tracked(source,bytes)){++fallbacks;return false;}
         evguard::EngineRead read(source,bytes);
-        for(uint64_t page=first_page;page<address+bytes;page+=page_size){
-            const uint64_t begin=std::max(page,address),end=std::min(page+page_size,address+bytes);
-            if(!pick->stamp || nvn_dirty_since(reinterpret_cast<const void*>(begin),size_t(end-begin),pick->stamp)){
-                std::memcpy(static_cast<uint8_t*>(pick->owner->view.mapped)+(begin-address),
-                    reinterpret_cast<const void*>(begin),size_t(end-begin));copied_bytes+=end-begin;
+        if(!pick->stamp){
+            std::memcpy(pick->owner->view.mapped,source,bytes);copied_bytes+=bytes;
+        }else{
+            uint64_t run_begin=0,run_end=0;
+            auto flush_run=[&]{
+                if(run_end>run_begin){
+                    const size_t run_bytes=size_t(run_end-run_begin);
+                    std::memcpy(static_cast<uint8_t*>(pick->owner->view.mapped)+(run_begin-address),
+                        reinterpret_cast<const void*>(run_begin),run_bytes);
+                    copied_bytes+=run_bytes;run_begin=run_end=0;
+                }
+            };
+            for(uint64_t page=first_page;page<address+bytes;page+=page_size){
+                const uint64_t begin=std::max(page,address),end=std::min(page+page_size,address+bytes);
+                const bool dirty=nvn_dirty_since(reinterpret_cast<const void*>(begin),size_t(end-begin),pick->stamp);
+                if(dirty){
+                    if(run_end==begin)run_end=end;
+                    else{flush_run();run_begin=begin;run_end=end;}
+                }else flush_run();
             }
+            flush_run();
         }
         pick->owner->view.flush();pick->stamp=stamp;
     }
