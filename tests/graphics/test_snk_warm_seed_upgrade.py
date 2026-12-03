@@ -38,7 +38,8 @@ int main(int argc,char **argv){
     std::string history=list_path(),seed=root+"/vk-pipeline-list.seed";
     FILE *f=fopen(history.c_str(),"wb");assert(f);record(f,11);fclose(f);
     f=fopen(seed.c_str(),"wb");assert(f);record(f,11);record(f,22);put(f,0);fclose(f);
-    load();assert(recs.size()==2);assert(recs[0].words[0]==11);assert(recs[1].words[0]==22);
+    f=fopen((root+"/vk-pipeline-list.bundled").c_str(),"wb");assert(f);record(f,22);record(f,33);fclose(f);
+    load();assert(recs.size()==3);assert(recs[0].words[0]==11);assert(recs[1].words[0]==22);assert(recs[2].words[0]==33);
     uint32_t only_seed=22;assert(!known.count(std::string(reinterpret_cast<const char*>(&only_seed),4)));
     f=fopen(history.c_str(),"rb");assert(f);fseek(f,0,SEEK_END);assert(ftell(f)==21);fclose(f);
 }

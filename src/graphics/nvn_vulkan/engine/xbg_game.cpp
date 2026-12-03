@@ -5502,6 +5502,7 @@ void start(){
             if(fresh)recs.push_back(std::move(r));}}};
     load_list(list_path(),false);
     load_list(std::string(cfg.shader_directory)+"/vk-pipeline-list.seed",true);
+    load_list(std::string(cfg.shader_directory)+"/vk-pipeline-list.bundled",true);
 
     xbg_logf("NVN warm list=%zu enabled=%d",recs.size(),int(enabled));
     if(!enabled || (recs.empty() && compute_prewarm_keys.empty()))return;stop=false;next=0;unsigned n=std::min<unsigned>(3,std::max(1u,std::thread::hardware_concurrency()/3));

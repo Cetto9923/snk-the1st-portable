@@ -60,6 +60,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
@@ -2138,7 +2139,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         GameWindowNative.setProfileGraphicsTuning(selectedDeviceProfile.id.equals("rg477m"));
         String log_path = files == null ? null : new File(files, "guest_boot.log").getAbsolutePath();
         Thread guest = new Thread(new GuestBootTask(image, romfs, log_path,
-                runtimeSaveRoot == null ? null : runtimeSaveRoot.getAbsolutePath()), "ffrs-guest");
+                runtimeSaveRoot == null ? null : runtimeSaveRoot.getAbsolutePath(),
+                managed ? null : getAssets(), managed ? null : files), "ffrs-guest");
         guest.start();
     }
 
@@ -2718,12 +2720,30 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private static final class GuestBootTask implements Runnable {
         private final String image, romfs, log_path, saveRoot;
-        GuestBootTask(String image, String romfs, String log_path, String saveRoot) {
+        private final android.content.res.AssetManager assets;
+        private final File runtime;
+        GuestBootTask(String image, String romfs, String log_path, String saveRoot,
+                      android.content.res.AssetManager assets, File runtime) {
             this.image = image; this.romfs = romfs; this.log_path = log_path; this.saveRoot = saveRoot;
+            this.assets = assets; this.runtime = runtime;
         }
         @Override public void run() {
             long thread = -1;
             try {
+                if (assets != null && runtime != null) {
+                    File staged = new File(new File(runtime, "shaders"), BundledWarmSeed.NAME);
+                    try (InputStream identity = assets.open("pipeline-warm-main.sha256");
+                         InputStream seed = assets.open("pipeline-warm-list.bin")) {
+                        if (!BundledWarmSeed.matchesGame(identity, new File(image)))
+                            throw new IOException("Warm seed does not match game version");
+                        BundledWarmSeed.stage(seed, runtime);
+                        Log.i(TAG, "bundled warm seed staged");
+                    } catch (IOException error) {
+                        // Optional performance data must never prevent the game from starting.
+                        if (staged.exists() && !staged.delete()) Log.w(TAG, "cannot remove stale bundled seed");
+                        Log.i(TAG, "bundled warm seed unavailable: " + error.getMessage());
+                    }
+                }
                 thread = saveRoot == null ? GameWindowNative.nativeStartGuest(image, romfs, log_path,
                         GUEST_QUOTA_BYTES, GUEST_STACK_BYTES, GUEST_RESOURCE_BYTES, new String[0])
                         : GameWindowNative.nativeStartInstalledGuest(image, romfs, log_path,
