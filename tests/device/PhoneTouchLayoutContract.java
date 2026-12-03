@@ -47,13 +47,33 @@ final class PhoneTouchLayoutContract {
                                  boolean expectFullSize) {
         PhoneTouchLayout layout = PhoneTouchLayout.fit(width, height, density, insets);
         float dp = layout.density;
+        check(layout.controls[0].x > layout.controls[1].x &&
+                layout.controls[1].y > layout.controls[0].y &&
+                layout.controls[2].y < layout.controls[0].y &&
+                layout.controls[3].x < layout.controls[1].x,
+                "ABXY must follow the Switch diamond");
+        check(layout.controls[11].y < layout.controls[10].y,
+                "left stick must be above the D-pad");
+        check(layout.controls[12].y > layout.controls[3].y &&
+                layout.controls[12].x < layout.controls[0].x,
+                "right stick must be below and left of the face buttons");
+        check(layout.controls[13].x < layout.controls[12].x &&
+                layout.controls[13].y < layout.controls[12].y,
+                "R3 must stay near the right stick");
+        check(height - insets.bottom - layout.controls[11].y <= 145.1f * dp &&
+                height - insets.bottom - layout.controls[0].y <= 145.1f * dp,
+                "primary thumb controls must stay near the bottom");
+        check(layout.controls[8].y == layout.controls[9].y &&
+                height - insets.bottom - layout.controls[8].y <= 40f * dp &&
+                layout.controls[8].x < layout.controls[9].x,
+                "minus and plus must sit together at the bottom centre");
         check(expectFullSize ? Math.abs(dp - density) < .001f : dp < density, "unexpected size tier");
         Target[] targets = new Target[NAMES.length];
         for (int i = 0; i < targets.length; i++) {
             PhoneTouchLayout.Control control = layout.controls[i];
             Target hit = targets[i] = new Target(control, i);
             if (!hit.circle) {
-                float minimum = (i < 4 ? 54f : 48f) * dp;
+                float minimum = 48f * dp;
                 check(control.width + .01f >= minimum && control.height + .01f >= minimum,
                         NAMES[i] + " too small");
             }
@@ -116,10 +136,12 @@ final class PhoneTouchLayoutContract {
         checkControlsInsideContent(2700, 1224, 2.75f);
         checkControlsInsideContent(1920, 1080, 3f);
         checkControlsInsideContent(2400, 1080, 3f);
-        exercise(1920, 1080, 3f, new MenuSafeArea.SafeInsets(30, 0, 30, 72), true);
+        exercise(1920, 1080, 3f, new MenuSafeArea.SafeInsets(30, 0, 30, 72), false);
+        exercise(1280, 720, 1.75f, new MenuSafeArea.SafeInsets(0, 0, 0, 0), true);
+        exercise(3000, 1687, 2.5f, new MenuSafeArea.SafeInsets(0, 0, 0, 0), true);
         exercise(2400, 1080, 3f, new MenuSafeArea.SafeInsets(60, 24, 48, 72), true);
         exercise(2400, 1080, 3f, MenuSafeArea.mapInsets(60, 24, 48, 72, true), true);
-        exercise(1360, 720, 2.5f, new MenuSafeArea.SafeInsets(5, 12, 5, 45), true);
+        exercise(1360, 720, 2.5f, new MenuSafeArea.SafeInsets(5, 12, 5, 45), false);
         exercise(1320, 680, 3f, new MenuSafeArea.SafeInsets(60, 24, 66, 84), false);
         exercise(1080, 470, 3f, new MenuSafeArea.SafeInsets(32, 0, 32, 48), false);
         exercise(1120, 840, 2.5f, new MenuSafeArea.SafeInsets(16, 12, 16, 40), false);

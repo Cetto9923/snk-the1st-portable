@@ -568,7 +568,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         private final RectF[] menuItems = new RectF[15];
         private int lsId = -1, rsId = -1, menuId = -1;
         private int r3Id = -1, l3Id = -1;
-        private float u, controlUnit, menuUnit, vw, vh, lsKx, lsKy, rsKx, rsKy;
+        private float u, controlUnit, menuUnit, panelUnit, vw, vh, lsKx, lsKy, rsKx, rsKy;
         private int controlLayout;
         private PhoneTouchLayout phoneLayout;
         private boolean hasCustomLayout;
@@ -647,7 +647,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             float density = getResources().getDisplayMetrics().density;
             opacity = 1f;
             for (Ctl c : ctls) c.visible = true;
-            controlLayout = tabletSize(density) ? COMPACT_LAYOUT : PHONE_LAYOUT;
+            controlLayout = PHONE_LAYOUT;
             applyControlLayout(density, true);
         }
 
@@ -712,16 +712,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             loadConfig();
             updateMenuGeometry();
             menuUnit = Math.min(u, 40f * getResources().getDisplayMetrics().density);
-            float pw = Math.min(0.46f * w, 18f * u), ph = 8.2f * u;
+            panelUnit = Math.min(u * 0.72f, w / 38f);
+            float pw = Math.min(0.42f * w, 18f * panelUnit), ph = 8.2f * panelUnit;
             panel.set(w / 2f - pw / 2f, h / 2f - ph / 2f, w / 2f + pw / 2f, h / 2f + ph / 2f);
-            opTrack.set(panel.left + 4.2f * u, panel.top + 2.6f * u - 0.15f * u, panel.right - 1.0f * u, panel.top + 2.6f * u + 0.15f * u);
-            scTrack.set(opTrack.left, panel.top + 4.3f * u - 0.15f * u, opTrack.right, panel.top + 4.3f * u + 0.15f * u);
-            float left = panel.left + 0.7f * u, right = panel.right - 0.7f * u;
-            float gap = 0.4f * u, mid = panel.centerX();
-            float top = panel.top + 5.15f * u, bh = 0.8f * u;
+            opTrack.set(panel.left + 4.2f * panelUnit, panel.top + 2.6f * panelUnit - 0.15f * panelUnit, panel.right - 1.0f * panelUnit, panel.top + 2.6f * panelUnit + 0.15f * panelUnit);
+            scTrack.set(opTrack.left, panel.top + 4.3f * panelUnit - 0.15f * panelUnit, opTrack.right, panel.top + 4.3f * panelUnit + 0.15f * panelUnit);
+            float left = panel.left + 0.7f * panelUnit, right = panel.right - 0.7f * panelUnit;
+            float gap = 0.4f * panelUnit, mid = panel.centerX();
+            float top = panel.top + 5.15f * panelUnit, bh = 0.8f * panelUnit;
             btnSelectedVisibility.set(left, top, mid - gap / 2f, top + bh);
             btnVisibility.set(mid + gap / 2f, top, right, top + bh);
-            top += 1.05f * u;
+            top += 1.05f * panelUnit;
             btnReset.set(left, top, mid - gap / 2f, top + bh);
             btnDone.set(mid + gap / 2f, top, right, top + bh);
             float mw = Math.min(0.76f * w, 18f * menuUnit), mh = Math.min(11.4f * menuUnit, 0.84f * h);
@@ -799,7 +800,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             float density = getResources().getDisplayMetrics().density;
             // On phones keep the launcher above the gameplay controls in both orientations.
             boolean keepPhysicalCorner = owner.reverseLandscape && tabletSize(density);
-            float menuX = controlLayout == PHONE_LAYOUT ? phoneLayout.menuX : Float.NaN;
+            float menuX = controlLayout == PHONE_LAYOUT ? contentLeft + phoneLayout.menuX : Float.NaN;
             float menuDensity = controlLayout == PHONE_LAYOUT ? phoneLayout.density : density;
             MenuSafeArea.Placement placement = MenuSafeArea.place((int)vw, (int)vh,
                     menuDensity, mappedInsets(), keepPhysicalCorner, menuX);
@@ -858,12 +859,20 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 // 旧版把控件按整窗布局，横屏长手机上落到黑边里。位置不可迁移，旧文件直接按新默认值。
                 // Older builds laid controls out against the whole window, which on a long phone lands in the
                 // letterbox. Those fractions are meaningless now, so an unversioned file keeps the new defaults.
-                if (version < CFG_VERSION) { hasCustomLayout = false; return; }
+                if (version < CFG_VERSION) {
+                    defaults();
+                    hasCustomLayout = false;
+                    return;
+                }
                 if (hasCustomLayout) {
                     controlLayout = savedLayout;
                     applyControlLayout(getResources().getDisplayMetrics().density, false);
                 }
-            } catch (Exception e) { Log.w(TAG, "touch_pad cfg load failed: " + e.getMessage()); }
+            } catch (Exception e) {
+                defaults();
+                hasCustomLayout = false;
+                Log.w(TAG, "touch_pad cfg load failed: " + e.getMessage());
+            }
         }
 
         private void resetDefaults() {
@@ -1005,10 +1014,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                         invalidate();
                         return true;
                     }
-                    RectF o = new RectF(opTrack); o.inset(-0.4f * u, -0.6f * u);
-                    RectF sc = new RectF(scTrack); sc.inset(-0.4f * u, -0.6f * u);
+                    RectF o = new RectF(opTrack); o.inset(-0.4f * panelUnit, -0.6f * panelUnit);
+                    RectF sc = new RectF(scTrack); sc.inset(-0.4f * panelUnit, -0.6f * panelUnit);
                     if (o.contains(x, y)) { dragMode = 1; opacity = 0.15f + 0.85f * track(opTrack, x); invalidate(); return true; }
                     if (sc.contains(x, y) && selected >= 0) { dragMode = 2; ctls[selected].scale = 0.5f + 1.5f * track(scTrack, x); invalidate(); return true; }
+                    if (y < panel.top + 2f * panelUnit) {
+                        dragMode = 4; dragDx = x - panel.left; dragDy = y - panel.top;
+                    }
                     return true;
                 }
                 for (int i = ctls.length - 1; i >= 0; i--) if (hit(ctls[i], x, y)) {
@@ -1022,6 +1034,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 else if (dragMode == 3 && selected >= 0) {
                     Ctl c = ctls[selected];
                     c.fx = Math.max(0f, Math.min(1f, (x - dragDx) / vw)); c.fy = Math.max(0f, Math.min(1f, (y - dragDy) / vh));
+                }
+                else if (dragMode == 4) {
+                    float left = Math.max(0f, Math.min(vw - panel.width(), x - dragDx));
+                    float top = Math.max(0f, Math.min(vh - panel.height(), y - dragDy));
+                    float dx = left - panel.left, dy = top - panel.top;
+                    panel.offset(dx, dy); opTrack.offset(dx, dy); scTrack.offset(dx, dy);
+                    btnSelectedVisibility.offset(dx, dy); btnVisibility.offset(dx, dy);
+                    btnReset.offset(dx, dy); btnDone.offset(dx, dy);
                 }
                 invalidate(); return true;
             }
@@ -1159,22 +1179,39 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (k.type == T_BTN) {
                 boolean on = (pressed & (1L << k.bit)) != 0;
                 RectF r = new RectF(cx - hw, cy - hh, cx + hw, cy + hh);
-                fill.setColor(col(on ? 0x70 : 0x28));
-                c.drawRoundRect(r, hh / 1.5f, hh / 1.5f, fill); c.drawRoundRect(r, hh / 1.5f, hh / 1.5f, line);
+                if (controlLayout == PHONE_LAYOUT) {
+                    fill.setColor(on ? col(0x70) : (col(0x59) & 0xFF000000));
+                    float radius = i < 4 ? hh : hh / 2f;
+                    c.drawRoundRect(r, radius, radius, fill);
+                    c.drawRoundRect(r, radius, radius, line);
+                } else {
+                    fill.setColor(col(on ? 0x70 : 0x28));
+                    c.drawRoundRect(r, hh / 1.5f, hh / 1.5f, fill);
+                    c.drawRoundRect(r, hh / 1.5f, hh / 1.5f, line);
+                }
                 c.drawText(k.name, cx, cy + text.getTextSize() / 3f, text);
             } else if (k.type == T_STICK) {
-                fill.setColor(col(0x20)); c.drawCircle(cx, cy, hw, fill); c.drawCircle(cx, cy, hw, line);
+                fill.setColor(controlLayout == PHONE_LAYOUT ? (col(0x40) & 0xFF000000) : col(0x20));
+                c.drawCircle(cx, cy, hw, fill); c.drawCircle(cx, cy, hw, line);
                 float kx = i == 11 ? lsKx : rsKx, ky = i == 11 ? lsKy : rsKy;
                 if (editing || (i == 11 ? lsId : rsId) < 0) { kx = cx; ky = cy; }
                 fill.setColor(col(0x80)); c.drawCircle(kx, ky, hw * 0.4f, fill);
             } else {
+                if (controlLayout == PHONE_LAYOUT) {
+                    fill.setColor(col(0x40) & 0xFF000000);
+                    c.drawCircle(cx, cy, hw, fill);
+                    c.drawCircle(cx, cy, hw, line);
+                }
                 String[] arrow = {"<", "^", ">", "v"}; float[][] off = {{-1, 0}, {0, -1}, {1, 0}, {0, 1}};
                 for (int a = 0; a < 4; a++) {
                     boolean on = (pressed & (1L << (12 + a))) != 0;
                     float ax = cx + off[a][0] * hw * 0.6f, ay = cy + off[a][1] * hw * 0.6f, hs = hw * 0.3f;
                     RectF r = new RectF(ax - hs, ay - hs, ax + hs, ay + hs);
-                    fill.setColor(col(on ? 0x70 : 0x28));
-                    c.drawRoundRect(r, hs / 2f, hs / 2f, fill); c.drawRoundRect(r, hs / 2f, hs / 2f, line);
+                    if (controlLayout != PHONE_LAYOUT || on) {
+                        fill.setColor(col(on ? 0x70 : 0x28));
+                        c.drawRoundRect(r, hs / 2f, hs / 2f, fill);
+                        if (controlLayout != PHONE_LAYOUT) c.drawRoundRect(r, hs / 2f, hs / 2f, line);
+                    }
                     c.drawText(arrow[a], r.centerX(), r.centerY() + text.getTextSize() / 3f, text);
                 }
             }
@@ -1227,12 +1264,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
 
         private void drawPanel(Canvas c) {
+            float u = panelUnit;
             fill.setColor(0xD8101418); c.drawRoundRect(panel, u * 0.5f, u * 0.5f, fill);
             line.setColor(0xA0FFFFFF); c.drawRoundRect(panel, u * 0.5f, u * 0.5f, line);
             text.setColor(0xFFFFFFFF); text.setTextSize(0.5f * u);
-            c.drawText("拖动按键移动位置，点选后调大小", panel.centerX(), panel.top + 1.0f * u, text);
+            c.drawText("按住此处移动面板", panel.centerX(), panel.top + 1.0f * u, text);
             text.setTextSize(0.38f * u); text.setColor(0x90FFFFFF);
-            c.drawText("点选按键后可隐藏，列表可恢复", panel.centerX(), panel.top + 1.75f * u, text);
+            c.drawText("拖动按键，点选后调大小", panel.centerX(), panel.top + 1.75f * u, text);
             text.setTextSize(0.5f * u); text.setColor(0xFFFFFFFF);
             Paint.Align al = text.getTextAlign(); text.setTextAlign(Paint.Align.LEFT);
             c.drawText("透明度", panel.left + 1.0f * u, opTrack.centerY() + 0.18f * u, text);
