@@ -161,12 +161,20 @@ static size_t release_run(dirty_range *range, size_t first, size_t count) {
     if (!claimed) return 0;
     void *memory = (void *)(range->begin + first * page_bytes);
     int result = mprotect(memory, claimed * page_bytes, PROT_READ | PROT_WRITE);
-    if (result) atomic_store(&usable, 0);
-    /* Success marks every claimed page RELEASED; on failure the tracker is
-     * disabled, so a uniform PROTECTED marker matches the original rollback. */
-    for (size_t i = 0; i < claimed; ++i)
-        atomic_store(&range->state[first + i], result ? PAGE_PROTECTED : PAGE_RELEASED);
+    if (result) {
+        /* The tracker is disabled, so a uniform PROTECTED marker matches the
+         * rollback release_page() performed for a failed single page. */
+        atomic_store(&usable, 0);
+        for (size_t i = 0; i < claimed; ++i)
+            atomic_store(&range->state[first + i], PAGE_PROTECTED);
+        return claimed;
+    }
+    /* Stamp before publishing RELEASED, exactly as release_page() does: a page
+     * visible as released must already carry a generation above any clock a
+     * concurrent reader could have sampled. */
     stamp_run(range, first, claimed);
+    for (size_t i = 0; i < claimed; ++i)
+        atomic_store(&range->state[first + i], PAGE_RELEASED);
     return claimed;
 }
 
@@ -367,11 +375,19 @@ void nvn_dirty_protect(const void *address, size_t bytes) {
                 page += claimed;
                 continue;
             }
-            /* Boundary page: already protected (nothing to do) or owned by a
-             * fault handler. Wait for it, then retry it in the next run. */
+            /* The run stopped before claiming this page. */
             unsigned char state = atomic_load(&range->state[page]);
-            if (state == PAGE_BUSY && !wait_page(range, page)) { atomic_store(&usable, 0); break; }
-            ++page;
+            if (state == PAGE_PROTECTED) { ++page; continue; }
+            if (state == PAGE_BUSY) {
+                /* A fault handler owns the page. Wait for it to finish, then
+                 * retry protection: skipping it would leave the page released
+                 * and unprotected, so later CPU writes would go unseen. */
+                if (!wait_page(range, page)) { atomic_store(&usable, 0); break; }
+                continue;
+            }
+            /* The CAS lost a race: the winning thread changed the state since it
+             * was sampled, so reload it on the next iteration. The mutex and the
+             * single owner of each BUSY page bound this to a few retries. */
         }
     }
     pthread_mutex_unlock(&range_mutex);
