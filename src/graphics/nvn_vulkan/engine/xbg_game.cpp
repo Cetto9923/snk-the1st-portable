@@ -10407,7 +10407,10 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');
      std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
      FILE *m=fopen((base+"/gfx-codex-early-flush-ms").c_str(),"rb");
-     early_flush_ns=docked_sched?6000000:0;
+     // T157: measured on the exact Honor GT Pro docked driver only. Other
+     // devices and modes retain their established defaults; the marker below
+     // still overrides this choice for diagnosis and rollback.
+     early_flush_ns=honor_docked?3000000:(docked_sched?6000000:0);
      early_flush_frame=UINT64_MAX;
      if(m){
          unsigned ms=0;

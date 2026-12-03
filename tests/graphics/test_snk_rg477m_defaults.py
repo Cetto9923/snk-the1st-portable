@@ -90,7 +90,9 @@ int main(int argc,char **argv){
     };
     setenv("FFRS_OPERATION_MODE","1",1);setenv("FFRS_PROFILE_TABLET","1",1);
     properties={0x5143,0x43030b00,0x802fa02e,"Adreno (TM) 735"};
-    honor();scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty && wbprepare::enabled);
+    honor();scheduling(1,2,true,3);assert(vcache::enabled && tex_dirty && wbprepare::enabled);
+    properties.driverVersion++;honor();scheduling(1,2,true,6);assert(!wbprepare::enabled);properties.driverVersion--;
+    honor("other");scheduling(1,2,true,6);assert(!wbprepare::enabled);
     // Other Adreno devices & non-RG tablets in Docked mode share Docked scheduling while low_ram disables default caches on non-RG devices.
     properties.deviceName="Adreno (TM) 730";honor("other");scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty);
     configure(dir,"0",0x13b5,"other");scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty && !wbprepare::enabled);
@@ -103,7 +105,7 @@ int main(int argc,char **argv){
     setenv("FFRS_OPERATION_MODE","1",1);setenv("FFRS_PROFILE_TABLET","0",1);
     configure(dir,"0",0x13b5,"phone");scheduling(0,0,false,0);
     honor();scheduling(1,2,true,6);setenv("FFRS_PROFILE_TABLET","1",1);
-    setenv("DM_GFX_DEFER_EVENTS","2",1);honor();scheduling(2,2,true,6);
+    setenv("DM_GFX_DEFER_EVENTS","2",1);honor();scheduling(2,2,true,3);
     const auto put=[&](const char *name,const char *value){
         std::string path=std::string(argv[1])+"/"+name;
         FILE *file=fopen(path.c_str(),"wb");assert(file);fputs(value,file);fclose(file);
