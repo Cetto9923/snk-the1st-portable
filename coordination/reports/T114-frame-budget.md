@@ -24,3 +24,13 @@ T97 v61 的隔离补丁 `../T97-docked-60fps/.local/t97/sewer-light/source-frame
 后续检查发现同一进程内重新初始化时，未完成采样可能残留。现已在初始化时重置采样状态，主机执行真实采样逻辑覆盖重置和重新启动。新版诊断包为 `.local/t114/apk-r2/snk-t114-budget-r2.apk`，versionCode 31，SHA-256 `a6519ad804a9f8a347d19c63cfcd9d39bb758ffc3d5bdc91ac72594b76a8b215`。构建退出 0，图形回归 136 通过、1 跳过，设备宿主契约 19 通过，日志分别为 `.local/t114/build-r2.log`、`graphics-r2.log`、`device-r2.log`。新版仍待真实设备验证，优先使用新版。
 
 旧分析脚本需要逐帧渲染尺寸，而 0.12 帧 CSV 不含对应字段。新增 `scripts/graphics/validate_frame_budget.py` 对照帧时间、成功入队、命令绘制数量和槽提交／退休对应关系，适配已有格式。以 T97 已记录的 2943–2950 帧、104 行、40 槽进行主机复算；移除尺寸列仍能处理，删去一个退休行的负控被拒绝。该检查不替代诊断日志中的 `dropped=0`、`outstanding=0`、`ok=1` 核验，也不提供逐帧分辨率证据。
+
+## 12 月 3 日 · 无线设备恢复后的首轮采样
+
+荣耀 `A42BBB5109000333`，Android 16、Adreno 735，隔离诊断包 `org.snk.the1st.t114budget` code 31；设备回读 APK SHA-256 `a6519ad804a9f8a347d19c63cfcd9d39bb758ffc3d5bdc91ac72594b76a8b215`。从 `org.snk.the1st.t115touch` 的隔离存档复制 15 个文件并逐项对照 SHA-256；未改正式包、游戏数据或正式存档。日志确认底座模式 1、荣耀写回准备开启和异步翻译开启。采样在洛连特主街启动摇杆移动，采样前后截图确认位置发生变化；没有精确的输入/帧时钟对齐，因此下列 16 帧仅称移动操作附近的短窗，不声称全部帧处于移动中。
+
+仅槽采样帧 5853–5868，204 行、78 个提交与退休槽，记录 `dropped=0 outstanding=0 ok=1`；`scripts/graphics/validate_frame_budget.py` 与游戏帧 CSV 核对通过。帧间隔中位 24.491 ms、最大 26.533 ms；每帧命令包 CPU 时间和 GPU 槽跨度合计的中位分别为 22.449 与 16.609 ms；已完成槽写回中位 2.803 ms，围栏等待中位 0.003 ms。CPU 与 GPU 可重叠，槽时间不是 GPU 独占忙碌时间；这是短时诊断而非 60 FPS 验收。原件在 `.local/t114/live-budget.csv`、`live-frames.csv`、`live-engine.log`、`city-ready.png` 与 `city-after.png`。
+
+另取 8 帧通道诊断，帧 9243–9250，128 行、52 个槽，完整性检查通过。该模式增加查询、可能改变图形路径，不能与常态测时直接比较。诊断的主几何通道中位 3.684 ms、照明通道中位 2.509 ms，仅用于确定后续待分析通道。原件在 `.local/t114/live-passes-*`。
+
+在随后同一进程用 Simpleperf 对 `dm-gfx` 采集 9.91 秒 CPU cycles，39,445 样本、丢失 0，期间发起 6 秒摇杆输入。该样本包含输入起止外的时间，非严格同路线帧率对照；栈上 `__memmove_aarch64_simd` 自身约 24.51%，描述符构建树 27.56%、写回树 11.86%，调用树占比存在重叠。应优先追查真实复制的范围与资源生命周期，不能将这些百分比相加。原始文件 `.local/t114/live-perf.data`，报告 `live-perf-report.txt`、`live-calls.txt`。无优化候选、跨设备或实际改进结论；后续需要在原有回写、同步和画质约束下做可回切的同场景验证。
