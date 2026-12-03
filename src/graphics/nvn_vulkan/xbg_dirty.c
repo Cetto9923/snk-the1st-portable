@@ -113,6 +113,18 @@ static void stamp_page(dirty_range *range, size_t page) {
     atomic_fetch_add(&generation, 1);
 }
 
+/* One fetch_add advances the clock for a whole run instead of two per page, so
+ * the hot writeback/protect paths stop contending on the global counter. Every
+ * page still receives a strictly increasing generation above any clock sampled
+ * before this call: page i gets base+2i+1 while the clock lands on base+2N, so
+ * a reader that samples afterwards never mistakes the stamp for a new write. */
+static void stamp_run(dirty_range *range, size_t first, size_t count) {
+    if (!count) return;
+    uint64_t base = atomic_fetch_add(&generation, 2 * (uint64_t)count);
+    for (size_t i = 0; i < count; ++i)
+        atomic_store(&range->generation[first + i], base + 2 * (uint64_t)i + 1);
+}
+
 static int release_page(dirty_range *range, size_t page) {
     for (;;) {
         unsigned char state = PAGE_PROTECTED;
@@ -133,17 +145,50 @@ static int release_page(dirty_range *range, size_t page) {
     }
 }
 
+/* Release a contiguous run with one mprotect instead of one per page. Each page
+ * is still claimed individually through the PAGE_BUSY CAS protocol, so a fault
+ * handler that owns a page truncates the run at that page and keeps its claim.
+ * The run stops at the first page that is not PROTECTED (already released or
+ * writable) or loses its CAS. Returns the number of pages finalised. */
+static size_t release_run(dirty_range *range, size_t first, size_t count) {
+    size_t claimed = 0;
+    while (claimed < count) {
+        unsigned char state = PAGE_PROTECTED;
+        if (!atomic_compare_exchange_strong(&range->state[first + claimed], &state, PAGE_BUSY))
+            break;
+        ++claimed;
+    }
+    if (!claimed) return 0;
+    void *memory = (void *)(range->begin + first * page_bytes);
+    int result = mprotect(memory, claimed * page_bytes, PROT_READ | PROT_WRITE);
+    if (result) atomic_store(&usable, 0);
+    /* Success marks every claimed page RELEASED; on failure the tracker is
+     * disabled, so a uniform PROTECTED marker matches the original rollback. */
+    for (size_t i = 0; i < claimed; ++i)
+        atomic_store(&range->state[first + i], result ? PAGE_PROTECTED : PAGE_RELEASED);
+    stamp_run(range, first, claimed);
+    return claimed;
+}
+
 static void prepare_range(dirty_range *range, uintptr_t address, size_t bytes) {
     uintptr_t begin = address > range->begin ? address : range->begin;
     uintptr_t end = address + bytes < range->end ? address + bytes : range->end;
     if (begin >= end) return;
     size_t first = (begin - range->begin) / page_bytes;
     size_t last = (end - 1 - range->begin) / page_bytes;
-    for (size_t page = first; page <= last; ++page) {
-        release_page(range, page);
-        /* A neighboring pool may have protected this physical page. Its
-         * removal or a host write invalidates every range sharing the page. */
+    size_t page = first;
+    while (page <= last) {
+        size_t claimed = release_run(range, page, last - page + 1);
+        if (claimed) { page += claimed; continue; }
+        /* The boundary page is not claimable: a fault handler owns it (BUSY) or
+         * it is already released/writable. Stamp it and advance, as the original
+         * per-page loop did unconditionally. A neighbouring pool may share the
+         * physical page, so its removal or a host write invalidates every range
+         * that maps it. */
+        unsigned char state = atomic_load(&range->state[page]);
+        if (state == PAGE_BUSY && !wait_page(range, page)) atomic_store(&usable, 0);
         stamp_page(range, page);
+        ++page;
     }
 }
 
@@ -285,6 +330,11 @@ int nvn_dirty_tracked(const void *address, size_t bytes) {
 
 uint64_t nvn_dirty_now(void) { return atomic_load(&generation); }
 
+/* Longest run protected by a single mprotect. Bounded so the pre-claim states
+ * fit on the stack for an exact rollback; a 512-page (2 MiB) run already turns
+ * thousands of syscalls into a handful. */
+enum { MAX_PROTECT_RUN = 512 };
+
 void nvn_dirty_protect(const void *address, size_t bytes) {
     pthread_mutex_lock(&range_mutex);
     dirty_range *range = atomic_load(&enabled) && atomic_load(&usable)
@@ -292,19 +342,36 @@ void nvn_dirty_protect(const void *address, size_t bytes) {
     if (range) {
         size_t first = ((uintptr_t)address - range->begin) / page_bytes;
         size_t last = ((uintptr_t)address + bytes - 1 - range->begin) / page_bytes;
-        for (size_t page = first; page <= last; ++page) {
-            unsigned char state = atomic_load(&range->state[page]);
-            if (state == PAGE_PROTECTED) continue;
-            if (state == PAGE_BUSY) {
-                if (!wait_page(range, page)) { atomic_store(&usable, 0); break; }
-                --page;
+        size_t page = first;
+        while (page <= last) {
+            /* Claim the longest run of pages that are neither already protected
+             * nor owned by a fault handler, then protect it with one mprotect. */
+            unsigned char previous[MAX_PROTECT_RUN];
+            size_t claimed = 0;
+            while (page + claimed <= last && claimed < MAX_PROTECT_RUN) {
+                unsigned char state = atomic_load(&range->state[page + claimed]);
+                if (state == PAGE_PROTECTED || state == PAGE_BUSY) break;
+                if (!atomic_compare_exchange_strong(&range->state[page + claimed], &state, PAGE_BUSY))
+                    break;
+                previous[claimed++] = state;
+            }
+            if (claimed) {
+                int result = mprotect((void *)(range->begin + page * page_bytes),
+                                      claimed * page_bytes, PROT_READ);
+                if (result) atomic_store(&usable, 0);
+                /* Success marks every claimed page PROTECTED; on failure the
+                 * tracker is disabled, so restore the exact pre-claim state the
+                 * per-page loop would have left behind. */
+                for (size_t i = 0; i < claimed; ++i)
+                    atomic_store(&range->state[page + i], result ? previous[i] : PAGE_PROTECTED);
+                page += claimed;
                 continue;
             }
-            if (atomic_compare_exchange_strong(&range->state[page], &state, PAGE_BUSY)) {
-                int result = mprotect((void *)(range->begin + page * page_bytes), page_bytes, PROT_READ);
-                atomic_store(&range->state[page], result ? state : PAGE_PROTECTED);
-                if (result) atomic_store(&usable, 0);
-            } else --page;
+            /* Boundary page: already protected (nothing to do) or owned by a
+             * fault handler. Wait for it, then retry it in the next run. */
+            unsigned char state = atomic_load(&range->state[page]);
+            if (state == PAGE_BUSY && !wait_page(range, page)) { atomic_store(&usable, 0); break; }
+            ++page;
         }
     }
     pthread_mutex_unlock(&range_mutex);
