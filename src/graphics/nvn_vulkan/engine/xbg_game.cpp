@@ -1339,6 +1339,7 @@ struct Slot {
     // The HLE frame at submission: on retire this submission's GPU time is added to it (hud::gpu_add).
     uint64_t hud_frame=0;
     uint64_t early_record_start=0;
+    uint64_t budget_frame=0,budget_record_start=0;
     struct WaitCount{std::atomic<int> n{0};WaitCount()=default;WaitCount(const WaitCount&){}WaitCount &operator=(const WaitCount&){n.store(0);return *this;}} waiters;   // 不持引擎锁等本槽栅栏的线程数（xbg_legacy_wait）；复位栅栏前须等它们离开 | threads waiting on this slot's fence without the engine lock (xbg_legacy_wait); the fence is reset only after they leave
     VkCommandBuffer cmd{};VkCommandPool pool{};VkFence fence{};VkQueryPool timestamps{};bool recording=false,pending=false;uint64_t ops=0,covers=0,generation=0; // covers: guest fence value complete once this slot retires
     std::vector<VkQueryPool> occlusion_pools,timestamp_pools;uint32_t occlusion_used=0,timestamp_used=0;
@@ -1609,6 +1610,7 @@ std::unordered_set<uint64_t> texel_frame_keys,texel_prev_keys;uint64_t texel_bin
 // (the camp's first frame falls among them); an empty file samples as above.
 constexpr uint32_t pass_prof_query_limit=1024,pass_prof_slot_limit=32;
 bool pass_prof_enabled=false,pass_prof_grass_only=false;uint64_t pass_prof_next=300,pass_prof_draws=0,pass_prof_frame=UINT64_MAX,pass_prof_period=600,pass_prof_until=UINT64_MAX;
+#include "xbg_frame_budget.inc"
 // Vertices (or indices) times instances drawn, for the per-pass verts= of NVN GPASS.
 uint64_t pass_prof_verts=0;
 uint32_t pass_prof_queries=0,pass_prof_slots=0,pass_prof_skipped_slots=0;
@@ -1800,9 +1802,13 @@ VkResult hybrid_wait_fence(VkFence f,uint64_t timeout_ns){
 void retire_slot(Slot &s){
     if(!s.pending)return;
     poolreset::finish(s);
-    {CPU_SCOPE(Fence);bool busy=vkGetFenceStatus(cfg.device,s.fence)==VK_NOT_READY;uint64_t b0=busy?timing_clock():0;
+    const uint64_t budget_wait_start=s.budget_frame ? frame_budget::ns() : 0;
+    uint64_t budget_gpu=UINT64_MAX;
+    bool busy=false;
+    {CPU_SCOPE(Fence);busy=vkGetFenceStatus(cfg.device,s.fence)==VK_NOT_READY;uint64_t b0=busy?timing_clock():0;
      VK(hybrid_wait_fence(s.fence,std::max<uint64_t>(cfg.fence_timeout_ns,10000000000ull)));
      if(busy){block_ns[sync_site]+=timing_clock()-b0;++block_calls[sync_site];}}
+    const uint64_t budget_wait_end=s.budget_frame ? frame_budget::ns() : 0;
     ++perf.waits;
     for(auto &reader:s.copy_readers){uint64_t start=timing_clock();bool busy=vkGetFenceStatus(cfg.device,reader->fence)==VK_NOT_READY;reader->wait();if(busy){block_ns[sync_site]+=timing_clock()-start;++block_calls[sync_site];}}
     s.copy_readers.clear(); // before resolving results, resetting or reusing the source arena
@@ -1826,7 +1832,7 @@ void retire_slot(Slot &s){
         if(complete)span_us=double((last-first)&mask)*per;
         xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u summary recorded=%zu complete=%zu skipped=%u queries=%u result=%d pass_us=%.0f compute_us=%.0f span_us=%.0f",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),s.prof_recs.size(),complete,s.prof_skipped,s.prof_used,int(status),pass_us,compute_us,span_us);
     }
-    if(s.timestamps){uint64_t t[2]{};if(vkGetQueryPoolResults(cfg.device,s.timestamps,0,2,sizeof(t),t,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS && t[1]>=t[0]){uint64_t mask=timestamp_bits<64?(uint64_t(1)<<timestamp_bits)-1:~0ull;const uint64_t ns=uint64_t(double((t[1]-t[0])&mask)*properties.limits.timestampPeriod);perf.gpu_ns+=ns;++perf.gpu_samples;hud::gpu_add(s.hud_frame,ns);}}
+    if(s.timestamps){uint64_t t[2]{};if(vkGetQueryPoolResults(cfg.device,s.timestamps,0,2,sizeof(t),t,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS && t[1]>=t[0]){uint64_t mask=timestamp_bits<64?(uint64_t(1)<<timestamp_bits)-1:~0ull;const uint64_t ns=uint64_t(double((t[1]-t[0])&mask)*properties.limits.timestampPeriod);perf.gpu_ns+=ns;++perf.gpu_samples;hud::gpu_add(s.hud_frame,ns);budget_gpu=ns;}}
     CPU_SCOPE(Cleanup);uint64_t c0=timing_clock();
     // One readback per occlusion pool (the fence has signalled, so every used query is available).
     {static std::vector<uint64_t> results;size_t used=s.occlusion_used;results.assign(used,0);
@@ -1850,6 +1856,14 @@ void retire_slot(Slot &s){
     for(auto &u:s.used_sets){auto &sp=s.spare_sets[u.first];sp.insert(sp.end(),u.second.begin(),u.second.end());u.second.clear();}s.set_cache.clear();for(auto &b:s.set_front)for(auto &e:b){e.hash=0;e.set=VK_NULL_HANDLE;}
     cleanup_ns[0]+=c1-c0;cleanup_ns[1]+=c2-c1;cleanup_ns[2]+=c3-c2;cleanup_ns[3]+=c4-c3;cleanup_ns[4]+=timing_clock()-c4;
     s.pending=false;s.xview=false;
+    if(s.budget_frame) {
+        if(frame_budget::measures(s.budget_frame)) {
+            frame_budget::add({'R',s.budget_frame,s.generation,budget_wait_start,budget_wait_end,frame_budget::ns(),
+                               unsigned(busy),budget_gpu,c2-c1,c1-c0,unsigned(sync_site)});
+            --frame_budget::pending;
+        }
+        s.budget_frame=0;
+    }
     if(!resolving_pending)apply_ready_events();   // after this slot's writebacks; inside resolve_pending its own copy runs first
 }
 Slot &recording_slot(){
@@ -1900,6 +1914,7 @@ Slot &recording_slot(){
         s.recording=true;s.ops=0;s.generation=slot_serial;
         if(early_flush_ns)s.early_record_start=timing_clock();
         const uint64_t frame=stats.presents.load()+1;
+        s.budget_record_start=frame_budget::measures(frame)?frame_budget::ns():0;
         if((pass_prof_enabled || pass_prof_grass_only) && timestamp_bits){
             if(stats.presents.load()>=pass_prof_next && stats.presents.load()<pass_prof_until && pass_prof_frame!=frame){pass_prof_frame=frame;pass_prof_next=stats.presents.load()+pass_prof_period;pass_prof_queries=pass_prof_slots=pass_prof_skipped_slots=0;}
             if(frame==pass_prof_frame){
@@ -1993,7 +2008,17 @@ void submit_slots(bool wait){
             last_signal_sem=next_signal;
             last_signal_slot=slot_index;
         }
-        {CPU_SCOPE(Submit);VK(vkQueueSubmit(cfg.queue,1,&si,s.fence));}++submit_by[sync_site];poolreset::queue(s);
+        const uint64_t frame=stats.presents.load()+1;
+        const bool measure=frame_budget::measures(frame);
+        const uint64_t budget_submit=measure?frame_budget::ns():0;
+        {CPU_SCOPE(Submit);VK(vkQueueSubmit(cfg.queue,1,&si,s.fence));}
+        if(measure) {
+            s.budget_frame=frame;
+            ++frame_budget::pending;
+            frame_budget::add({'S',frame,s.generation,s.budget_record_start,budget_submit,frame_budget::ns(),
+                               slot_index,s.ops,unsigned(sync_site),ncb,unsigned(wait)});
+        }
+        ++submit_by[sync_site];poolreset::queue(s);
         s.recording=false;s.pending=true;s.covers=submitted;s.hud_frame=hud::frame.load(std::memory_order_relaxed);slot_index=(slot_index+1)%slot_count;++perf.submits;snapshot_reset();++slot_serial;
         pending_events.insert(pending_events.end(),recording_events.begin(),recording_events.end());recording_events.clear();
     }
@@ -10736,6 +10761,15 @@ static void xbg_submit_now(int n,const uint64_t *handles){std::lock_guard<std::r
     // 诊断：files/gfx-live-off 每30帧轮询一次，只关不开：bindcache imgcache descmemo dynpartial xmemo texelmemo wtrack
     {static uint64_t live_next=0;uint64_t pr=stats.presents.load();
      if(pr>=live_next){live_next=pr+30;FILE *m=fopen((probe.base+"/gfx-live-off").c_str(),"rb");
+      if(!frame_budget::first) {
+          const std::string path=probe.base+"/gfx-frame-budget";
+          if(FILE *budget_file=fopen(path.c_str(),"rb")) {
+              unsigned frames=0;char scope[16]{};
+              const int fields=fscanf(budget_file,"%u %15s",&frames,scope);
+              fclose(budget_file);remove(path.c_str());
+              if(fields>=1) frame_budget::arm(pr,frames,fields==2 && strcmp(scope,"passes")==0);
+          }
+      }
       if(m){char buf[256]={0};size_t n=fread(buf,1,sizeof(buf)-1,m);buf[n]=0;fclose(m);
        auto off=[&](const char *tok,bool &flag){if(flag && strstr(buf,tok)){flag=false;xbg_logf("LIVE-OFF %s at present %llu",tok,(unsigned long long)pr);}};
        off("bindcache",bind_cache_enabled);off("imgcache",img_cache_enabled);off("descmemo",desc_memo_enabled);off("dynpartial",dyn_partial_enabled);
@@ -10770,7 +10804,19 @@ static void xbg_submit_now(int n,const uint64_t *handles){std::lock_guard<std::r
     // A render-enable block is a property of one submission: the reference clears it when the submission starts
     // (nvn_mtl.m:649, g_rc_skip = 0), so a block left false by the previous frame does not drop this frame's draws.
     state.render_cond_skip=false;
-    for(int i=0;i<n;i++)execute(reinterpret_cast<const uint8_t*>(handles[i]),0,budget);++stats.submissions;++submitted;if(sync_mode)complete_all();perf.submit_cpu_ns+=timing_clock()-begin;}
+    const uint64_t frame=stats.presents.load()+1;
+    if(frame_budget::measures(frame)) {
+        for(int i=0;i<n;i++) {
+            const uint64_t draws=stats.draws.load(), dispatches=stats.dispatches.load(), ops=budget;
+            const uint64_t start=frame_budget::ns();
+            execute(reinterpret_cast<const uint8_t*>(handles[i]),0,budget);
+            frame_budget::add({'P',frame,submitted+1,start,frame_budget::ns(),0,unsigned(i),unsigned(n),
+                               budget-ops,stats.draws.load()-draws,stats.dispatches.load()-dispatches});
+        }
+    } else {
+        for(int i=0;i<n;i++)execute(reinterpret_cast<const uint8_t*>(handles[i]),0,budget);
+    }
+    ++stats.submissions;++submitted;if(sync_mode)complete_all();perf.submit_cpu_ns+=timing_clock()-begin;}
 extern "C" uint64_t xbg_legacy_last_fence(){return gfx_async?gfx_enqueued.load():[]{std::lock_guard<std::recursive_mutex> lock(mutex);return submitted;}();}
 static void xbg_legacy_flush_now(){
     std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -11277,7 +11323,9 @@ static void xbg_present_texture_now(const win_t *window,const tex_t *texture){gf
         }
         memset(fdiag_draws,0,sizeof fdiag_draws);memset(fdiag_inst,0,sizeof fdiag_inst);memset(fdiag_binds,0,sizeof fdiag_binds);memset(fdiag_zero,0,sizeof fdiag_zero);memset(fdiag_nz,0,sizeof fdiag_nz);memset(fdiag_sig,0,sizeof fdiag_sig);memset(fdiag_mem,0,sizeof fdiag_mem);memset(fdiag_bytes,0,sizeof fdiag_bytes);fdiag_skip=0;fdiag_state_seen=false;fdiag_c5mask=0;fdiag_c5min=0xffffffffull;fdiag_c5max=0;fdiag_c5n=0;fdiag_tab_n=0;fdiag_ibuf=fdiag_ibytes=0;memset(fdiag_small_mem,0,sizeof fdiag_small_mem);memset(fdiag_small_bytes,0,sizeof fdiag_small_bytes);fdiag_b18=~0u;fdiag_rthash=1469598103934665603ull;fdiag_texhash=0;fdiag_geom_seen=false;memset(fdiag_vb_addr,0,sizeof fdiag_vb_addr);memset(fdiag_vb_size,0,sizeof fdiag_vb_size);memset(fdiag_big_bytes,0,sizeof fdiag_big_bytes);memset(fdiag_big_mem,0,sizeof fdiag_big_mem);memset(fdiag_big_nz,0,sizeof fdiag_big_nz);memset(fdiag_big_pending,0,sizeof fdiag_big_pending);fdiag_img_logged=false;fdiag_ds_tex=nullptr;fdiag_clear_color=fdiag_clear_depth=0;fdiag_clear_dv=-1.f;fdiag_fs_n=0;fdiag_u15w=fdiag_u15x=fdiag_u31w=~0u;fdiag_fetch_n=0;fdiag_fetch_mem=0;fdiag_c1w=fdiag_raw_c5=fdiag_raw_c0=~0u;fdiag_c5s_n=fdiag_w_small=fdiag_w_huge=0;fdiag_b18_mem=fdiag_b18_bytes=fdiag_b18_sig=fdiag_b18_nz=0;memset(fdiag_tb,0,sizeof fdiag_tb);fdiag_b24_dead=fdiag_b24_live=fdiag_b24_best=fdiag_b24_sane=0;fdiag_8b_nt=0;
     }
-    frame_trace_record(texture->serial,im.last_write,r);if((pass_prof_enabled || pass_prof_grass_only) && stats.presents.load()==pass_prof_frame)xbg_logf("NVN GPASS boundary frame=%llu slots=%u skipped_slots=%u reserved_queries=%u max_queries=%u max_slots=%u",(unsigned long long)pass_prof_frame,pass_prof_slots,pass_prof_skipped_slots,pass_prof_queries,pass_prof_query_limit,pass_prof_slot_limit);uint64_t total_present_ns=timing_clock()-present_begin;perf.present_cpu_ns+=(total_present_ns>pace_ns?total_present_ns-pace_ns:0);perf_frame();
+    frame_trace_record(texture->serial,im.last_write,r);
+    if(frame_budget::first) frame_budget::present(stats.presents.load(),probe.base);
+    if((pass_prof_enabled || pass_prof_grass_only) && stats.presents.load()==pass_prof_frame)xbg_logf("NVN GPASS boundary frame=%llu slots=%u skipped_slots=%u reserved_queries=%u max_queries=%u max_slots=%u",(unsigned long long)pass_prof_frame,pass_prof_slots,pass_prof_skipped_slots,pass_prof_queries,pass_prof_query_limit,pass_prof_slot_limit);uint64_t total_present_ns=timing_clock()-present_begin;perf.present_cpu_ns+=(total_present_ns>pace_ns?total_present_ns-pace_ns:0);perf_frame();
     // A bounded diagnostic restores the normal indirect paths after its window.
     if((pass_prof_enabled || pass_prof_grass_only) && stats.presents.load()>=pass_prof_until){
         pass_prof_enabled=false;
