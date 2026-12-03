@@ -28,6 +28,9 @@ class MemoRetiredCleanupTests(unittest.TestCase):
             'std::vector<DescMemo> desc_memo_spare;')))
         present_start = source.index('    memo_drain_retired();\n    uint64_t pace_ns=xbg_frame_pace();')
         present = source[present_start:source.index(';int r;', present_start) + 1]
+        reject_start = source.index('if(m.persistent){auto pin=memo_pinned[slot_index].find(m.set);')
+        reject_end = source.index('desc_memo.erase(hit);++memo_mod_gen;', reject_start)
+        rejection = source[reject_start:reject_end + len('desc_memo.erase(hit);++memo_mod_gen;')]
         shutdown = source[source.index('void destroy_slots(){'):source.index('    poolreset::drain();for(auto &s:active_slots())')]
         program = r'''
 #include "nvn_obj.h"
@@ -63,9 +66,18 @@ size_t desc_memo_local[kMaxSlots]={};
 uint64_t memo_mod_gen=1;
 unsigned slot_index=0;
 bool xmemo_enabled=true;
+bool desc_memo_local_reuse=false;
+uint64_t desc_memo_local_recycled=0;
+bool ab_disabled=false;
+static bool ab_off(const char*){return ab_disabled;}
+template<class... T> static void xbg_logf(const char*,T...){}
 std::unordered_map<int,int> img_cache;
 static void clear_img_cache(){img_cache.clear();}
 ''' + block(source, 'void memo_drain_retired(){') + '\n' + block(source, 'void memo_unpin_all(unsigned si){') + '\n' + block(source, 'void desc_memo_reset(){') + r'''
+#define desc_memo desc_memo_slot[slot_index]
+static void reject_first(){auto hit=desc_memo.begin();auto &m=hit->second;
+''' + rejection + r'''
+}
 struct {
     std::atomic<uint64_t> presents{0},draws{0},dispatches{0},submissions{0};
 } stats;
@@ -154,6 +166,32 @@ int main(){
     present_boundary();assert(retained()==1);
     present_boundary();assert(!retained());
     xmemo_enabled=true;
+
+    // Recycle only frame-local CPU vectors, leaving persistent entries and
+    // descriptor pinning untouched. Reuse is opt-in and the pool is bounded.
+    desc_memo_spare.clear();slot_index=4;fill(4,3);
+    auto it=desc_memo_slot[4].begin();it->second.persistent=false;
+    auto *storage=it->second.dynamic_offsets.data();desc_memo_local[4]=1;
+    const auto pins=memo_pinned[4].size();const auto before=memo_mod_gen;
+    desc_memo_local_reuse=true;desc_memo_reset();
+    assert(desc_memo_slot[4].size()==2 && memo_pinned[4].size()==pins);
+    assert(desc_memo_spare.size()==1 && desc_memo_spare.back().dynamic_offsets.data()==storage);
+    assert(desc_memo_local_recycled==1 && memo_mod_gen==before+1);
+    auto &next=desc_memo_slot[4].begin()->second;next.persistent=false;desc_memo_local[4]=1;
+    ab_disabled=true;desc_memo_reset();assert(desc_memo_spare.size()==1 && desc_memo_local_recycled==1);
+    ab_disabled=false;desc_memo_spare.resize(desc_memo_spare_limit);
+    desc_memo_slot[4].begin()->second.persistent=false;desc_memo_local[4]=1;
+    desc_memo_reset();assert(desc_memo_spare.size()==desc_memo_spare_limit && desc_memo_local_recycled==1);
+    desc_memo_local_reuse=false;memo_unpin_all(4);desc_memo_retired[4].clear();
+
+    // Rejected persistent entry must return its last pin before parking CPU metadata.
+    desc_memo_spare.clear();slot_index=5;fill(5,1);desc_memo_local_reuse=true;
+    auto rejected_set=desc_memo_slot[5].begin()->second.set;
+    auto rejected_layout=memo_pinned[5][rejected_set].layout;
+    reject_first();assert(desc_memo_slot[5].empty() && memo_pinned[5].empty());
+    assert(slots[5].used_sets[rejected_layout].back()==rejected_set);
+    assert(desc_memo_spare.size()==1 && desc_memo_local_recycled==2);
+    desc_memo_local_reuse=false;
 
     // CPU metadata shutdown preamble releases every parked slot in full.
     for(unsigned si=0;si<kMaxSlots;++si){fill(si,513+si);memo_unpin_all(si);}

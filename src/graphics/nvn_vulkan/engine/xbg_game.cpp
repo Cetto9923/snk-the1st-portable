@@ -6141,6 +6141,8 @@ std::unordered_map<std::vector<uint64_t>,DescMemo,SetKeyHash> desc_memo_retired[
 // their descriptor pins have already returned to the owning frame slot.
 constexpr size_t desc_memo_spare_limit=512;
 std::vector<DescMemo> desc_memo_spare;
+bool desc_memo_local_reuse=false;
+uint64_t desc_memo_local_recycled=0;
 size_t desc_memo_local[kMaxSlots]={};   // entries that are not persistent, which desc_memo_reset drops
 std::atomic<uint64_t> memo_epoch{1};bool dyn_partial_enabled=true;uint64_t key_diff[14]={};uint64_t memo_bump[5]={};uint64_t memo_slot_epoch[kMaxSlots]={1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};bool xmemo_enabled=true,memo_dyn_ok=false;uint64_t xmemo_hits=0,xmemo_drops=0;
 #define desc_memo desc_memo_slot[slot_index]
@@ -6191,7 +6193,13 @@ void desc_memo_reset(){if(!xmemo_enabled || img_cache.size()>8192)clear_img_cach
     // Sweep only when the slot holds frame-local entries: walking its ~600-800 persistent entries every submission to find
     // none was ~1% of the D2R camp's render thread on the Redmi K50 Ultra.
     if(!desc_memo_local[slot_index])return;
-    auto &m=desc_memo_slot[slot_index];for(auto it=m.begin();it!=m.end();){if(it->second.persistent)++it;else it=m.erase(it);}desc_memo_local[slot_index]=0;++memo_mod_gen;}
+    auto &m=desc_memo_slot[slot_index];for(auto it=m.begin();it!=m.end();){if(it->second.persistent)++it;else{
+        if(desc_memo_local_reuse && !ab_off("localmemo") && desc_memo_spare.size()<desc_memo_spare_limit){
+            desc_memo_spare.push_back(std::move(it->second));
+            if((++desc_memo_local_recycled&4095)==0)xbg_logf("NVN local memo recycled=%llu",(unsigned long long)desc_memo_local_recycled);
+        }
+        it=m.erase(it);
+    }}desc_memo_local[slot_index]=0;++memo_mod_gen;}
 Buffer &support_block(){size_t n=1392;auto k=std::make_pair(state.viewport.width,state.viewport.height);
     auto it=support_static.find(k);if(it!=support_static.end())return it->second;
     Buffer s=static_arena.alloc(uniform_range(n));xbg_support_defaults(s.mapped,state.viewport.width,state.viewport.height);s.flush();return support_static.emplace(k,s).first->second;}
@@ -6382,7 +6390,12 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
                 offsets.clear();
                 ++desc_memo_why[3];
                 if(m.persistent){auto pin=memo_pinned[slot_index].find(m.set);if(pin!=memo_pinned[slot_index].end() && --pin->second.refs==0){slots[slot_index].used_sets[pin->second.layout].push_back(m.set);memo_pinned[slot_index].erase(pin);}}
-                if(!m.persistent && desc_memo_local[slot_index])--desc_memo_local[slot_index];desc_memo.erase(hit);++memo_mod_gen;}}
+                if(!m.persistent && desc_memo_local[slot_index])--desc_memo_local[slot_index];
+                if(desc_memo_local_reuse && !ab_off("localmemo") && desc_memo_spare.size()<desc_memo_spare_limit){
+                    desc_memo_spare.push_back(std::move(m));
+                    if((++desc_memo_local_recycled&4095)==0)xbg_logf("NVN local memo recycled=%llu",(unsigned long long)desc_memo_local_recycled);
+                }
+                desc_memo.erase(hit);++memo_mod_gen;}}
     }
     desc_ns[0]+=perf_clock()-tm0;
     desc_memo_images.clear();desc_memo_dyn.clear();desc_memo_texel.clear();desc_memo_texel_fail=false;desc_memo_recording=ok;
@@ -10175,6 +10188,10 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      xbg_logf("NVN legacy_waitall=%d (tablet profile=%d, marker gfx-legacy-waitall overrides)", int(legacy_waitall), (tablet_profile && tablet_profile[0]=='1')?1:0);}
     {std::string dir=c->shader_directory?c->shader_directory:"";size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-full-barrier").c_str(),"rb");full_barrier_strict=m&&fgetc(m)=='1';if(m)fclose(m);xbg_logf("NVN full barrier strict=%d (marker gfx-full-barrier, 0=compute scoped)",int(full_barrier_strict));}
     cfg=*c;
+    {const std::string path=pipeline_cache_path();const size_t cut=path.find_last_of('/');
+     FILE *f=fopen((path.substr(0,cut)+"/gfx-local-memo-reuse").c_str(),"rb");
+     desc_memo_local_reuse=f && fgetc(f)=='1';if(f)fclose(f);
+     xbg_logf("NVN local memo reuse=%d",int(desc_memo_local_reuse));}
     vkGetPhysicalDeviceProperties(cfg.physical,&properties);
 #ifdef __ANDROID__
     char readback_model[PROP_VALUE_MAX]={};
