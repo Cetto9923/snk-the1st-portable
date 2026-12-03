@@ -76,6 +76,7 @@ Slot &recording_slot(){return reader;}
 namespace evguard {bool enabled=false;struct EngineRead {EngineRead(const void*,size_t){}};}
 namespace vcache {bool overlap=false;bool overlaps_wtrack(uint64_t,size_t){return overlap;}}
 void xbg_logf(const char*,...){}
+bool ab_off(const char*){return false;}
 size_t page_size=4096;
 uint64_t tracked_address=0,tracked_bytes=0,generation=1;
 bool tracking=true,fail_protect=false,write_during_protect=false;
@@ -97,6 +98,13 @@ int nvn_dirty_since(const void *address,size_t bytes,uint64_t stamp){
     const auto end=(uint64_t(address)+bytes-1-page_base())/page_size;
     for(size_t i=begin;i<=end;++i)if(page_generation[i]>stamp)return 1;
     return 0;
+}
+int (*nvn_dirty_since_page_mask)(const void*,size_t,uint64_t,unsigned char*,size_t)=nullptr;
+int batch_mask(const void *address,size_t bytes,uint64_t stamp,unsigned char *out,size_t count){
+    uint64_t cursor=uint64_t(address),end=cursor+bytes;
+    for(size_t i=0;i<count;++i){size_t n=std::min<uint64_t>(page_size-cursor%page_size,end-cursor);
+        out[i]=nvn_dirty_since(reinterpret_cast<void*>(cursor),n,stamp);cursor+=n;}
+    return cursor==end;
 }
 void dirty(size_t offset,uint8_t value){
     reinterpret_cast<uint8_t*>(tracked_address)[offset]=value;
@@ -125,6 +133,7 @@ void test_pages(size_t native_page){
     const size_t bytes=(1u<<20)+153;
     std::vector<uint8_t> backing(bytes+page_size*2,0x31);register_source(backing,bytes);
     Buffer a,b,updated;
+    nvn_dirty_since_page_mask=batch_mask;
     assert(storage_cache::snapshot(tracked_address,bytes,a));
     assert(std::memcmp(a.mapped,reinterpret_cast<void*>(tracked_address),bytes)==0);
     auto weak=std::weak_ptr<OwnedIndirectBuffer>(storage_cache::entries.begin()->second.versions[0].owner);

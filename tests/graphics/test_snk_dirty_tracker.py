@@ -109,6 +109,13 @@ int main(void) {
     nvn_dirty_protect(memory+7,1);assert(!nvn_dirty_since(memory+7,1,stamp));
     memory[7]=43;assert(faults==1 && nvn_dirty_since(memory+7,1,stamp));
     assert(!nvn_dirty_since(memory+page,1,stamp));
+    unsigned char mask[3]={9,9,9};
+    assert(nvn_dirty_since_page_mask(memory+7,page*2,stamp,mask,3));
+    for(size_t i=0;i<3;++i){uintptr_t a=i==0?(uintptr_t)memory+7:(uintptr_t)memory+i*page;
+        size_t n=i==0?page-7:i==1?page:7;
+        assert(mask[i]==nvn_dirty_since((void*)a,n,stamp));}
+    assert(!nvn_dirty_since_page_mask(memory+7,page*2,stamp,mask,2));
+    assert(!nvn_dirty_since_page_mask((void*)(UINTPTR_MAX-1),3,stamp,mask,3));
     stamp=nvn_dirty_now();nvn_dirty_protect(memory,page);
     assert(!nvn_dirty_since(memory,page,stamp));
 

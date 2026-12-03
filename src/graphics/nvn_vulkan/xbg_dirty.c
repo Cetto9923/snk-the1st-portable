@@ -408,6 +408,34 @@ int nvn_dirty_since(const void *address, size_t bytes, uint64_t stamp) {
     return dirty;
 }
 
+/* Same conservative answer as nvn_dirty_since for each page-sized slice,
+ * but hold one reader lease for the whole batch. Ranges may overlap, so use
+ * find_span for each slice just as the individual calls do. */
+int nvn_dirty_since_page_mask(const void *address, size_t bytes, uint64_t stamp,
+                              unsigned char *mask, size_t count) {
+    uintptr_t begin = (uintptr_t)address;
+    if (!mask || !valid_span(begin, bytes)) return 0;
+    if (!enter()) return 0;
+    size_t first_offset = begin % page_bytes;
+    if (bytes > SIZE_MAX - first_offset ||
+        count != (first_offset + bytes - 1) / page_bytes + 1) {
+        leave();
+        return 0;
+    }
+    uintptr_t cursor = begin, end = begin + bytes;
+    for (size_t i = 0; i < count; ++i) {
+        size_t n = page_bytes - cursor % page_bytes;
+        if (n > end - cursor) n = end - cursor;
+        dirty_range *range = atomic_load(&enabled) && atomic_load(&usable)
+            ? find_span(cursor, n) : NULL;
+        size_t page = range ? (cursor - range->begin) / page_bytes : 0;
+        mask[i] = !range || atomic_load(&range->generation[page]) > stamp;
+        cursor += n;
+    }
+    leave();
+    return 1;
+}
+
 void nvn_dirty_slot_stats(int *live, int *used, uint64_t *adds) {
     pthread_mutex_lock(&range_mutex);
     *used = (int)atomic_load(&range_count);

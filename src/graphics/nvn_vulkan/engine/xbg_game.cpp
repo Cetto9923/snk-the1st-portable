@@ -86,6 +86,7 @@ __attribute__((weak)) void xbg_wtrack_prepare(void *addr,size_t len);
 __attribute__((weak)) void nvn_dirty_protect(const void *addr,size_t len);
 __attribute__((weak)) uint64_t nvn_dirty_now(void);
 __attribute__((weak)) int nvn_dirty_since(const void *addr,size_t len,uint64_t stamp);
+__attribute__((weak)) int nvn_dirty_since_page_mask(const void *addr,size_t len,uint64_t stamp,unsigned char *mask,size_t count);
 __attribute__((weak)) void nvn_dirty_slot_stats(int *live,int *used_slots,uint64_t *adds_total);
 // 3D 画面加亮的曝光 k（宿主 dm/host/dm_bright.c）；弱：不链宿主的图形单测不加亮
 // Exposure k of the 3D picture brightening (the host's dm/host/dm_bright.c); weak: graphics unit tests without the host do not brighten
@@ -1286,6 +1287,7 @@ namespace wtrack{extern uint64_t copied_bytes,dirty_pages,mismatches,fallbacks;}
 namespace storage_cache {
 extern int mode;
 extern uint64_t hits,hit_bytes,copied_bytes,fallbacks,verified,mismatches,allocated_bytes;
+extern uint64_t batch_calls,batch_pages;
 size_t live();
 }
 constexpr unsigned kMaxSlots=16;
@@ -2107,6 +2109,8 @@ void perf_frame(){
             storage_cache::mode,storage_cache::hits/f,storage_cache::hit_bytes/1048576.0/f,storage_cache::copied_bytes/1048576.0/f,
             storage_cache::fallbacks/f,(unsigned long long)storage_cache::verified,(unsigned long long)storage_cache::mismatches,
             storage_cache::live(),storage_cache::allocated_bytes/1048576.0);
+        xbg_logf("NVN PERF dirty_batch ab=%d calls=%.2f pages=%.1f",int(ab_frame_on),storage_cache::batch_calls/f,storage_cache::batch_pages/f);
+        storage_cache::batch_calls=storage_cache::batch_pages=0;
         storage_cache::hits=storage_cache::hit_bytes=storage_cache::copied_bytes=storage_cache::fallbacks=storage_cache::verified=0;
     }
     if(vcache::enabled){xbg_logf("NVN PERF vcache hits=%.1f (%.2fMB) fills=%.1f (%.2fMB) refills=%.2f volatile=%llu untracked=%llu flushes=%llu entries=%zu arena=%.1fMB pools=%d",vcache::hits/f,vcache::hit_bytes/1048576.0/f,vcache::fills/f,vcache::fill_bytes/1048576.0/f,vcache::refills/f,(unsigned long long)vcache::volatiles,(unsigned long long)vcache::untracked,(unsigned long long)vcache::flushes,vcache::live(),vcache::arena_bytes()/1048576.0,[]{int live=0,used=0;uint64_t adds=0;if(nvn_dirty_slot_stats)nvn_dirty_slot_stats(&live,&used,&adds);return used;}());vcache::hits=vcache::hit_bytes=vcache::fills=vcache::fill_bytes=vcache::refills=0;}
@@ -2623,6 +2627,7 @@ struct Version {std::shared_ptr<OwnedIndirectBuffer> owner;uint64_t stamp=0;};
 struct Entry {Version versions[2];bool unreliable=false;};
 std::map<std::pair<uint64_t,size_t>,Entry> entries;
 uint64_t hits=0,hit_bytes=0,copied_bytes=0,fallbacks=0,verified=0,mismatches=0,allocated_bytes=0;
+uint64_t batch_calls=0,batch_pages=0;
 size_t live(){return entries.size();}
 void release(){entries.clear();allocated_bytes=0;}
 void drop_pool(uint64_t address,uint64_t bytes){
@@ -2668,6 +2673,12 @@ bool snapshot(uint64_t address,size_t bytes,Buffer &out){
             std::memcpy(pick->owner->view.mapped,source,bytes);copied_bytes+=bytes;
         }else{
             uint64_t run_begin=0,run_end=0;
+            static std::vector<unsigned char> page_mask;
+            const size_t page_count=size_t((address-first_page+bytes-1)/page_size+1);
+            page_mask.resize(page_count);
+            const bool batched=!ab_off("dirtybatch") && nvn_dirty_since_page_mask &&
+                nvn_dirty_since_page_mask(source,bytes,pick->stamp,page_mask.data(),page_count);
+            if(batched){++batch_calls;batch_pages+=page_count;}
             auto flush_run=[&]{
                 if(run_end>run_begin){
                     const size_t run_bytes=size_t(run_end-run_begin);
@@ -2676,9 +2687,11 @@ bool snapshot(uint64_t address,size_t bytes,Buffer &out){
                     copied_bytes+=run_bytes;run_begin=run_end=0;
                 }
             };
-            for(uint64_t page=first_page;page<address+bytes;page+=page_size){
+            size_t page_index=0;
+            for(uint64_t page=first_page;page<address+bytes;page+=page_size,++page_index){
                 const uint64_t begin=std::max(page,address),end=std::min(page+page_size,address+bytes);
-                const bool dirty=nvn_dirty_since(reinterpret_cast<const void*>(begin),size_t(end-begin),pick->stamp);
+                const bool dirty=batched ? page_mask[page_index]!=0 :
+                    nvn_dirty_since(reinterpret_cast<const void*>(begin),size_t(end-begin),pick->stamp);
                 if(dirty){
                     if(run_end==begin)run_end=end;
                     else{flush_run();run_begin=begin;run_end=end;}

@@ -20,6 +20,8 @@ int nvn_dirty_tracked(const void *address, size_t bytes);
 uint64_t nvn_dirty_now(void);
 void nvn_dirty_protect(const void *address, size_t bytes);
 int nvn_dirty_since(const void *address, size_t bytes, uint64_t stamp);
+int nvn_dirty_since_page_mask(const void *address, size_t bytes, uint64_t stamp,
+                              unsigned char *mask, size_t count);
 void nvn_dirty_slot_stats(int *live, int *used, uint64_t *adds);
 
 #ifdef __cplusplus
