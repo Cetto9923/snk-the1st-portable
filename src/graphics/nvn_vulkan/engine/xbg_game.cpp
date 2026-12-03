@@ -5365,9 +5365,44 @@ VkRenderPass make_pass(const uint32_t *w,uint32_t n){
     VkRenderPass rp;if(vkCreateRenderPass(cfg.device,&p,nullptr,&rp)!=VK_SUCCESS)return VK_NULL_HANDLE;
     std::lock_guard<std::mutex> l(mu);auto ins=passes.emplace(k,rp);if(!ins.second){vkDestroyRenderPass(cfg.device,rp,nullptr);return ins.first->second;}return rp;
 }
+bool compute_pipeline_prewarm=false;
+bool build_compute(const Rec &rec,Reader &r,VkPipelineLayout layout){
+    if(rec.keys.size()!=1)return false;
+    VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    info.layout=layout;info.flags=r.u();
+    info.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    info.stage.flags=r.u();info.stage.stage=VkShaderStageFlagBits(r.u());
+    const uint64_t identity=r.q();const std::string &key=rec.keys.front();
+    if(r.bad || r.i!=r.n || info.flags || info.stage.flags ||
+       info.stage.stage!=VK_SHADER_STAGE_COMPUTE_BIT || identity!=fnv(key))return false;
+    // Only plain compute keys are accepted. Check the bundle's real stage even
+    // if another warm-up worker has already cached a module for this key.
+    std::string base;IntegerBufferFormats ib;TypedStorageFormats typed,linear;VertexInputFormats vertex;
+    if(!xbg_shader_identity(key,base,ib,&typed,&vertex,&linear) || base!=key ||
+       !ib.empty() || !typed.empty() || !vertex.empty() || !linear.empty())return false;
+    std::vector<uint8_t> bytes;
+    if(!read_shader_bundle(base,bytes,nullptr) || bytes.size()<sizeof(xbg_shader_header))return false;
+    xbg_shader_header header;memcpy(&header,bytes.data(),sizeof(header));
+    if(header.magic!=0x31534758 || header.version!=1 || header.stage!=5)return false;
+    info.stage.module=load_module(key);if(!info.stage.module)return false;
+    info.stage.pName="main";
+    VkPipeline pipeline=VK_NULL_HANDLE;uint64_t begin=timing_clock();
+    VkResult result=create_compute_pipeline_resilient(cfg.device,pipeline_cache,1,&info,nullptr,&pipeline);
+    uint64_t elapsed=timing_clock()-begin;
+    xbg_logf("NVN warm compute pipeline shader=%s result=%d ms=%.2f",key.c_str(),int(result),elapsed/1e6);
+    if(result!=VK_SUCCESS){if(pipeline)vkDestroyPipeline(cfg.device,pipeline,nullptr);return false;}
+    if(elapsed>=compile_ns)++compiled;
+    std::string packed(reinterpret_cast<const char*>(rec.words.data()),rec.words.size()*4);
+    std::lock_guard<std::mutex> lock(mu);
+    if(memory_constrained.load() || !ready.emplace(packed,pipeline).second)
+        vkDestroyPipeline(cfg.device,pipeline,nullptr);
+    return true;
+}
 bool build(const Rec &rec){
-    Reader r{rec.words.data(),rec.words.size()};if(r.u()!=1)return false;
+    Reader r{rec.words.data(),rec.words.size()};uint32_t kind=r.u();
+    if(kind!=1 && (kind!=2 || !compute_pipeline_prewarm))return false;
     uint32_t ln=r.u();if(r.i+ln>r.n)return false;VkPipelineLayout layout=make_layout(r.w+r.i,ln);r.i+=ln;
+    if(kind==2)return layout && build_compute(rec,r,layout);
     uint32_t pn=r.u();if(r.i+pn>r.n)return false;VkRenderPass pass=make_pass(r.w+r.i,pn);r.i+=pn;if(!layout || !pass)return false;
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};ci.flags=r.u();ci.subpass=r.u();uint32_t ns=r.u();if(ns>5 || ns!=rec.keys.size())return false;
     VkPipelineShaderStageCreateInfo st[5]{};for(uint32_t i=0;i<ns;i++){st[i].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;st[i].flags=r.u();st[i].stage=VkShaderStageFlagBits(r.u());uint64_t id=r.q();if(id!=fnv(rec.keys[i]))return false;st[i].module=load_module(rec.keys[i]);if(!st[i].module)return false;st[i].pName="main";}
@@ -5487,6 +5522,9 @@ void start(){
     }
     seed();
     compute_prewarm_keys.clear();
+    {std::string path=list_path();path=path.substr(0,path.find_last_of('/'))+"/gfx-warm-compute";
+     FILE *m=fopen(path.c_str(),"rb");compute_pipeline_prewarm=m && fgetc(m)=='1';if(m)fclose(m);
+     xbg_logf("NVN compute pipeline prewarm=%d",int(compute_pipeline_prewarm));}
 #ifdef XBG_HAVE_SPIRV_OPT
     if(honor_inline_enabled && keep_rewritten){std::string path=list_path();path=path.substr(0,path.find_last_of('/'))+"/gfx-honor-compute-prewarm";FILE *f=fopen(path.c_str(),"rb");bool on=f && fgetc(f)=='1';if(f)fclose(f);if(on)compute_prewarm_keys={"cbe85d33e4d9a711","e4a8cd7fe0478956","e7a74f26fcb629e4"};}
 #endif
@@ -5533,7 +5571,7 @@ void pipeline_lookup(PipelineLease &out,const XbgPipelineKey &key,bool cacheable
             out.pipeline=found->second.pipeline;return;}
         ++pipeline_counts.misses;
     }else ++pipeline_counts.bypass;
-    if(cacheable && warm::take(bytes,out.pipeline)){if(graphics)++warm::hits;else ++warm::compute_hits;}
+    if(cacheable && warm::take(bytes,out.pipeline)){if(graphics)++warm::hits;else {++warm::compute_hits;if(warm::compute_pipeline_prewarm)xbg_logf("NVN warm compute hit count=%llu",(unsigned long long)warm::compute_hits);}}
     // A draw that may be skipped gets no pipeline while its build is queued (warm::async_request); it is not cached.
     else if(graphics && cacheable && may_skip && warm::async_request(*graphics,key,bytes)){out.pipeline=VK_NULL_HANDLE;out.transient=true;++warm::async_skips;return;}
     else if(graphics){if(honor_pipeline_diagnostics)xbg_logf("DIAG pipeline begin graphics shaders=%s",pstat_what().c_str());uint64_t t0=timing_clock();VkGraphicsPipelineCreateInfo g=*graphics;if(pipe_stats)g.flags|=VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
