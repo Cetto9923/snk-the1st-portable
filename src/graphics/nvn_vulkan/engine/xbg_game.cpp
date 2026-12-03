@@ -5491,12 +5491,18 @@ void start(){
     if(honor_inline_enabled && keep_rewritten){std::string path=list_path();path=path.substr(0,path.find_last_of('/'))+"/gfx-honor-compute-prewarm";FILE *f=fopen(path.c_str(),"rb");bool on=f && fgetc(f)=='1';if(f)fclose(f);if(on)compute_prewarm_keys={"cbe85d33e4d9a711","e4a8cd7fe0478956","e7a74f26fcb629e4"};}
 #endif
     xbg_logf("NVN Honor compute prewarm count=%zu",compute_prewarm_keys.size());
-    FILE *f=fopen(list_path().c_str(),"rb");if(f){fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);std::vector<uint8_t> b(n>0 && n<(64l<<20)?size_t(n):0);bool ok=b.empty() || fread(b.data(),1,b.size(),f)==b.size();fclose(f);
+    std::unordered_set<std::string> seed_seen;
+    auto load_list=[&](const std::string &path,bool is_seed){FILE *f=fopen(path.c_str(),"rb");if(f){fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);std::vector<uint8_t> b(n>0 && n<(64l<<20)?size_t(n):0);bool ok=b.empty() || fread(b.data(),1,b.size(),f)==b.size();fclose(f);
         size_t i=0;auto get=[&](uint32_t &v){if(i+4>b.size())return false;memcpy(&v,b.data()+i,4);i+=4;return true;};
         while(ok && i<b.size()){uint32_t magic,ns,count;if(!get(magic)||magic!=0x57504c58||!get(ns)||ns>5)break;Rec r;bool good=true;
             for(uint32_t s=0;s<ns && good;s++){uint32_t len;if(!get(len)||len>256||i+len>b.size()){good=false;break;}r.keys.emplace_back(reinterpret_cast<const char*>(b.data()+i),len);i+=len;}
             if(!good||!get(count)||count>XbgPipelineKey::Capacity||i+size_t(count)*4>b.size())break;r.words.resize(count);memcpy(r.words.data(),b.data()+i,size_t(count)*4);i+=size_t(count)*4;
-            if(known.insert(std::string(reinterpret_cast<const char*>(r.words.data()),r.words.size()*4)).second)recs.push_back(std::move(r));}}
+            const std::string bytes(reinterpret_cast<const char*>(r.words.data()),r.words.size()*4);
+            const bool fresh=is_seed ? !known.count(bytes) && seed_seen.insert(bytes).second : known.insert(bytes).second;
+            if(fresh)recs.push_back(std::move(r));}}};
+    load_list(list_path(),false);
+    load_list(std::string(cfg.shader_directory)+"/vk-pipeline-list.seed",true);
+
     xbg_logf("NVN warm list=%zu enabled=%d",recs.size(),int(enabled));
     if(!enabled || (recs.empty() && compute_prewarm_keys.empty()))return;stop=false;next=0;unsigned n=std::min<unsigned>(3,std::max(1u,std::thread::hardware_concurrency()/3));
     for(unsigned i=0;i<n;i++)threads.emplace_back(worker);

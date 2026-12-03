@@ -1,4 +1,4 @@
-import org.ffrs.diagnostic.NativeDataBundle;
+import org.snk.the1st.NativeDataBundle;
 import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
@@ -69,9 +69,13 @@ public final class PipelineWarmSeedContract {
         check(cancelled && Arrays.equals(Files.readAllBytes(seed.toPath()), oldSeed)
                 && shaders.list().length == 1, "final staging cancellation was ignored"); passed++;
         Files.write(history.toPath(), new byte[]{42}); Files.write(source.toPath(), bad);
+        refuse(() -> NativeDataBundle.stagePipelineWarmSeed(data, runtime, c, null));
+        check(Arrays.equals(Files.readAllBytes(history.toPath()), new byte[]{42})
+                && Arrays.equals(Files.readAllBytes(seed.toPath()), oldSeed), "invalid upgrade damaged history or seed");
+        Files.write(source.toPath(), good);
         NativeDataBundle.stagePipelineWarmSeed(data, runtime, c, null);
         check(Arrays.equals(Files.readAllBytes(history.toPath()), new byte[]{42})
-                && Arrays.equals(Files.readAllBytes(seed.toPath()), oldSeed), "learned history was overwritten"); passed++;
+                && Arrays.equals(Files.readAllBytes(seed.toPath()), good), "upgrade did not preserve history and stage seed"); passed++;
         Files.delete(history.toPath()); Files.delete(source.toPath());
         try (RandomAccessFile sparse = new RandomAccessFile(source, "rw")) { sparse.setLength(64L * 1024 * 1024); }
         refuse(() -> NativeDataBundle.stagePipelineWarmSeed(data, runtime, c, null)); passed++;

@@ -121,14 +121,13 @@ public final class NativeDataBundle {
         return hexBytes(digest().digest((c.indexSha + "\n" + c.nativeSha).getBytes(StandardCharsets.UTF_8)));
     }
 
-    /** Stage only a contract-pinned warm list; never replace learned runtime history. */
+    /** Stage only a contract-pinned warm list; keep learned runtime history intact. */
     public static void stagePipelineWarmSeed(File data, File runtime, Contract c, Cancel cancel) throws IOException {
         String expected = c.required.get("pipeline-warm-list.bin");
         if (expected == null) return;
         cancelled(cancel);
         File history = new File(runtime, "vk-pipeline-list.bin");
         if (Files.isSymbolicLink(history.toPath())) throw new IOException("Linked pipeline history refused");
-        if (history.isFile()) return;
         File source = new File(data, "pipeline-warm-list.bin");
         long size = source.length();
         if (Files.isSymbolicLink(source.toPath()) || !source.isFile() || size < 1 || size >= 64L * 1024 * 1024)
