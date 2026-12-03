@@ -35,6 +35,8 @@ class Rg477mDefaultsTests(unittest.TestCase):
         gate = source[start:source.index('\n}', start) + 2]
         start = source.index('    const char *operation_mode=getenv("FFRS_OPERATION_MODE")')
         docked = source[start:source.index('\n#else', start)]
+        start = source.index('    readback_chunk_pool_enabled=std::strcmp(readback_model,')
+        writeback = source[start:source.index('    if(!readback_chunk_pool_enabled', start)]
         start = source.index('    stream_chunk_pool_mode=docked_sched?')
         arena = source[start:source.index('\n#endif', start) + len('\n#endif')]
         start = source.index('     FILE *m=fopen((base+"/gfx-codex-early-flush-ms")')
@@ -51,9 +53,12 @@ struct VkPhysicalDeviceProperties { unsigned vendorID,deviceID,driverVersion;con
 static VkPhysicalDeviceProperties properties{};
 static unsigned stream_chunk_pool_mode,stream_keep_chunks;
 static bool stream_chunk_split_enabled,low_ram_compact;
+static bool readback_chunk_pool_enabled;
 static uint64_t early_flush_ns,early_flush_frame;
 namespace vcache {static bool enabled;}
 namespace storage_cache {static int mode;}
+namespace resident_storage {static bool exact_device;static int mode;}
+namespace wbprepare {static bool enabled;}
 static int defer_events;static bool tex_dirty,perf_frame_timed;
 static bool readback_retire_targeted;
 static unsigned slot_count,perf_sample;static uint64_t perf_timed_frames;
@@ -67,7 +72,7 @@ static void configure(const std::string &dir,const char *profile,unsigned vendor
     std::string base=dir.substr(0,dir.find_last_of('/'));
     properties.vendorID=vendor;low_ram_compact=low_ram;setenv("FFRS_PROFILE_RG477M",profile,1);
     size_t cut=dir.find_last_of('/');
-''' + profile + '\n' + docked + '\n' + arena + '\n' + blocks + '\n{' + early + '\n}' + r'''
+''' + profile + '\n' + docked + '\n' + arena + '\n' + writeback + '\n' + blocks + '\n{' + early + '\n}' + r'''
 }
 static void original(){
     assert(defer_events==0 && !vcache::enabled && !tex_dirty);
@@ -85,15 +90,15 @@ int main(int argc,char **argv){
     };
     setenv("FFRS_OPERATION_MODE","1",1);setenv("FFRS_PROFILE_TABLET","1",1);
     properties={0x5143,0x43030b00,0x802fa02e,"Adreno (TM) 735"};
-    honor();scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty);
+    honor();scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty && wbprepare::enabled);
     // Other Adreno devices & non-RG tablets in Docked mode share Docked scheduling while low_ram disables default caches on non-RG devices.
     properties.deviceName="Adreno (TM) 730";honor("other");scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty);
-    configure(dir,"0",0x13b5,"other");scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty);
+    configure(dir,"0",0x13b5,"other");scheduling(1,2,true,6);assert(vcache::enabled && tex_dirty && !wbprepare::enabled);
     configure(dir,"0",0x5143,"other",true);assert(!vcache::enabled && !tex_dirty);
     properties={0x8086,0,0,"Host"};setenv("FFRS_PROFILE_TABLET","0",1);
     configure(dir,"0",0x8086,"other");scheduling(0,0,false,0);original();
     properties={0x5143,0x43030b00,0x802fa02e,"Adreno (TM) 735"};setenv("FFRS_PROFILE_TABLET","1",1);
-    setenv("FFRS_OPERATION_MODE","0",1);honor();scheduling(0,0,false,0);
+    setenv("FFRS_OPERATION_MODE","0",1);honor();scheduling(0,0,false,0);assert(!wbprepare::enabled);
     unsetenv("FFRS_OPERATION_MODE");honor();scheduling(0,0,false,0);
     setenv("FFRS_OPERATION_MODE","1",1);setenv("FFRS_PROFILE_TABLET","0",1);
     configure(dir,"0",0x13b5,"phone");scheduling(0,0,false,0);
@@ -103,6 +108,12 @@ int main(int argc,char **argv){
         std::string path=std::string(argv[1])+"/"+name;
         FILE *file=fopen(path.c_str(),"wb");assert(file);fputs(value,file);fclose(file);
     };
+    put("gfx-wb-prepare","0");honor();assert(!wbprepare::enabled);
+    put("gfx-wb-prepare","1");honor();assert(wbprepare::enabled);
+    honor("other");assert(!wbprepare::enabled);
+    properties.driverVersion++;honor();assert(!wbprepare::enabled);
+    properties.driverVersion--;
+    put("gfx-wb-prepare","invalid");honor();assert(!wbprepare::enabled);
     put("gfx-defer-events","0");put("gfx-stream-chunk-pool","0");
     put("gfx-stream-chunk-split","0");put("gfx-codex-early-flush-ms","0");
     honor();scheduling(0,0,false,0);

@@ -2069,3 +2069,13 @@ T97 v61 荣耀洛连特随动两组各八帧。仅槽探针最大顶层包占 99
 正式 APK 为 `0.11` / versionCode 16，包名 `org.snk.the1st.gamewindow`，v3 签名证书 SHA-256 为 `0203b98094ec6fd5811162a236b376241e8425653996744c418e0cc00696969d`。APK SHA-256 为 `e213d9aa10a33084db6bd567da927a4d90b4b33f74aad10d7ed5ab4974b792a4`。交付目录 `.local/t99-daily-20261202/` 包含 APK、SHA-256 侧车文件和 README，发布证据校验 `pass`；游戏数据 ZIP 未包含，游戏数据仍由用户自备。
 
 设备 mDNS 仍发现 `adb-A42BBB5109000333-WDqIG6` 与 ROD2-W69，但连接返回 `No route to host`。因此 0.11 的覆盖安装、菜单实际触摸、标题读档、户外站立/移动/转镜、音画和实体屏幕闪动均记作 NOT_RUN。历史荣耀户外独立渲染帧约 29–43 FPS，稳定 60 FPS 未达成。下一步在设备重新可达时先保留 APK、设置和存档，再执行 `adb install -r --no-incremental` 和真实场景采样。
+
+## 2026-12-03 T113 荣耀底座 0.12 阶段验证版
+
+`task/T113-honor-writeback` 从 `9a03255` 分出，实测据 T112 `beb9bb3`。默认启用已验证的荣耀 ROD2-W69、Adreno 735、指定驱动底座档的写回准备，保留 `gfx-wb-prepare=0`。接入 T107 已验证的旧 1.07 主模块和 SDK 精确内存修复。T112 描述符反射实验独立保留。
+
+荣耀实测同热态关／开写回准备时，主街站立实际呈现 38.65／41.20、42.62 FPS。0.12 同源隔离包实测主街站立 42.97、短输入片段 35.39 FPS，完成移动、转镜、HOME 后恢复、艾里兹街道经城门进城。测试包自动写档已备份并恢复，15 个文件哈希一致。0.11 正式装机包及共享 NSO 未变化，测试前的另一隔离任务已切回原进程。
+
+正式 0.12 APK 的 SHA-256 为 `791dc9c9da7dd9f9cd198e4a4b3b58ad02de4b8fa7eca2a57932721116bc0549`，工作树产物为 `.local/t113/release-final/snk-the1st-0.12-arm64.apk`。构建复现用 `FFRS_APK_NAME=snk-the1st-0.12-arm64.apk bash scripts/android/build_game_window_apk.sh`，签名使用本项目已有签名配置。图形、设备宿主、运行时回归均退出 0。报告见 `coordination/reports/T113-honor-writeback-012.md`。
+
+下一轮从该分支检查洛连特主街移动时 26.36 ms CPU 提交与 20.53 ms GPU 窗口。先对齐相同轨迹的实际呈现与 GPU 槽计时，保留正式输入、画质及同步。复算本轮移动与站立的数据执行 `python3 ../T112-descriptor-reflection/.local/t112/summarize-writeback.py .local/t113/device-final/city`。稳定 60 FPS、其他机型、战斗、长时原速及实体屏闪烁仍待验。

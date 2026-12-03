@@ -3418,8 +3418,8 @@ bool writeback_superseded(size_t i){
 // faults once per page (SIGSEGV through ART's SignalChain) before the tracker
 // releases it. An explicit write lease marks the same pages dirty and writable
 // in one pass without the signal round-trip; the bytes, order and timing are
-// unchanged. Exact-device gated and marker opt-in (gfx-wb-prepare=1), default
-// off; any missing tracker simply keeps the original faulting copy.
+// unchanged. Enabled by default for the verified Honor docked profile. The
+// marker can restore the faulting path, as can a missing tracker.
 namespace wbprepare {
 bool enabled=false;
 void prepare(uint64_t address,size_t bytes){
@@ -10228,18 +10228,16 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
         properties.vendorID==0x5143 && properties.deviceID==0x43030b00 && properties.driverVersion==0x802fa02e;
     resident_storage::exact_device=readback_chunk_pool_enabled;
     resident_storage::mode=resident_storage::exact_device?1:0;
-    // T100b cross-device gate: only the exact audited device identity may use the
-    // explicit writeback write lease, and only with an explicit marker.
-    wbprepare::enabled=false;
+    // Keep the grant confined to the verified driver, with a local override.
     {
         const std::string shader_dir=c->shader_directory?c->shader_directory:"";
         const size_t slash=shader_dir.find_last_of('/');
         const std::string files=slash==std::string::npos?shader_dir:shader_dir.substr(0,slash);
         FILE *mode=fopen((files+"/gfx-wb-prepare").c_str(),"rb");
-        wbprepare::enabled=readback_chunk_pool_enabled && mode && fgetc(mode)=='1';
+        wbprepare::enabled=readback_chunk_pool_enabled && (mode ? fgetc(mode)=='1' : honor_docked);
         if(mode)fclose(mode);
     }
-    xbg_logf("NVN writeback prepare=%d (exact device + marker gfx-wb-prepare=1)",int(wbprepare::enabled));
+    xbg_logf("NVN writeback prepare=%d (Honor docked; gfx-wb-prepare=0 sets fallback)",int(wbprepare::enabled));
     if(!readback_chunk_pool_enabled && properties.vendorID!=0x8086){
         const auto rb_ram=xbg_memory_pressure::read_snapshot();
         if(!xbg_memory_pressure::general_compact_memory(rb_ram.total))readback_chunk_pool_enabled=true;

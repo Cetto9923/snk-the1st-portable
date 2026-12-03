@@ -2,6 +2,7 @@
  * Android x18/SCS boundary. No copied game bytes are stored in source. No
  * decoder, interpreter, JIT, SDK init, or generic export passthrough exists. */
 #include "sdk_component.h"
+#include "nso_legacy_repair.h"
 #include "../nso/nso_loader.h"
 #include "../nso/native_boundary.h"
 #include "../../graphics/nvn_device/nvn_sha256.h"
@@ -104,6 +105,12 @@ static const struct sdk_verified_image *match_verified_image(const unsigned char
     return NULL;
 }
 
+static void sdk_legacy_text_filter(void *text, size_t bytes, void *opaque) {
+    (void)opaque;
+    if (snk_repair_legacy_sdk_text(text, bytes))
+        fprintf(stderr, "[snk-repair] restored verified legacy 1.07 SDK text instructions in memory\n");
+}
+
 int ffrs_sdk_component_load(const char *path) {
     pthread_mutex_lock(&load_lock);
     if (sdk) { pthread_mutex_unlock(&load_lock); return ready ? 0 : -1; }
@@ -122,7 +129,9 @@ int ffrs_sdk_component_load(const char *path) {
     char error[256] = {0};
     /* No external import is resolved. Unexpected allocation, startup or
      * foreign module calls stay fatal sentinels, never host fallthrough. */
+    nso_set_text_filter(sdk_legacy_text_filter, NULL);
     struct nso_load_result loaded = nso_load_file_owned(path, NULL, &owner_ops, &owner, error, sizeof(error));
+    nso_set_text_filter(NULL, NULL);
     sdk = loaded.module; /* Retain the owner even if loader cleanup failed. */
     if (loaded.result.status != NSO_OK) {
         fprintf(stderr, "[sdk-component] load failed status=%d error=%s\n", loaded.result.status, error);

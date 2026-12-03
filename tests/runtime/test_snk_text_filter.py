@@ -20,6 +20,7 @@ class TextFilterTests(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
+#include "src/runtime/hle/nso_legacy_repair.h"
 struct guest_tp_patch_report {size_t patched;};
 static unsigned translations,registrations;
 static void guest_tp_patch_text(void *text,size_t bytes,struct guest_tp_patch_report *report){
@@ -59,7 +60,9 @@ int main(void){
             (path / 'text_filter.c').write_text(program)
             executable = path / 'text_filter'
             subprocess.run([shutil.which('clang') or 'cc', '-std=c11',
-                            '-fsanitize=address,undefined', str(path / 'text_filter.c'),
+                            '-fsanitize=address,undefined', '-I', str(ROOT),
+                            str(path / 'text_filter.c'),
+                            str(ROOT / 'src/graphics/nvn_device/nvn_sha256.c'),
                             '-o', str(executable)], check=True, capture_output=True)
             subprocess.run([str(executable)], check=True, capture_output=True)
 

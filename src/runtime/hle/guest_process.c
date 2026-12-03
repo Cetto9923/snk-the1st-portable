@@ -21,6 +21,7 @@
 #include "exit_registry.h"
 #include "guest_tp.h"
 #include "nso_host.h"
+#include "nso_legacy_repair.h"
 #include <errno.h>
 #include <ctype.h>
 #include <wctype.h>
@@ -459,6 +460,8 @@ static void prepare_interposed_allocators(guest_process *p) {
 }
 static void guest_process_text_filter(void *text, size_t bytes, void *opaque) {
     (void)opaque;
+    if (snk_repair_legacy_text(text, bytes))
+        fprintf(stderr, "[snk-repair] restored verified legacy 1.07 text instructions in memory\n");
     struct guest_tp_patch_report report;
     guest_tp_patch_text(text, bytes, &report);
     guest_tp_register_text(text, bytes);

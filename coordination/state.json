@@ -24,7 +24,8 @@
   },
   "update_mode": "event_driven_no_background_scheduler",
   "active_writers": [
-    "T99 Codex 独占 .local/worktrees/T98-docked-60hz 审查修复、回归与 APK 交付"
+    "T99 Codex 独占 .local/worktrees/T98-docked-60hz 审查修复、回归与 APK 交付",
+    "T113 Codex 独占 .local/worktrees/T113-honor-writeback 阶段代码、回归、发布与接力记录"
   ],
   "tasks": [
     {
@@ -1575,6 +1576,22 @@
       ],
       "recovery": "源码回退到 v0.10-honor-baseline；每日 APK 位于 .local/t99-daily-20261202/，不覆盖原存档和游戏数据",
       "checkpoint": "运行时24、图形136（1跳过）、安装器18、提取6、设备宿主22、宿主Java4、Java全量编译、profile门禁和APK构建均通过。APK SHA-256 e213d9aa10a33084db6bd567da927a4d90b4b33f74aad10d7ed5ab4974b792a4。设备mDNS可见但连接No route to host，真机安装与实帧NOT_RUN。"
+    },
+    {
+      "id": "T113",
+      "role": "GRAPHICS/DEVICE QA/RELEASE",
+      "owner": "Codex",
+      "status": "partial",
+      "branch": "task/T113-honor-writeback",
+      "worktree": "/Users/yuyan9923/GitHub/snk-the1st-portable/.local/worktrees/T113-honor-writeback",
+      "objective": "交付荣耀底座 0.12 阶段提速验证版，继续追踪真实场景 60 FPS 和其他设备兼容性",
+      "inputs": ["9a03255", "T112 同热态写回对照 beb9bb3", "T107 旧提取资源兼容修复"],
+      "outputs": ["0.12/versionCode17 正式 APK 和 SHA-256", "coordination/reports/T113-honor-writeback-012.md"],
+      "dependencies": ["T99"],
+      "write_scope": ["T113 工作树的荣耀门控、旧模块兼容、回归与发布记录"],
+      "acceptance": ["荣耀实走读档、移动、转镜、恢复和进城", "发布件与实测件核对原生库和 classes.dex", "稳定 60 FPS 和其他设备实测继续跟进"],
+      "recovery": "同驱动荣耀可用 gfx-wb-prepare=0 回切；上一版本 apk 和 sha256 归档。以 .local/t113/device-final/city-summary.json 为本轮场景基点。",
+      "checkpoint": "0.12 城区站立 42.97 FPS，输入片段 35.39 FPS，进城实走通过。正式 0.12 APK SHA-256 791dc9c9da7dd9f9cd198e4a4b3b58ad02de4b8fa7eca2a57932721116bc0549。"
     }
   ],
   "blockers": [
