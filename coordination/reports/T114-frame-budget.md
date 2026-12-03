@@ -20,3 +20,5 @@ T97 v61 的隔离补丁 `../T97-docked-60fps/.local/t97/sewer-light/source-frame
 旧补丁除槽回收段外自动套用，槽回收记录已按当前清理与资源释放顺序补接。通过 `gfx-frame-budget` 标记触发，默认关闭。诊断包 `org.snk.the1st.t114budget`、versionCode 30、SHA-256 `6c49a5c0e95437ac03cabc5997be2d428ce5dc912d326c440e39b38fd10eb12d` 位于 `.local/t114/apk/snk-t114-budget.apk`。构建退出码 0，图形主机测试 135 通过、1 跳过，设备宿主契约 19 通过，原始日志和退出码在 `.local/t114/`。
 
 构建期间无线设备断开，`adb devices -l` 与 `adb mdns services` 均无设备。诊断包尚未安装，采样完整性、默认路径等价和真实性能开销尚待真机验证。设备恢复后先确认序列号、前台进程和隔离存档身份，再按 T113 流程备份隔离数据并安装本包。采集时先使用仅槽模式，核对每帧提交和退休行数、丢行以及与游戏帧 CSV 的对应关系。
+
+后续检查发现同一进程内重新初始化时，未完成采样可能残留。现已在初始化时重置采样状态，主机执行真实采样逻辑覆盖重置和重新启动。新版诊断包为 `.local/t114/apk-r2/snk-t114-budget-r2.apk`，versionCode 31，SHA-256 `a6519ad804a9f8a347d19c63cfcd9d39bb758ffc3d5bdc91ac72594b76a8b215`。构建退出 0，图形回归 136 通过、1 跳过，设备宿主契约 19 通过，日志分别为 `.local/t114/build-r2.log`、`graphics-r2.log`、`device-r2.log`。新版仍待真实设备验证，优先使用新版。

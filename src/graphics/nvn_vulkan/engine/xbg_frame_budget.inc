@@ -10,6 +10,12 @@ unsigned pending=0;
 uint64_t first=0,last=0;
 bool pass_queries=false;
 
+void reset() {
+    count=dropped=pending=0;
+    first=last=0;
+    pass_queries=false;
+}
+
 uint64_t ns() {
     timespec stamp{};
     clock_gettime(CLOCK_MONOTONIC, &stamp);
