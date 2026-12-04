@@ -8050,7 +8050,22 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
     rs.rasterizerDiscardEnable=state.rast_discard?VK_TRUE:VK_FALSE;
     if(rs.rasterizerDiscardEnable){rs.polygonMode=VK_POLYGON_MODE_FILL;rs.cullMode=VK_CULL_MODE_NONE;rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;rs.lineWidth=1;rs.depthBiasEnable=VK_FALSE;rs.depthBiasConstantFactor=0;rs.depthBiasClamp=0;rs.depthBiasSlopeFactor=0;rs.depthClampEnable=VK_FALSE;}
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};ms.rasterizationSamples=p.samples;ms.alphaToCoverageEnable=state.ms.a2c;need(!state.ms.sl_en,"Custom sample locations unsupported");need(!state.ms.samples || state.ms.samples==uint32_t(p.samples),"NVN sample count differs from attachments");need(p.samples==VK_SAMPLE_COUNT_1_BIT || state.ms.enable,"Disabled multisampling on multisample target needs coverage emulation");
-    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};ds.depthTestEnable=state.ds.dt;ds.depthWriteEnable=state.ds.dw;ds.depthCompareOp=VkCompareOp(state.ds.df-1);ds.stencilTestEnable=state.ds.st;ds.front=stencil(false);ds.back=stencil(true);ds.depthBoundsTestEnable=state.bounds.enable;ds.minDepthBounds=state.bounds.minimum;ds.maxDepthBounds=state.bounds.maximum;need(!ds.depthBoundsTestEnable || cfg.enabled_core.depthBounds,"Depth bounds feature disabled");
+    const VkImageAspectFlags attached_aspects = state.rt.depth ? aspect(state.rt.depth->d.format) : 0;
+    const bool has_depth = (attached_aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+    const bool has_stencil = (attached_aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+    // Vulkan skips tests for absent aspects. Resolve only the state for this pipeline;
+    // the guest state stays available when the next pass binds those aspects again.
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = has_depth && state.ds.dt;
+    ds.depthWriteEnable = has_depth && state.ds.dw;
+    ds.depthCompareOp = VkCompareOp(state.ds.df - 1);
+    ds.stencilTestEnable = has_stencil && state.ds.st;
+    ds.front = stencil(false);
+    ds.back = stencil(true);
+    ds.depthBoundsTestEnable = has_depth && state.bounds.enable;
+    ds.minDepthBounds = state.bounds.minimum;
+    ds.maxDepthBounds = state.bounds.maximum;
+    need(!ds.depthBoundsTestEnable || cfg.enabled_core.depthBounds, "Depth bounds feature disabled");
     // Depth-path facts once per distinct NVN depth func: the mapped VkCompareOp, whether the test writes, the viewport depth
     // range and the attachment format. Printed regardless of the gfx-depth-always A/B so the "before" numbers are on record.
     {static uint32_t seen_df=0;const uint32_t df=uint32_t(state.ds.df);
@@ -8072,7 +8087,14 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
     const bool spell_pipeline_diagnostic=spell_depth_diagnostic || spell_cull_diagnostic || spell_no_tests_diagnostic || spell_prepass_diagnostic;
     const bool fdiag_override=flame_diag_enabled && state.shader[0] && flame_diag_key(state.shader[0]->key)>=0;
     if(fdiag_override && flame_diag_nodepth){ds.depthTestEnable=VK_FALSE;ds.depthWriteEnable=VK_FALSE;ds.stencilTestEnable=VK_FALSE;}
-    need(!(ds.depthTestEnable || ds.stencilTestEnable) || state.rt.depth,"Depth/stencil state requires attachment");
+    if ((!has_depth && (state.ds.dt || state.ds.dw || state.bounds.enable)) ||
+        (!has_stencil && state.ds.st)) {
+        static uint64_t skipped_tests = 0;
+        ++skipped_tests;
+        if (skipped_tests <= 8 || skipped_tests % 600 == 0)
+            xbg_logf("NVN draw skipped unbound depth/stencil aspects (count=%llu aspects=%#x pass=%ux%u)",
+                     static_cast<unsigned long long>(skipped_tests), attached_aspects, p.width, p.height);
+    }
     static std::vector<VkPipelineColorBlendAttachmentState> attachments;attachments.assign(size_t(state.rt.n),VkPipelineColorBlendAttachmentState{});for(int i=0;i<state.rt.n;i++){const blend_st &b=state.blend[i];xbg_draw2d convert{};uint32_t write_mask=state.shader[4]?((state.mask.mask>>(4*i))&15):0;need(xbg_2d_blend_from_nvn(&convert,(state.color.blend_en>>i)&1,b.src_rgb,b.dst_rgb,b.src_a,b.dst_a,b.eq_rgb,b.eq_a,write_mask)==0,"Unsupported blend state");attachments[i]=convert.blend;}
     VkShaderModule spell_empty_module=VK_NULL_HANDLE;
     if(spell_no_tests_diagnostic && probe.spell_empty_fragment){
@@ -8698,16 +8720,27 @@ struct MaskedClear {
 void clear_attachment(const p_clear_color *color,const p_clear_ds *depth,int scalar=0){preflight_cpu_reads();probe_boundary("clear-attachment");
     VkClearAttachment a{};uint32_t cm=0,sm=0;bool partial=false;p_clear_color converted{};
     if(color){
-        need(color->index>=0 && color->index<state.rt.n && state.rt.color[color->index],"Clear color attachment missing");need((uint32_t(color->mask)&~15u)==0,"Invalid color clear mask");cm=uint32_t(color->mask);
+        need(color->index >= 0 && color->index < 8, "Invalid color clear index");
+        need((uint32_t(color->mask) & ~15u) == 0, "Invalid color clear mask");
+        cm = uint32_t(color->mask);
+        if (!cm || color->index >= state.rt.n || !state.rt.color[color->index]) return;
         Image &target=get_image(state.rt.color[color->index],false);const view_t *view=state.rt.has_cview[color->index]?&state.rt.cview[color->index]:nullptr;
         VkFormat viewed=target.view_format(view);static unsigned notes=0;if(notes++<8){uint32_t bits[4];memcpy(bits,color->rgba,16);xbg_logf("NVN clear-value attachment input=%d nvn=%#x view=%#x vk=%u mask=%#x bits=%08x/%08x/%08x/%08x",scalar,target.source.d.format,view&&view->set_format?view->format:target.source.d.format,unsigned(viewed),cm,bits[0],bits[1],bits[2],bits[3]);}VkClearColorValue value{};int converted_scalar=xbg_clear_value(viewed,scalar,color->rgba,&value);
         if(converted_scalar<0)xbg_fatalf("Color clear conversion failed nvn=%#x vk=%u input=%d rc=%d",target.source.d.format,unsigned(viewed),scalar,converted_scalar);
         converted=*color;memcpy(converted.rgba,&value,16);color=&converted;scalar=converted_scalar;
         if(cm)a.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;a.colorAttachment=color->index;memcpy(&a.clearValue.color,color->rgba,16);partial=cm && cm!=15;
     }else{
-        need(state.rt.depth,"Clear depth attachment missing");sm=uint32_t(depth->stencil_mask)&255;
-        VkImageAspectFlags requested=(depth->depth_mask?VK_IMAGE_ASPECT_DEPTH_BIT:0)|(sm?VK_IMAGE_ASPECT_STENCIL_BIT:0);need((aspect(state.rt.depth->d.format)&requested)==requested,"Clear requests absent depth/stencil aspect");
-        if(depth->depth_mask){need(depth->depth>=0 && depth->depth<=1,"Depth clear value outside normalized range");a.aspectMask|=VK_IMAGE_ASPECT_DEPTH_BIT;}
+        sm = uint32_t(depth->stencil_mask) & 255;
+        if ((!depth->depth_mask && !sm) || !state.rt.depth) return;
+        const VkImageAspectFlags available = aspect(state.rt.depth->d.format);
+        need((available & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0,
+             "Clear depth/stencil target has a color format");
+        if (!(available & VK_IMAGE_ASPECT_STENCIL_BIT)) sm = 0;
+        if (depth->depth_mask && (available & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+            need(depth->depth >= 0 && depth->depth <= 1, "Depth clear value outside normalized range");
+            a.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
+        }
+        if (!a.aspectMask && !sm) return;
         partial=sm && sm!=255;        if(sm && !partial)a.aspectMask|=VK_IMAGE_ASPECT_STENCIL_BIT;a.clearValue.depthStencil={depth->depth,uint32_t(depth->stencil)&255};
         static unsigned ds_notes=0;if(ds_notes++<8)xbg_logf("NVN clear-value depth nvn=%#x vk=%u extent=%ux%u depth=%g stencil=%u depthMask=%u stencilMask=%u",state.rt.depth->d.format,unsigned(format(state.rt.depth->d.format)),state.rt.depth->d.width,state.rt.depth->d.height,depth->depth,unsigned(depth->stencil)&255,unsigned(depth->depth_mask),sm);
         if(scene_rt_dump_enabled && state.rt.depth->d.width==512 && state.rt.depth->d.height==512 && state.rt.depth->d.format==0x32){++dbg_shadow_clears;dbg_shadow_clear=depth->depth;}
