@@ -5431,7 +5431,14 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
     const bool spell_pipeline_diagnostic=spell_depth_diagnostic || spell_cull_diagnostic || spell_no_tests_diagnostic || spell_prepass_diagnostic;
     const bool fdiag_override=flame_diag_enabled && state.shader[0] && flame_diag_key(state.shader[0]->key)>=0;
     if(fdiag_override && flame_diag_nodepth){ds.depthTestEnable=VK_FALSE;ds.depthWriteEnable=VK_FALSE;ds.stencilTestEnable=VK_FALSE;}
-    need(!(ds.depthTestEnable || ds.stencilTestEnable) || state.rt.depth,"Depth/stencil state requires attachment");
+    // The guest may keep depth/stencil tests enabled while binding a color-only target. Vulkan
+    // skips those tests when the subpass has no corresponding attachment, so preserve the guest
+    // state and diagnose the mismatch instead of terminating the process.
+    if((ds.depthTestEnable || ds.stencilTestEnable) && !state.rt.depth){
+        static uint64_t no_depth_tests=0;++no_depth_tests;
+        if(no_depth_tests<=8 || (no_depth_tests%600)==0)
+            xbg_logf("NVN depth/stencil state has no attachment; Vulkan skips tests (count=%llu pass=%ux%u color=%d ps=%s)",(unsigned long long)no_depth_tests,p.width,p.height,int(state.rt.n),state.shader[4]?state.shader[4]->key.c_str():"none");
+    }
     static std::vector<VkPipelineColorBlendAttachmentState> attachments;attachments.assign(size_t(state.rt.n),VkPipelineColorBlendAttachmentState{});for(int i=0;i<state.rt.n;i++){const blend_st &b=state.blend[i];xbg_draw2d convert{};uint32_t write_mask=state.shader[4]?((state.mask.mask>>(4*i))&15):0;need(xbg_2d_blend_from_nvn(&convert,(state.color.blend_en>>i)&1,b.src_rgb,b.dst_rgb,b.src_a,b.dst_a,b.eq_rgb,b.eq_a,write_mask)==0,"Unsupported blend state");attachments[i]=convert.blend;}
     VkShaderModule spell_empty_module=VK_NULL_HANDLE;
     if(spell_no_tests_diagnostic && probe.spell_empty_fragment){
