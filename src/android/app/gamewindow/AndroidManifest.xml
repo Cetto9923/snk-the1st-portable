@@ -9,17 +9,23 @@
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher" android:debuggable="true"
         android:allowBackup="false" android:extractNativeLibs="true"
+        android:allowNativeHeapPointerTagging="false"
+        android:appCategory="game"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name="org.snk.the1st.GameActivity" android:exported="true"
             android:label="@string/app_name"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher"
             android:launchMode="singleTask"
+            android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|locale|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/report_shortcuts" />
         </activity>
+        <activity android:name="org.snk.the1st.ReportActivity" android:exported="true"
+            android:process=":diagnostics" android:label="@string/report_shortcut_label" />
     </application>
 </manifest>

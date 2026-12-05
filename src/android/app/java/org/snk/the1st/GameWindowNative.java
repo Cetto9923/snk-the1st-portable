@@ -20,6 +20,13 @@ public final class GameWindowNative {
     public static native void setPadState(boolean connected, long buttons, int lx, int ly, int rx, int ry);
     public static native void audioDevicesChanged();
     public static native void setProfileTargetFps(int fps, boolean docked);
+    public static native void requestMemoryTrim(int severity);
+    public static native long presentedFrames();
+    public static native void setReverseLandscape(boolean reverse);
+    public static native void setDisplaySettings(int fps, int height);
+    public static native void setSwkbdText(String text);
+    public static native String getSwkbdText();
+    public static native int nativeGuestThreadState();
     public static native boolean hostExitReady(boolean request);
     /** Returns {present, pointer, width, height, format, generation}. */
     public static native long[] setSurface(Surface surface);

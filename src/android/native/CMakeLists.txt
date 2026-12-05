@@ -56,6 +56,18 @@ if(ANDROID)
     set(FFRS_GUEST_NSO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/nso" CACHE PATH "NSO runtime source directory")
     set(FFRS_GUEST_HLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/hle" CACHE PATH "Typed runtime HLE source directory")
     set(FFRS_GUEST_NVN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../graphics/nvn_device" CACHE PATH "NVN device source directory")
+    set(SNK_OPUS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/opus")
+    file(GLOB SNK_OPUS_SOURCES
+        "${SNK_OPUS_DIR}/celt/*.c"
+        "${SNK_OPUS_DIR}/silk/*.c"
+        "${SNK_OPUS_DIR}/src/opus.c"
+        "${SNK_OPUS_DIR}/src/opus_decoder.c"
+        "${SNK_OPUS_DIR}/src/repacketizer.c")
+    add_library(snk_opus STATIC ${SNK_OPUS_SOURCES})
+    target_include_directories(snk_opus PUBLIC "${SNK_OPUS_DIR}/include"
+        PRIVATE "${SNK_OPUS_DIR}/celt" "${SNK_OPUS_DIR}/silk" "${SNK_OPUS_DIR}/src")
+    target_compile_definitions(snk_opus PRIVATE OPUS_BUILD FIXED_POINT USE_ALLOCA HAVE_LRINTF HAVE_LRINT)
+    target_compile_options(snk_opus PRIVATE -O2 -w)
     enable_language(ASM)
     add_library(ffrs_guest_runtime STATIC
         "${FFRS_GUEST_NSO_DIR}/nso_loader.c"
@@ -112,6 +124,7 @@ if(ANDROID)
         C_EXTENSIONS NO POSITION_INDEPENDENT_CODE ON)
     target_include_directories(ffrs_guest_runtime PUBLIC
         "${FFRS_GUEST_NSO_DIR}" "${FFRS_GUEST_HLE_DIR}" "${FFRS_GUEST_NVN_DIR}")
+    target_link_libraries(ffrs_guest_runtime PUBLIC snk_opus)
     # The owned profile is the whole point of this library: without the
     # defines the boot unit would compile to its refusing stub.
     target_compile_definitions(ffrs_guest_runtime PRIVATE NSO_WITH_HOST_HLE=1 NSO_WITH_GUEST_PROFILE=1)

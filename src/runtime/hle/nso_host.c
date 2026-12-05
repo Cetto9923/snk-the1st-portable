@@ -1098,7 +1098,7 @@ typedef struct {
 static nso_fs_file_entry s_fs_open_files[NSO_FS_MAX_OPEN_FILES];
 static pthread_mutex_t s_fs_file_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-static int resolve_fs_path(const char *nn_path, char *out_host_path, size_t out_size) {
+int nso_host_fs_resolve_path(const char *nn_path, char *out_host_path, size_t out_size) {
     if (!nn_path || !out_host_path || out_size == 0) return -1;
 
     const char *colon = strchr(nn_path, ':');
@@ -1155,6 +1155,10 @@ static int resolve_fs_path(const char *nn_path, char *out_host_path, size_t out_
         if (snprintf(out_host_path, out_size, "%s/%s", mount_host_path, norm_subpath) >= (int)out_size) return -1;
     }
     return 0;
+}
+
+static inline int resolve_fs_path(const char *nn_path, char *out_host_path, size_t out_size) {
+    return nso_host_fs_resolve_path(nn_path, out_host_path, out_size);
 }
 
 static int fs_path_is_writable(const char *path) {
@@ -2508,19 +2512,29 @@ void nso_host_oe_enter_exit_section(void) {
     pthread_mutex_lock(&s_oe_notification_lock);
     if(s_oe_exit_depth==UINT32_MAX)abort();
     s_oe_exit_depth++;
+    unsigned depth=s_oe_exit_depth;
     pthread_mutex_unlock(&s_oe_notification_lock);
+    fprintf(stderr,"[oe-exit] enter tid=%ld depth=%u ra=%p\n",(long)current_native_tid(),depth,__builtin_return_address(0));
+    fflush(stderr);
 }
 void nso_host_oe_leave_exit_section(void) {
     pthread_mutex_lock(&s_oe_notification_lock);
     if(!s_oe_exit_depth){fputs("[oe] unbalanced exit handling section\n",stderr);abort();}
     s_oe_exit_depth--;
+    unsigned depth=s_oe_exit_depth;
     pthread_mutex_unlock(&s_oe_notification_lock);
+    fprintf(stderr,"[oe-exit] leave tid=%ld depth=%u ra=%p\n",(long)current_native_tid(),depth,__builtin_return_address(0));
+    fflush(stderr);
 }
 bool nso_host_oe_host_exit_ready(bool request) {
     pthread_mutex_lock(&s_oe_notification_lock);
     if(request)s_oe_host_exit_pending=true;
     bool ready=s_oe_host_exit_pending && s_oe_exit_depth==0;
-    pthread_mutex_unlock(&s_oe_notification_lock);return ready;
+    unsigned depth=s_oe_exit_depth; bool pending=s_oe_host_exit_pending;
+    pthread_mutex_unlock(&s_oe_notification_lock);
+    fprintf(stderr,"[oe-exit] ready request=%d pending=%d depth=%u ready=%d\n",request?1:0,pending?1:0,depth,ready?1:0);
+    fflush(stderr);
+    return ready;
 }
 uint32_t nso_host_oe_get_current_focus_state(void) {
     pthread_mutex_lock(&s_oe_notification_lock);
@@ -2983,6 +2997,29 @@ bool nso_host_os_is_event_signaled(void *event) {
         pthread_mutex_unlock(&e->mutex);
     } else {
         s = ((uint8_t *)event)[0x10] != 0;
+    }
+    pthread_mutex_unlock(&s_event_registry_mutex);
+    return s;
+}
+
+bool nso_host_os_consume_if_auto(void *event) {
+    if (!event) return false;
+    pthread_mutex_lock(&s_event_registry_mutex);
+    struct nso_event_entry *e = find_event_locked(event);
+    bool s = false;
+    if (e) {
+        pthread_mutex_lock(&e->mutex);
+        s = e->signaled;
+        if (s && e->clear_mode == NN_OS_EVENT_CLEAR_MODE_AUTO) {
+            e->signaled = false;
+            ((uint8_t *)event)[0x10] = 0;
+        }
+        pthread_mutex_unlock(&e->mutex);
+    } else {
+        s = ((uint8_t *)event)[0x10] != 0;
+        if (s && ((uint8_t *)event)[0x12] == NN_OS_EVENT_CLEAR_MODE_AUTO) {
+            ((uint8_t *)event)[0x10] = 0;
+        }
     }
     pthread_mutex_unlock(&s_event_registry_mutex);
     return s;

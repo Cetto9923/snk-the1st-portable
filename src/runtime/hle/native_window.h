@@ -25,6 +25,10 @@ void nso_host_native_window_clear(void);
  * stale pointer without dereferencing anything. */
 uint64_t nso_host_native_window_generation(void);
 
+/* Rotate the final game presentation together with the Java touch overlay. */
+void nso_host_native_window_set_reverse_landscape(bool reverse);
+bool nso_host_native_window_reverse_landscape(void);
+
 /* Waits for a platform window that stays published for min_stable_ms and
  * returns it, or NULL when none stayed. The Activity replaces its Surface
  * when an overlay takes the foreground, so a window that exists for a few

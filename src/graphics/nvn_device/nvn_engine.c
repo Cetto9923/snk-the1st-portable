@@ -10,6 +10,7 @@
 #include "nvn_engine.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -48,6 +49,11 @@ static int s_enabled = 1;
 static char s_shader_directory[1024];
 static int s_ready;
 static nvn_device_state *s_device;
+static atomic_uint_fast64_t s_presented_frames;
+
+uint64_t nvn_engine_presented_frames(void) {
+    return atomic_load_explicit(&s_presented_frames, memory_order_relaxed);
+}
 
 /* The present path of the engine asks for the game's own render target to be
  * shown. This runtime owns the swapchain, so the copy into it happens here.
@@ -74,12 +80,20 @@ static int engine_present(void *userdata, void *native_window, VkImage image, Vk
         }
         return -1;
     }
+    atomic_fetch_add_explicit(&s_presented_frames, 1, memory_order_relaxed);
     (void)native_window;
     return 0;
 }
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 static void engine_log(void *userdata, const char *message) {
     (void)userdata;
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "SNK-GFX", "%s", message ? message : "");
+#endif
     fprintf(stderr, "[engine] %s\n", message ? message : "");
 }
 

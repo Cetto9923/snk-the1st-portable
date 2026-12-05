@@ -35,6 +35,27 @@ Java_org_snk_the1st_GameWindowNative_clearSurface(JNIEnv* env, jclass type);
 /* Reads the published window without touching a Java object. */
 JNIEXPORT jlongArray JNICALL
 Java_org_snk_the1st_GameWindowNative_describeWindow(JNIEnv* env, jclass type);
+
+JNIEXPORT jlong JNICALL
+Java_org_snk_the1st_GameWindowNative_presentedFrames(JNIEnv* env, jclass type);
+
+JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_setReverseLandscape(JNIEnv* env, jclass type, jboolean reverse);
+
+JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_setDisplaySettings(JNIEnv* env, jclass type, jint fps, jint render_height);
+
+JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_requestMemoryTrim(JNIEnv* env, jclass type, jint severity);
+
+JNIEXPORT void JNICALL
+Java_org_snk_the1st_GameWindowNative_setSwkbdText(JNIEnv* env, jclass type, jstring text);
+
+JNIEXPORT jstring JNICALL
+Java_org_snk_the1st_GameWindowNative_getSwkbdText(JNIEnv* env, jclass type);
+
+JNIEXPORT jint JNICALL
+Java_org_snk_the1st_GameWindowNative_nativeGuestThreadState(JNIEnv* env, jclass type);
 #ifdef __cplusplus
 }
 #endif

@@ -11,6 +11,7 @@
 
 static _Atomic(void *) g_native_window;
 static _Atomic(uint64_t) g_native_window_generation;
+static atomic_bool g_reverse_landscape;
 
 void *nso_host_native_window_get(void) {
     return atomic_load_explicit(&g_native_window, memory_order_acquire);
@@ -28,6 +29,14 @@ void nso_host_native_window_clear(void) {
 
 uint64_t nso_host_native_window_generation(void) {
     return atomic_load_explicit(&g_native_window_generation, memory_order_relaxed);
+}
+
+void nso_host_native_window_set_reverse_landscape(bool reverse) {
+    atomic_store_explicit(&g_reverse_landscape, reverse, memory_order_relaxed);
+}
+
+bool nso_host_native_window_reverse_landscape(void) {
+    return atomic_load_explicit(&g_reverse_landscape, memory_order_relaxed);
 }
 
 void *nso_host_native_window_wait_stable(int min_stable_ms, int timeout_ms) {

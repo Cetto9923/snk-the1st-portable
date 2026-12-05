@@ -30,6 +30,7 @@ extern const size_t snk_media_entry_count;
 
 /* The answer for every import that only has to return a defined value. */
 uint64_t snk_media_generic(void);
+uint64_t snk_media_generic_true(void);
 
 /* The host implementations that need more than a defined return value.
  * Their parameter lists follow the register layout of the nnSdk export
@@ -48,12 +49,26 @@ uint64_t snk_audio_stop_renderer(void *renderer, void *state_object);
 uint64_t snk_audio_close_renderer(void *renderer, void *state_object);
 uint64_t snk_audio_request_update_renderer(void *renderer, void *state_object,
                                            const void *config);
+uint64_t snk_audio_append_wave_buffer(void *voice, const void *wave_buffer);
+uint64_t snk_audio_get_released_wave_buffer(void *voice);
+uint64_t snk_audio_set_voice_play_state(void *voice, int play_state);
+uint64_t snk_audio_set_voice_volume(void *voice, float volume);
+uint64_t snk_audio_set_voice_mix_volume(void *voice, void *mix, float volume,
+                                        int source_channel, int dest_channel);
 uint64_t snk_audio_acquire_voice_slot(void *config, void *voice_out,
-                                       int channel, int mixer_index,
-                                       int sample_format, int sample_count,
+                                       int sample_rate, int channel_count,
+                                       int sample_format, int priority,
                                        const void *wave_buffer,
                                        size_t wave_buffer_size,
                                        void *behavior_options);
+uint64_t snk_audio_release_voice_slot(void *config, void *voice);
+uint64_t snk_audio_is_voice_valid(const void *voice);
+uint64_t snk_audio_get_wave_buffer_count(const void *voice);
+uint64_t snk_audio_flush_wave_buffers(void *voice);
+uint64_t snk_audio_get_voice_played_sample_count(const void *voice);
+uint64_t snk_audio_get_memory_pool_state(const void *pool);
+uint64_t snk_audio_copy_memory_pool_data(const void *pool, void *dst, const void *src, size_t size);
+uint64_t snk_audio_get_mix_buffer_count(const void *mix);
 uint64_t snk_audio_performance_info_ctor(void *self);
 uint64_t snk_audio_performance_info_dtor(void *self);
 uint64_t snk_audio_performance_info_set_buffer(void *self, const void *data, size_t size);
@@ -88,16 +103,6 @@ uint64_t snk_png_encoder_set_pixel_data(void *self, const void *data, size_t siz
                                          int format, uint64_t dimension, size_t stride);
 uint64_t snk_png_encoder_encode(void *self, size_t *size_out, void *output, size_t capacity);
 uint64_t snk_png_encoder_size_max(const void *self);
-
-uint64_t snk_movie_media_data_ctor(void *self);
-uint64_t snk_movie_media_data_dtor(void *self);
-uint64_t snk_movie_media_data_clear(void *self);
-uint64_t snk_movie_media_data_find_string(const void *self, const char *key, const char **value);
-uint64_t snk_movie_media_data_find_int32(const void *self, const char *key, int *value);
-uint64_t snk_movie_media_data_find_int64(const void *self, const char *key, long *value);
-uint64_t snk_movie_status_to_string(int status);
-uint64_t snk_movie_extractor_ctor(void *self, int container, int cache);
-uint64_t snk_movie_decoder_ctor(void *self, int type, int format, int mode, int argument);
 
 /* div returns the quotient in x0 and the remainder in x1. */
 struct snk_div_result {

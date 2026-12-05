@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <limits.h>
 #include <errno.h>
+#include <ctype.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -18,6 +19,7 @@
 #include <sys/mman.h>
 #if defined(__ANDROID__)
 #include <aaudio/AAudio.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #endif
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -76,6 +78,8 @@ typedef struct {
     uint64_t level_window_frames,level_window_nonzero,level_window_max_zero_run,level_zero_run,level_window_peak;
     FILE *capture;
     _Atomic(audio_timing *) timing;
+    int idle_silent;
+    uint64_t consecutive_silent_frames;
 #if defined(__ANDROID__)
     AAudioStream *stream;
 #endif
@@ -198,6 +202,21 @@ static aaudio_result_t open_aaudio_stream(audio_output *out) {
     aaudio_result_t status = AAudio_createStreamBuilder(&builder);
     if (status != AAUDIO_OK) return status;
 
+    aaudio_performance_mode_t requested_performance = AAUDIO_PERFORMANCE_MODE_NONE;
+    char marker[PATH_MAX];
+    int marker_length = 0;
+    pthread_mutex_lock(&audio_lock);
+    if (platform_directory[0])
+        marker_length = snprintf(marker, sizeof marker, "%s/gfx-audio-low-latency", platform_directory);
+    pthread_mutex_unlock(&audio_lock);
+    if (marker_length > 0 && (size_t)marker_length < sizeof marker) {
+        FILE *enabled = fopen(marker, "rb");
+        if (enabled) {
+            if (fgetc(enabled) == '1') requested_performance = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+            fclose(enabled);
+        }
+    }
+
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
@@ -205,7 +224,7 @@ static aaudio_result_t open_aaudio_stream(audio_output *out) {
     AAudioStreamBuilder_setChannelCount(builder, out->channels);
     AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
-    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+    AAudioStreamBuilder_setPerformanceMode(builder, requested_performance);
 
     status = AAudioStreamBuilder_openStream(builder, &out->stream);
     AAudioStreamBuilder_delete(builder);
@@ -213,25 +232,79 @@ static aaudio_result_t open_aaudio_stream(audio_output *out) {
     if (status == AAUDIO_OK && out->stream) {
         int32_t burst = AAudioStream_getFramesPerBurst(out->stream);
         int32_t cap = AAudioStream_getBufferCapacityInFrames(out->stream);
-        int32_t desired = burst > 0 ? burst * 2 : 1920;
-        if (desired < 1920) desired = 1920;
+        int32_t desired = burst > 0 ? burst : 1920;
         if (burst > 1024) {
-            /* Bluetooth A2DP (burst ~3354 / 70ms): use 2x burst to absorb wireless transmission jitter */
-            desired = burst * 2;
+            /* Large bursts also occur on speaker deep-buffer routes.
+             * Keep one burst instead of doubling its transport latency. */
+            desired = burst;
         } else {
-            /* Speaker / wired headset: cap at 3840 frames (~80ms) for low latency */
+            /* Double smaller bursts, capped at 3840 frames (~80ms). */
+            desired = burst > 0 ? burst * 2 : 1920;
             if (desired > 3840) desired = 3840;
         }
+        if (desired < 1920) desired = 1920;
         if (cap > 0 && desired > cap) desired = cap;
         if (desired > 0) {
             AAudioStream_setBufferSizeInFrames(out->stream, desired);
         }
-        fprintf(stderr, "[audio] real AudioOut stream ready: key=%p rate=%d channels=%u device=%d burst=%d capacity=%d buf=%d\n",
-                out->key, out->rate, out->channels,
+        fprintf(stderr, "[audio] real AudioOut stream ready: key=%p rate=%d channels=%d device=%d burst=%d capacity=%d buf=%d requested_performance=%d performance=%d sharing=%d session=%d\n",
+                out->key, AAudioStream_getSampleRate(out->stream), AAudioStream_getChannelCount(out->stream),
                 AAudioStream_getDeviceId(out->stream), burst, cap,
-                AAudioStream_getBufferSizeInFrames(out->stream));
+                AAudioStream_getBufferSizeInFrames(out->stream), requested_performance,
+                AAudioStream_getPerformanceMode(out->stream), AAudioStream_getSharingMode(out->stream),
+                AAudioStream_getSessionId(out->stream));
+    } else {
+        fprintf(stderr, "[audio] AudioOut open failed: key=%p requested_performance=%d rate=%d channels=%d result=%d\n",
+                out->key, requested_performance, out->rate, out->channels, status);
     }
     return status;
+}
+static void audio_worker_identity(audio_output *out, const char *name) {
+    int name_result = pthread_setname_np(pthread_self(), name);
+    errno = 0;
+    int inherited_nice = getpriority(PRIO_PROCESS, 0);
+    int nice_error = errno;
+    fprintf(stderr, "[audio] worker name=%s key=%p rate=%d channels=%d tid=%ld inherited_nice=%d nice_errno=%d setname_result=%d\n",
+            name, out->key, out->rate, out->channels, (long)syscall(SYS_gettid),
+            inherited_nice, nice_error, name_result);
+}
+static int audio_source_read_nice(const char *marker, int *requested) {
+    if (!marker[0]) return ENOENT;
+    int fd = open(marker, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return errno;
+    struct stat info;
+    int error = 0;
+    if (fstat(fd, &info)) error = errno;
+    else if (!S_ISREG(info.st_mode)) error = EINVAL;
+    char text[64];
+    ssize_t bytes = 0;
+    if (!error) {
+        bytes = read(fd, text, sizeof text - 1);
+        if (bytes < 0) error = errno;
+        else if (!bytes || bytes == sizeof text - 1 || memchr(text, 0, (size_t)bytes)) error = EINVAL;
+    }
+    close(fd);
+    if (error) return error;
+    text[bytes] = 0;
+    errno = 0;
+    char *end;
+    long value = strtol(text, &end, 10);
+    if (end == text || errno || value < -20 || value > 19) return EINVAL;
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end) return EINVAL;
+    *requested = (int)value;
+    return 0;
+}
+static void audio_source_set_nice(audio_output *out, int requested, int marker_error, int live_marker) {
+    errno = 0;
+    int result = setpriority(PRIO_PROCESS, 0, requested);
+    int set_error = result < 0 ? errno : 0;
+    errno = 0;
+    int actual = getpriority(PRIO_PROCESS, 0);
+    int get_error = errno;
+    fprintf(stderr, "[audio] source scheduling key=%p tid=%ld requested_nice=%d actual_nice=%d result=%d errno=%d get_errno=%d marker_errno=%d live_marker=%d\n",
+            out->key, (long)syscall(SYS_gettid), requested, actual, result,
+            set_error, get_error, marker_error, live_marker);
 }
 /* The endpoint owns a real sample-rate clock; Android transport notification
  * batching must not pull an entire burst out of the guest in a few microseconds.
@@ -240,6 +313,19 @@ static aaudio_result_t open_aaudio_stream(audio_output *out) {
  * assertions that the DAC has already played the samples. */
 static void *audio_endpoint_worker(void *argument) {
     audio_output *out=argument;
+    audio_worker_identity(out, "ffrs-audio-src");
+    char nice_marker[PATH_MAX] = {0};
+    pthread_mutex_lock(&audio_lock);
+    if (platform_directory[0]) {
+        int length = snprintf(nice_marker, sizeof nice_marker, "%s/gfx-audio-worker-nice", platform_directory);
+        if (length < 0 || (size_t)length >= sizeof nice_marker) nice_marker[0] = 0;
+    }
+    pthread_mutex_unlock(&audio_lock);
+    int requested_nice = -16;
+    int marker_error = audio_source_read_nice(nice_marker, &requested_nice);
+    int live_marker = marker_error != ENOENT;
+    audio_source_set_nice(out, requested_nice, marker_error, live_marker);
+    uint64_t next_nice_check = audio_now_ns() + 1000000000ull;
     pthread_mutex_lock(&out->mutex);
     while(!out->closing){
         while(!out->closing && (!atomic_load(&out->state) || out->ph==out->pt)){
@@ -278,21 +364,27 @@ static void *audio_endpoint_worker(void *argument) {
         void *event=out->event;
         pthread_mutex_unlock(&out->mutex);
         if(event)nso_host_os_signal_system_event(event);
+        if (live_marker && audio_now_ns() >= next_nice_check) {
+            marker_error = audio_source_read_nice(nice_marker, &requested_nice);
+            audio_source_set_nice(out, requested_nice, marker_error, live_marker);
+            next_nice_check = audio_now_ns() + 1000000000ull;
+        }
         pthread_mutex_lock(&out->mutex);
     }
     pthread_mutex_unlock(&out->mutex);return NULL;
 }
 static void *audio_transport_worker(void *argument) {
     audio_output *out=argument;int16_t scratch[1024*8];
+    audio_worker_identity(out, "ffrs-audio-out");
     pthread_mutex_lock(&out->mutex);
     while(!out->closing){
         while(!out->closing){
             uint32_t have=ffrs_audio_fifo_size(&out->fifo);
-            if(!atomic_load(&out->state) || !have){
+            if(!atomic_load(&out->device_changed) && (!atomic_load(&out->state) || !have)){
                 if(!out->backend_started)out->warmup_deadline_ns=0;
                 pthread_cond_wait(&out->condition,&out->mutex);continue;
             }
-            if(!out->backend_started && have<out->warmup_frames){
+            if(!atomic_load(&out->device_changed) && !out->backend_started && have<out->warmup_frames){
                 uint64_t now=audio_now_ns();
                 if(!out->warmup_deadline_ns)
                     out->warmup_deadline_ns=now+(uint64_t)out->warmup_frames*1000000000ull/(uint32_t)out->rate;
@@ -304,10 +396,14 @@ static void *audio_transport_worker(void *argument) {
             break;
         }
         if(out->closing)break;
-        /* Only this worker reopens a paced stream. Stream getters and stop use
-         * this same mutex, so none can race the old stream's destruction. */
+        /* Reopen outside the mutex. A device-change callback only
+         * needs the mutex to wake this worker, not to wait out AAudio. */
         if(atomic_exchange(&out->device_changed,0) || !out->stream){
-            out->backend_started=0;open_aaudio_stream(out);
+            out->backend_started=0;out->idle_silent=0;
+            pthread_mutex_unlock(&out->mutex);
+            open_aaudio_stream(out);
+            pthread_mutex_lock(&out->mutex);
+            if(out->closing)break;
         }
         if(out->stream && !out->backend_started){
             if(AAudioStream_requestStart(out->stream)==AAUDIO_OK)out->backend_started=1;
@@ -318,6 +414,41 @@ static void *audio_transport_worker(void *argument) {
             pthread_cond_timedwait(&out->condition,&out->mutex,&when);continue;
         }
         uint32_t ask=ffrs_audio_fifo_peek(&out->fifo,scratch,1024);
+        int chunk_silent=1;
+        uint64_t total_samples=(uint64_t)ask*(uint64_t)out->channels;
+        for(uint64_t i=0;i<total_samples;++i){
+            if(scratch[i]!=0){chunk_silent=0;break;}
+        }
+        if(chunk_silent)out->consecutive_silent_frames+=ask;
+        else out->consecutive_silent_frames=0;
+        if(chunk_silent && (out->consecutive_silent_frames>=(uint64_t)out->rate*3u/2u ||
+                            (out->stats.nonzero_samples==0 && out->consecutive_silent_frames>=(uint64_t)out->rate))){
+            if(!out->idle_silent){
+                if(out->stream)AAudioStream_requestPause(out->stream);
+                out->idle_silent=1;
+                fprintf(stderr,"[audio] paced key=%p ch=%d entered idle silent mode (consecutive_silent=%llu); stream paused\n",
+                        out->key,out->channels,(unsigned long long)out->consecutive_silent_frames);
+            }
+        }else if(!chunk_silent && out->idle_silent){
+            if(out->stream)AAudioStream_requestStart(out->stream);
+            out->idle_silent=0;
+            fprintf(stderr,"[audio] paced key=%p ch=%d audible sample detected; resumed from idle silent\n",
+                    out->key,out->channels);
+        }
+        if(out->idle_silent && chunk_silent){
+            if(!ffrs_audio_fifo_consume(&out->fifo,ask))abort();
+            scan_written(out,scratch,ask);out->frames_written+=ask;
+            if(!out->last_log_frames || out->stats.frames_written-out->last_log_frames>=(uint64_t)out->rate){
+                log_stats(out,"paced silent");out->last_log_frames=out->stats.frames_written;
+            }
+            pthread_cond_broadcast(&out->condition);
+            uint64_t sleep_ns=(uint64_t)ask*1000000000ull/(uint32_t)out->rate;
+            pthread_mutex_unlock(&out->mutex);
+            struct timespec ts={(time_t)(sleep_ns/1000000000ull),(long)(sleep_ns%1000000000ull)};
+            nanosleep(&ts,NULL);
+            pthread_mutex_lock(&out->mutex);
+            continue;
+        }
         out->transport_busy=1;uint64_t begin=audio_timing_begin(out);
         pthread_mutex_unlock(&out->mutex);
         aaudio_result_t wrote=AAudioStream_write(out->stream,scratch,(int32_t)ask,100000000ll);
@@ -336,7 +467,11 @@ static void *audio_transport_worker(void *argument) {
         }else if(atomic_load(&out->state)){
             out->stats.errors++;
             fprintf(stderr,"[audio] paced write error=%d; retaining FIFO and reopening\n",(int)wrote);
-            out->backend_started=0;open_aaudio_stream(out);
+            out->backend_started=0;
+            pthread_mutex_unlock(&out->mutex);
+            open_aaudio_stream(out);
+            pthread_mutex_lock(&out->mutex);
+            if(out->closing)break;
         }
         pthread_cond_broadcast(&out->condition);
         if(wrote<=0 && atomic_load(&out->state)){
@@ -367,6 +502,53 @@ static void *audio_worker(void *argument) {
         uint64_t position=0;
 #if defined(__ANDROID__)
         uint64_t frames=buffer->bytes/(2u*out->channels);
+
+        const int16_t *pcm_data = (const int16_t*)buffer->data;
+        uint64_t total_samples = frames * (uint64_t)out->channels;
+        int buffer_silent = 1;
+        for (uint64_t i = 0; i < total_samples; ++i) {
+            if (pcm_data[i] != 0) {
+                buffer_silent = 0;
+                break;
+            }
+        }
+        if (buffer_silent) {
+            out->consecutive_silent_frames += frames;
+        } else {
+            out->consecutive_silent_frames = 0;
+        }
+
+        /* Degradation for prolonged 100% silent streams (e.g. unused secondary stream):
+         * Avoid spinning AAudioStream_write with zeroes which causes 15 xruns/sec
+         * and starves the main audio thread. When silent for > 1.5s, pause AAudio
+         * and pace via nanosleep. Wake immediately upon non-zero audio. */
+        if (buffer_silent && (out->consecutive_silent_frames >= (uint64_t)out->rate * 3u / 2u ||
+                              (out->stats.nonzero_samples == 0 && out->consecutive_silent_frames >= (uint64_t)out->rate))) {
+            if (out->stream && !out->idle_silent) {
+                AAudioStream_requestPause(out->stream);
+                out->idle_silent = 1;
+                fprintf(stderr, "[audio] key=%p ch=%d entered idle silent mode (consecutive_silent=%llu); stream paused\n",
+                        out->key, out->channels, (unsigned long long)out->consecutive_silent_frames);
+            }
+        } else if (!buffer_silent && out->idle_silent) {
+            if (out->stream) {
+                AAudioStream_requestStart(out->stream);
+            }
+            out->idle_silent = 0;
+            fprintf(stderr, "[audio] key=%p ch=%d audible sample detected; resumed from idle silent\n",
+                    out->key, out->channels);
+        }
+
+        if (out->idle_silent && buffer_silent) {
+            struct timespec ts;
+            ts.tv_sec = (time_t)(frames / (uint64_t)out->rate);
+            ts.tv_nsec = (long)((frames % (uint64_t)out->rate) * 1000000000ull / (uint64_t)out->rate);
+            nanosleep(&ts, NULL);
+            pthread_mutex_lock(&out->mutex);
+            scan_written(out, pcm_data, frames);
+            pthread_mutex_unlock(&out->mutex);
+            position = frames;
+        }
 
         if (atomic_exchange(&out->device_changed, 0) || !out->stream) {
             if (open_aaudio_stream(out) == AAUDIO_OK && out->stream) {
@@ -489,7 +671,8 @@ static uint32_t open_output_event(void *key,void *event,const void *parameter) {
         out->fifo.pcm=calloc((size_t)capacity*channels,sizeof(int16_t));
         if(!out->fifo.pcm){pthread_cond_destroy(&out->condition);pthread_mutex_destroy(&out->mutex);AAudioStream_close(out->stream);free(out);return 0x2a2;}
         int32_t burst=AAudioStream_getFramesPerBurst(out->stream);
-        out->warmup_frames=(uint32_t)(burst>0?burst:rate/100);
+        uint32_t max_warmup = (uint32_t)(rate / 50); /* 20ms */
+        out->warmup_frames = (uint32_t)(burst > 0 ? ((uint32_t)burst > max_warmup ? max_warmup : (uint32_t)burst) : (uint32_t)(rate / 100));
         if(out->warmup_frames>out->fifo.capacity)out->warmup_frames=out->fifo.capacity;
         fprintf(stderr,"[audio] paced transport enabled fifo_frames=%u warmup_frames=%u rate=%d; physical latency pending validation\n",out->fifo.capacity,out->warmup_frames,rate);
     }
@@ -694,6 +877,57 @@ static uint64_t sample_byte_size(int format) {
     if(format<1 || format>5){fprintf(stderr,"[audio] invalid SampleFormat %d\n",format);abort();}
     return bytes[format-1];
 }
+#define SNK_MIX_SLOTS 32
+#define SNK_MIX_FRAMES 240
+_Alignas(64) static char snk_mix_key[128];
+static int snk_mix_ready = 0;
+static audio_buffer snk_mix_bufs[SNK_MIX_SLOTS];
+static int16_t snk_mix_pcm[SNK_MIX_SLOTS][SNK_MIX_FRAMES * 2];
+static uint8_t snk_mix_busy[SNK_MIX_SLOTS];
+static pthread_mutex_t snk_mix_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int snk_audio_bridge_ensure(int rate, unsigned channels) {
+    pthread_mutex_lock(&snk_mix_lock);
+    if (!snk_mix_ready) {
+        struct { int32_t rate; uint16_t ch; uint16_t pad; } param = { rate > 0 ? rate : 48000, (uint16_t)(channels > 0 ? channels : 2), 0 };
+        memset(snk_mix_key, 0, sizeof(snk_mix_key));
+        memset(snk_mix_busy, 0, sizeof(snk_mix_busy));
+        if (open_output(snk_mix_key, &param) == 0 && start_output(snk_mix_key) == 0) {
+            snk_mix_ready = 1;
+        }
+    }
+    int ok = snk_mix_ready;
+    pthread_mutex_unlock(&snk_mix_lock);
+    return ok;
+}
+
+int snk_audio_bridge_submit(const int16_t *pcm, size_t frames) {
+    if (!pcm || !frames || frames > SNK_MIX_FRAMES) return 0;
+    pthread_mutex_lock(&snk_mix_lock);
+    if (!snk_mix_ready) { pthread_mutex_unlock(&snk_mix_lock); return 0; }
+    for (;;) {
+        audio_buffer *rel = released_buffer(snk_mix_key);
+        if (!rel) break;
+        ptrdiff_t idx = rel - snk_mix_bufs;
+        if (idx >= 0 && idx < SNK_MIX_SLOTS) snk_mix_busy[idx] = 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < SNK_MIX_SLOTS; i++) {
+        if (!snk_mix_busy[i]) { slot = i; break; }
+    }
+    if (slot < 0) { pthread_mutex_unlock(&snk_mix_lock); return 0; }
+    memcpy(snk_mix_pcm[slot], pcm, frames * 2 * sizeof(int16_t));
+    memset(&snk_mix_bufs[slot], 0, sizeof(audio_buffer));
+    snk_mix_bufs[slot].data = snk_mix_pcm[slot];
+    snk_mix_bufs[slot].capacity = SNK_MIX_FRAMES * 2 * sizeof(int16_t);
+    snk_mix_bufs[slot].bytes = frames * 2 * sizeof(int16_t);
+    snk_mix_busy[slot] = 1;
+    int ok = append_buffer(snk_mix_key, &snk_mix_bufs[slot]);
+    if (!ok) snk_mix_busy[slot] = 0;
+    pthread_mutex_unlock(&snk_mix_lock);
+    return ok;
+}
+
 uint64_t ffrs_audio_lookup(const char *name, unsigned *arguments, unsigned *returns) {
     uint64_t function = 0; unsigned args = 0, rets = 0;
     if (!name) return 0;
