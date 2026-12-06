@@ -1015,11 +1015,36 @@ static uint64_t snk_controller_support_arg_set_default(void *object) {
     return 0;
 }
 
-/* nn::hid::ShowControllerSupport(const ControllerSupportArg&)
- * The console opens an applet page here. This host has no applet, so the
- * request is recorded and the already prepared argument stays in force. */
-static uint64_t snk_show_controller_support(const void *argument) {
-    fprintf(stderr, "[snk-hle] nn::hid::ShowControllerSupport: argument=%p (no applet on this host)\n", argument);
+/* nn::hid::ShowControllerSupport(ControllerSupportResultInfo*,
+ *                                const ControllerSupportArg&)
+ * The console opens an applet page here. This host has no applet, so report
+ * the single already-connected player and return without blocking.
+ * ControllerSupportResultInfo is { int32_t playerCount; uint32_t selectedId; }
+ * and ControllerSupportArg starts with { int8_t min; int8_t max; }. */
+static uint64_t snk_show_controller_support(void *result_info,
+                                            const void *argument) {
+    static bool logged;
+    int32_t players = 1;
+    uint32_t selected_id = 0x20;
+    if (argument) {
+        const unsigned char *arg = (const unsigned char *)argument;
+        int8_t minimum = (int8_t)arg[0];
+        int8_t maximum = (int8_t)arg[1];
+        if (maximum > 0 && players > maximum) players = maximum;
+        if (minimum > players) players = 0;
+    }
+    if (result_info) {
+        unsigned char *bytes = (unsigned char *)result_info;
+        memset(bytes, 0, 16);
+        memcpy(bytes, &players, sizeof(players));
+        memcpy(bytes + 4, &selected_id, sizeof(selected_id));
+    }
+    if (!__atomic_exchange_n(&logged, true, __ATOMIC_RELAXED)) {
+        fprintf(stderr,
+                "[snk-hle] nn::hid::ShowControllerSupport: result=%p argument=%p "
+                "players=%d selected_id=0x%02x (repeated calls are quiet)\n",
+                result_info, argument, players, selected_id);
+    }
     return 0;
 }
 
@@ -1306,7 +1331,7 @@ static const struct snk_entry s_entries[] = {
     { "_ZN2nn2oe22PopNotificationMessageEv", (uintptr_t)&snk_pop_notification_message, 0, 1 },
     { "_ZN2nn4init5StartEmmPFvvES2_S2_", (uintptr_t)&snk_init_start, 5, 1 },
     { "_ZN2nn3hid20ControllerSupportArg10SetDefaultEv", (uintptr_t)&snk_controller_support_arg_set_default, 1, 1 },
-    { "_ZN2nn3hid21ShowControllerSupportERKNS0_20ControllerSupportArgE", (uintptr_t)&snk_show_controller_support, 1, 1 },
+    { "_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_20ControllerSupportArgE", (uintptr_t)&snk_show_controller_support, 2, 1 },
     { "_ZN2nn2fs10DeleteFileEPKc", (uintptr_t)&snk_delete_file, 1, 1 },
     { "_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", (uintptr_t)&snk_delete_directory_recursively, 1, 1 },
     { "_ZN2nn4time8FinalizeEv", (uintptr_t)&snk_time_finalize, 0, 1 },
