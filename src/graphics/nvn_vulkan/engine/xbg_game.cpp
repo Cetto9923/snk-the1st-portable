@@ -1819,7 +1819,7 @@ void retire_slot(Slot &s){
             if(!r.complete || r.q0>=t.size() || r.q1>=t.size() || !t[r.q0].available || !t[r.q1].available)continue;
             double us=double((t[r.q1].value-t[r.q0].value)&mask)*per;
             if(!complete)first=t[r.q0].value;last=t[r.q1].value;++complete;
-            if(r.compute){compute_us+=us;xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u i=%zu kind=compute us=%.0f cs=%s groups=%u,%u,%u",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),i,us,r.first.c_str(),r.x,r.y,r.z);}
+            if(r.compute){compute_us+=us;if(r.x==UINT32_MAX && r.y==UINT32_MAX && r.z==UINT32_MAX)xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u i=%zu kind=compute us=%.0f cs=%s groups=-1",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),i,us,r.first.c_str());else xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u i=%zu kind=compute us=%.0f cs=%s groups=%u,%u,%u",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),i,us,r.first.c_str(),r.x,r.y,r.z);}
             else{pass_us+=us;const bool sub=r.ux1>0 && r.uy1>0 && uint32_t(r.ux1-r.ux0)<r.w-1 && uint32_t(r.uy1-r.uy0)<r.h-1;
                 xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u i=%zu kind=pass us=%.0f %ux%u att=%u fmt=%u draws=%u verts=%llu first=%s last=%s mixed=%u dz=%u used=%dx%d@%d,%d sub=%u",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),i,us,r.w,r.h,r.att,r.fmt,r.draws1-r.draws0,(unsigned long long)(r.verts1-r.verts0),r.first.empty()?"builtin-clear/no-game-draw":r.first.c_str(),r.last.empty()?"builtin-clear/no-game-draw":r.last.c_str(),unsigned(r.mixed),unsigned(r.dz),r.ux1>r.ux0?r.ux1-r.ux0:0,r.uy1>r.uy0?r.uy1-r.uy0:0,r.ux0==0x7fffffff?0:r.ux0,r.uy0==0x7fffffff?0:r.uy0,unsigned(sub));}
         }
@@ -7226,7 +7226,10 @@ void pass_prof_draw(VkCommandBuffer cmd){Slot &s=slots[slot_index];if(!s.prof ||
 int pass_prof_compute_begin(VkCommandBuffer cmd,const p_dispatch &p){
     if(pass_prof_grass_only && state.shader[5]->key!=snk_grass_compute_key)return -1;
     int index=pass_prof_reserve(cmd);if(index<0)return index;
-    auto &r=slots[slot_index].prof_recs[index];r.compute=true;r.first=state.shader[5]->key;r.last=r.first;r.x=uint32_t(p.x);r.y=uint32_t(p.y);r.z=uint32_t(p.z);return index;
+    auto &r=slots[slot_index].prof_recs[index];r.compute=true;r.first=state.shader[5]->key;r.last=r.first;
+    // Full GPU timestamps do not depend on the guest group counts. Keep an indirect dispatch
+    // resident instead of forcing a CPU resolve solely to decorate the diagnostic line.
+    if(p.ind){r.x=r.y=r.z=UINT32_MAX;}else{r.x=uint32_t(p.x);r.y=uint32_t(p.y);r.z=uint32_t(p.z);}return index;
 }
 // Area: null = the whole attachment. A non-null area is the proven viewport sub-rectangle of a pass whose every draw and
 // clear stays inside it; the tiler then loads/stores only those pixels instead of the whole 1600x900 attachment. The
@@ -8364,7 +8367,7 @@ bool current_pending_range(uint64_t address,uint64_t bytes,VkDeviceSize align){
     return false;
 }
 bool indirect_dispatch_inputs_resident(bool pin){
-    if(!state.shader[5] || capture.active || capture.probe || provenance_file || pass_prof_enabled || g_ui_moff!=0)return false;
+    if(!state.shader[5] || capture.active || capture.probe || provenance_file || g_ui_moff!=0)return false;
     auto clean_or_resident=[](uint64_t address,uint64_t cpu_bytes,uint64_t view_bytes,VkDeviceSize align){
         if(!address || !cpu_bytes || address+view_bytes<address)return false;
         for(auto &w:pending_writebacks)if(xbg_wb_overlaps(address,cpu_bytes,w.addr,w.bytes))return current_pending_range(address,view_bytes,align);
@@ -8562,7 +8565,7 @@ void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct
         need(!(indirect_address&3) && indirect_address+12>=indirect_address,"Invalid indirect dispatch address");
         ++disp_indirect_total;
         const bool can_pin=(properties.vendorID==0x13b5 || properties.vendorID==0x5143) && owned_input_copy_enabled &&
-            !capture.active && !capture.probe && !provenance_file && !pass_prof_enabled && g_ui_moff==0;
+            !capture.active && !capture.probe && !provenance_file && g_ui_moff==0;
         bool current_args=current_pending_range(indirect_address,12,4);
         if(can_pin && !current_args){
             uint64_t parent_address=0,parent_bytes=0;
@@ -8593,8 +8596,8 @@ void dispatch(p_dispatch p,uint64_t indirect_address=0){overlay_shadow={};struct
             ++disp_cpu_fallback;if(!p.x||!p.y||!p.z){++disp_cpu_zero;disp_cpu_xyz[0]=uint64_t(int64_t(p.x));disp_cpu_xyz[1]=uint64_t(int64_t(p.y));disp_cpu_xyz[2]=uint64_t(int64_t(p.z));}
         }else ++disp_gpu_indirect;
     }
-    // Indirect group counts stay on the GPU. Capture/profiling use the CPU fallback
-    // so their grid metadata is genuine; no guessed dimensions are published.
+    // Indirect group counts stay on the GPU. Diagnostics record unknown group
+    // counts instead of resolving the parameters on the CPU.
     if(!gpu_indirect){need(p.x>=0 && p.y>=0 && p.z>=0,"Negative compute dispatch");if(!p.x||!p.y||!p.z)return;need(uint32_t(p.x)<=properties.limits.maxComputeWorkGroupCount[0] && uint32_t(p.y)<=properties.limits.maxComputeWorkGroupCount[1] && uint32_t(p.z)<=properties.limits.maxComputeWorkGroupCount[2],"Compute dispatch exceeds device limit");}probe_dispatch_begin();
     uint64_t indirect_serial=slot_serial;Commands c;fire_trace_compute_begin();Descriptors &d=acquire_descriptors();descriptors(d,c,true);need(!gpu_indirect || (slot_serial==indirect_serial && slots[slot_index].cmd==c.command),"Indirect dispatch source slot retired during descriptor preparation");if(slot_serial!=indirect_serial || slots[slot_index].cmd!=c.command)c.command=recording_slot().cmd;recording_slot().desc_used.push_back(&d);for(auto *im:storage_rg16_images)need(std::find(sampled_rg16_images.begin(),sampled_rg16_images.end(),im)==sampled_rg16_images.end(),"RG16 same-dispatch sampled/storage feedback requires explicit supported subresource semantics");VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=state.shader[5]->module;ci.stage.pName="main";ci.layout=d.pipeline_layout;PipelineLease pipeline;{CPU_SCOPE(Pipeline);XbgPipelineKey key;bool cacheable=xbg_compute_pipeline_key(key,ci,d.entry->definition.view());pipeline_lookup(pipeline,key,cacheable,nullptr,&ci);}if(!pipeline.pipeline){c.finish();return;}vkCmdBindPipeline(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline.pipeline);if(d.push_desc){pfn_vkCmdPushDescriptorSetWithTemplateKHR(c.command,d.entry->push_tmpl,d.pipeline_layout,0,d.push_data.data());++push_desc_dispatches;}else{vkCmdBindDescriptorSets(c.command,VK_PIPELINE_BIND_POINT_COMPUTE,d.pipeline_layout,0,1,&d.set,uint32_t(d.dynamic_offsets.size()),d.dynamic_offsets.data());}int prof_dispatch=pass_prof_compute_begin(c.command,p);
     if(pass_prof_grass_only && prof_dispatch>=0 && d.indirect_input && d.indirect_input->grass_controls_valid){
@@ -9330,7 +9333,7 @@ bool indexed_range_ready(uint64_t address,uint64_t bytes,VkDeviceSize alignment)
 struct IndexedInputFailure {const char *why="none";uint32_t stage=UINT32_MAX,binding=UINT32_MAX;uint64_t address=0,bytes=0;};
 bool indexed_graphics_ready(const p_draw_idx &a,size_t index_bytes,IndexedInputFailure *failure=nullptr){
     auto reject=[&](const char *why,uint32_t st=UINT32_MAX,uint32_t binding=UINT32_MAX,uint64_t address=0,uint64_t bytes=0){if(failure)*failure={why,st,binding,address,bytes};return false;};
-    if(read_preflight || capture.active || capture.probe || provenance_file || pass_prof_enabled || draw_detail || warm::async_on ||
+    if(read_preflight || capture.active || capture.probe || provenance_file || draw_detail || warm::async_on ||
        state.rast_discard || state.tf_on || !state.shader[0] || (!state.shader[4] && !state.rt.depth) || state.shader[1] || state.shader[2] || state.shader[3])return reject("state");
     if(!indexed_range_ready(a.ibuf,index_bytes,4))return reject("index",0,0,a.ibuf,index_bytes);
     for(auto loc:state.shader[0]->inputs){if(loc>=16)return reject("vertex-location");va_st v;memcpy(&v,&state.attrib[loc],4);if(!v.fmt)continue;if(v.stream>=16)return reject("vertex-stream");auto r=state.vb[v.stream];if(!indexed_range_ready(r.address,r.size,4))return reject("vertex",0,v.stream,r.address,r.size);}

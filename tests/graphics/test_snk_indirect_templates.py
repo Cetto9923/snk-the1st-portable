@@ -137,11 +137,12 @@ int main(){
     assert(indexed_graphics_ready(draw,144));
     state.shader[4]=nullptr;state.rt.depth=&depth;
     bool *guards[]={&read_preflight,&capture.active,&capture.probe,
-        &pass_prof_enabled,&draw_detail,&warm::async_on,
+        &draw_detail,&warm::async_on,
         &state.rast_discard,&state.tf_on};
     for(auto guard:guards){
         *guard=true;assert(!indexed_graphics_ready(draw,144));*guard=false;
     }
+    pass_prof_enabled=true;assert(indexed_graphics_ready(draw,144));pass_prof_enabled=false;
     provenance_file=&depth;assert(!indexed_graphics_ready(draw,144));
     provenance_file=nullptr;
     for(unsigned stage=1;stage<4;++stage){

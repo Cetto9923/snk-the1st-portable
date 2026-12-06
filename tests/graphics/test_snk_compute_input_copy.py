@@ -161,11 +161,13 @@ int main(){
     }
     reset();assert(!pin_pending_input(pool_address,0));assert(!pin_pending_input(pool_address,1048580));
     assert(!pin_pending_input(pool_address,15));assert(!pin_pending_input(UINT64_MAX-3,16));
-    for(unsigned bad=0;bad<5;++bad){
+    for(unsigned bad=0;bad<4;++bad){
         reset();if(bad==0)capture.active=true;if(bad==1)capture.probe=true;
-        if(bad==2)provenance_file=&shader;if(bad==3)pass_prof_enabled=true;if(bad==4)g_ui_moff=1;
+        if(bad==2)provenance_file=&shader;if(bad==3)g_ui_moff=1;
         assert(!indirect_dispatch_inputs_resident(true) && copies==0);
     }
+    reset();pass_prof_enabled=true;
+    assert(indirect_dispatch_inputs_resident(true) && copies==1);
     reset();shader.bindings.push_back({30,3,7,0});assert(!indirect_dispatch_inputs_resident(true) && copies==0);
     reset();state.ub[5][0]={pool_address,pool_bytes};shader.bindings={{17,1,1,0}};
     assert(!indirect_dispatch_inputs_resident(true) && copies==0);
@@ -185,13 +187,15 @@ int main(){
     // Clean CPU parameters do not create a recording slot or any GPU copy.
     reset_old_args();pending_writebacks.erase(pending_writebacks.begin()+1);
     select_dispatch();assert(!picked && begins==0 && copies==0 && resolves==0);
-    for(unsigned gate=0;gate<7;++gate){
+    for(unsigned gate=0;gate<6;++gate){
         reset_old_args();
         if(gate==0)properties.vendorID=0x8086;if(gate==1)owned_input_copy_enabled=false;
         if(gate==2)capture.active=true;if(gate==3)capture.probe=true;
-        if(gate==4)provenance_file=&shader;if(gate==5)pass_prof_enabled=true;if(gate==6)g_ui_moff=1;
+        if(gate==4)provenance_file=&shader;if(gate==5)g_ui_moff=1;
         select_dispatch();assert(!picked && begins==0 && copies==0 && resolves==0);
     }
+    reset_old_args();pass_prof_enabled=true;select_dispatch();
+    assert(picked && begins==1 && copies==3 && resolves==0);
     // A partially covering newest writeback must keep the original CPU fallback.
     reset_old_args();pending_writebacks.push_back({0x1104,8,{4,0,8},&slots[0],{},{}});
     select_dispatch();assert(!picked && begins==0 && copies==0 && resolves==0);
